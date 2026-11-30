@@ -28,7 +28,7 @@ export interface VisualScales {
  */
 export function plainCanvasElementScale(density: LabelDensity, viewportScale: number): number {
   const safeScale = Math.max(viewportScale, 0.0001);
-  return density === 'paper' ? 1 : clamp(1 / safeScale, 0.55, 1.85);
+  return density === 'paper' ? 1 : clamp(1 / safeScale, 0.55, 2.5);
 }
 
 export function liveElementScaleRatio(

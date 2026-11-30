@@ -79,3 +79,22 @@ test('official Shanghai full network gallery seed validates with all 21 operatin
   assert.match(art.svg, /<svg /);
   assert.match(art.svg, /人民广场/);
 });
+
+test('official Greater Bay Area all-mode gallery seed validates with 70 lines, 1000+ stations, and gba_wide light-city basemap', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const gba = seeds.find(item => item.id === 'example-gba-full');
+  assert.ok(gba, 'example-gba-full seed must exist');
+  assert.equal(gba.category, 'real');
+  const clean = snapshot(gba.snapshot, false);
+  assert.equal(clean.lines.length, 70);
+  assert.ok(clean.stations.length >= 1000, 'GBA should have 1000+ unique stations');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'gba_wide');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['广州南站', '广州白云站', '体育西路', '佛山西站', '东莞西站', '虎门火车站', '深圳北站', '福田', '深圳湾口岸', '光明城', '香港西九龙', '金钟', '妈阁', '横琴', '珠海机场', '惠州北', '肇庆', '飞霞']) {
+    assert.ok(names.has(required), `missing required GBA station: ${required}`);
+  }
+  const art = artwork({ title: gba.title, coverCrop: gba.coverCrop, snapshot: clean });
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /广州南站/);
+});

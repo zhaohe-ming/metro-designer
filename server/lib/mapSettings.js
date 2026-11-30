@@ -37,6 +37,7 @@ function normalizeLightCitySettings(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const archetypes = [
     'shanghai_wide',
+    'gba_wide',
     'london',
     'tokyo',
     'paris',

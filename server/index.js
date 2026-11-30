@@ -138,7 +138,7 @@ app.use((req, res, next) => {
 });
 // body limit 收紧到 1MB：avatar 上限 200KB，地图 payload 历史上不超过几百 KB。
 // 真有大数据需求再单独走分块或专用 endpoint。
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '4mb' }));
 
 // 每个请求生成 requestId，500 时透出去方便定位日志
 app.use((req, res, next) => {

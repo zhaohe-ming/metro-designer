@@ -99,7 +99,7 @@ export function getLightCityPalette(isDark = false): LightCityPalette {
  * 实景精细轻地图（伦敦/东京/巴黎/纽约/上海）采用无底框纸面融合 + 外圈 360° 径向羽化渐隐，不绘制人工大椭圆底色块
  */
 export function shouldFeatherLightCityEdges(lightCity: Pick<LightCitySettings, 'archetype'> | undefined): boolean {
-  return Boolean(lightCity && REAL_CITY_PACKS[lightCity.archetype]);
+  return Boolean(lightCity && (REAL_CITY_PACKS[lightCity.archetype] || lightCity.archetype === 'gba_wide'));
 }
 
 export function resolveLightCityPolygonIterations(points: LightCityPoint[]): number {

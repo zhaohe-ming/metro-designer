@@ -17,8 +17,8 @@ function metadata(raw) {
     coverCrop: { zoom: Math.max(1, Math.min(3, Number(crop.zoom) || 1)), x: Math.max(-1, Math.min(1, Number(crop.x) || 0)), y: Math.max(-1, Math.min(1, Number(crop.y) || 0)) } };
 }
 function snapshot(map, includeNotes) {
-  if (!Array.isArray(map.lines) || !map.lines.length || map.lines.length > 80 || !Array.isArray(map.stations) || map.stations.length < 2 ||
-    map.stations.length > 5000 || !Array.isArray(map.sections) || !map.sections.length || map.sections.length > 15000) throw fail('请提供完整线网，最多80条线路、5000座站点');
+  if (!Array.isArray(map.lines) || !map.lines.length || map.lines.length > 150 || !Array.isArray(map.stations) || map.stations.length < 2 ||
+    map.stations.length > 5000 || !Array.isArray(map.sections) || !map.sections.length || map.sections.length > 15000) throw fail('请提供完整线网，最多150条线路、5000座站点');
   const ids = list => {
     const set = new Set(); list.forEach(item => { if (!item || !validId(item.id) || set.has(item.id)) throw fail('地图存在重复或无效标识'); set.add(item.id); }); return set;
   };
@@ -113,7 +113,7 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
   const graph = work.snapshot, dark = graph.mapSettings.canvasTheme === 'dark';
   const geo = graph.mapSettings.baseMap.mode === 'amap';
   const points = [...graph.stations, ...graph.sections.flatMap(edge => edge.waypoints || [])];
-  if (points.length > 30000) throw fail('线网折点较多，请精简至30000个节点以内');
+  if (points.length > 60000) throw fail('线网折点较多，请精简至60000个节点以内');
   const projected = points.map(item => geo ? project(item.lng, item.lat, 12) : item);
   const bounds = { left: Math.min(...projected.map(p => p.x)), right: Math.max(...projected.map(p => p.x)), top: Math.min(...projected.map(p => p.y)), bottom: Math.max(...projected.map(p => p.y)) };
   const crop = work.coverCrop || { zoom: 1, x: 0, y: 0 };
@@ -131,8 +131,9 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
   graph.lines.forEach(line => { terminals.add(line.stationIds[0]); terminals.add(line.stationIds[line.stationIds.length-1]); line.stationIds.forEach(id => { if(!memberships.has(id)) memberships.set(id,new Set());memberships.get(id).add(line.color); }); });
   const lineById = new Map(graph.lines.map(line => [line.id,line]));
   const defaultCornerR = (graph.mapSettings.cornerRadius || 0) * scale;
+  const ultraDense = graph.stations.length > 550;
   const dense = graph.stations.length > 150;
-  const routeStrokeW = dense ? 2.5 : 4;
+  const routeStrokeW = ultraDense ? 1.75 : dense ? 2.5 : 4;
   const routes = graph.sections.map(edge => {
     const wps = edge.waypoints || [];
     const sA = byId.get(edge.startStationId), sB = byId.get(edge.endStationId);
@@ -152,20 +153,31 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
     return `<path d="${d}" fill="none" stroke="${color(lineById.get(edge.lineId).color)}" stroke-width="${routeStrokeW}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
   const labels = [], occupied = [];
-  const labelFontSize = dense ? 13 : 17;
-  const labelIds=new Set(graph.stations.filter(st=>st.labelPosition!=='hidden'&&(terminals.has(st.id)||(memberships.get(st.id)?.size||0)>1))
-    .sort((a,b)=>(memberships.get(b.id)?.size||0)-(memberships.get(a.id)?.size||0)).slice(0,dense?26:18).map(st=>st.id));
-  const dots = graph.stations.map(station => {
-    const p=pos(station), colors=[...(memberships.get(station.id) || [])], transfer=colors.length>1;
-    if (labelIds.has(station.id)) {
-      const labelWidth=station.name.length*labelFontSize, lh=labelFontSize+3;
-      const choices=[[p.x-labelWidth/2,p.y-(dense?11:15)],[p.x+(dense?9:14),p.y+4],[p.x-labelWidth/2,p.y+(dense?20:28)],[p.x-labelWidth-(dense?9:14),p.y+4]];
-      const choice=choices.find(([x,y])=>x>=8&&x+labelWidth<width-8&&y>labelFontSize&&y<height-12&&!occupied.some(r=>x<r.x+r.w&&x+labelWidth>r.x&&y-labelFontSize<r.y+lh&&y+3>r.y));
-      if(choice){occupied.push({x:choice[0],y:choice[1]-labelFontSize,w:labelWidth});labels.push(`<text x="${choice[0].toFixed(1)}" y="${choice[1].toFixed(1)}" font-size="${labelFontSize}" font-weight="600" fill="${dark?'#f8fafc':'#0f172a'}" stroke="${dark?'#0b2035':'#ffffff'}" stroke-width="${dense?2.6:3}" paint-order="stroke">${xml(station.name)}</text>`);}
+  const labelFontSize = ultraDense ? 11.5 : dense ? 13 : 17;
+  const labelCandidates = graph.stations
+    .filter(st => st.labelPosition !== 'hidden' && (terminals.has(st.id) || (memberships.get(st.id)?.size || 0) > 1))
+    .sort((a, b) => (memberships.get(b.id)?.size || 0) - (memberships.get(a.id)?.size || 0));
+  const maxLabels = ultraDense ? 24 : dense ? 26 : 18;
+  const padRect = ultraDense ? 12 : 2;
+  const labelIds = new Set(ultraDense ? labelCandidates.map(st => st.id) : labelCandidates.slice(0, maxLabels).map(st => st.id));
+  const orderedForLabels = ultraDense ? labelCandidates : graph.stations.filter(st => labelIds.has(st.id));
+  for (const station of orderedForLabels) {
+    if (labels.length >= maxLabels) break;
+    const p = pos(station);
+    const labelWidth = station.name.length * labelFontSize, lh = labelFontSize + 3;
+    const choices = [[p.x - labelWidth / 2, p.y - (dense ? 10 : 15)], [p.x + (dense ? 8 : 14), p.y + 4], [p.x - labelWidth / 2, p.y + (dense ? 18 : 28)], [p.x - labelWidth - (dense ? 8 : 14), p.y + 4]];
+    const choice = choices.find(([x, y]) => x >= 8 && x + labelWidth < width - 8 && y > labelFontSize && y < height - 12 &&
+      !occupied.some(r => x - padRect < r.x + r.w && x + labelWidth + padRect > r.x && y - labelFontSize - padRect < r.y + lh && y + 3 + padRect > r.y));
+    if (choice) {
+      occupied.push({ x: choice[0], y: choice[1] - labelFontSize, w: labelWidth });
+      labels.push(`<text x="${choice[0].toFixed(1)}" y="${choice[1].toFixed(1)}" font-size="${labelFontSize}" font-weight="600" fill="${dark ? '#f8fafc' : '#0f172a'}" stroke="${dark ? '#0b2035' : '#ffffff'}" stroke-width="${dense ? 2.6 : 3}" paint-order="stroke">${xml(station.name)}</text>`);
     }
-    const r = dense ? (transfer ? 3.8 : 1.9) : (transfer ? 6 : 3.2);
-    const sw = dense ? (transfer ? 1.4 : 1.1) : (transfer ? 1.7 : 1.5);
-    return `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${r}" fill="${dark?'#0b2035':'#ffffff'}" stroke="${transfer?(dark?'#ffffff':'#18344b'):color(colors[0])}" stroke-width="${sw}"/>`;
+  }
+  const dots = graph.stations.map(station => {
+    const p = pos(station), colors = [...(memberships.get(station.id) || [])], transfer = colors.length > 1;
+    const r = ultraDense ? (transfer ? 2.6 : 1.15) : dense ? (transfer ? 3.8 : 1.9) : (transfer ? 6 : 3.2);
+    const sw = ultraDense ? (transfer ? 1.1 : 0.75) : dense ? (transfer ? 1.4 : 1.1) : (transfer ? 1.7 : 1.5);
+    return `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${r}" fill="${dark ? '#0b2035' : '#ffffff'}" stroke="${transfer ? (dark ? '#ffffff' : '#18344b') : color(colors[0])}" stroke-width="${sw}"/>`;
   }).join('');
   const lc = !geo && graph.mapSettings.baseMap.mode === 'light-city' ? graph.mapSettings.baseMap.lightCity : null;
   const lcSvg = lc && Array.isArray(lc.features) ? lc.features.map(f => {

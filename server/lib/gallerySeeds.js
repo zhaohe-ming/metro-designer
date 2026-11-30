@@ -59,9 +59,11 @@ const ring = [
   [[120,600],[200,600],[520,600],[920,600],[1120,800]],
   [[360,80],[360,200],[360,440],[360,760],[360,880]]
 ];
+const gbaFullSeed = require('./gbaGallerySeed.json');
 const shanghaiFullSeed = require('./shanghaiGallerySeed.json');
 
 module.exports = [
+  gbaFullSeed,
   shanghaiFullSeed,
   network('yunchuan', '云川轨道交通线网', '八条线路串起老城、新城与两岸生活。放射与环线结合，体验多层次的换乘组织。', cloud,
     { '520,440': '云川站', '520,280': '中央公园', '760,280': '云川大学', '360,680': '南客站', '760,680': '新城', '520,80': '云川北站' }),
