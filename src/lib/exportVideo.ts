@@ -17,7 +17,8 @@ import {
   VideoSpeedMultiplier,
   VideoTimelineMode,
   VideoUnopenedStyle,
-  Waypoint
+  Waypoint,
+  isJunctionStation
 } from '../types';
 import { getCityStylePreset } from '../stylePresets';
 import { planInterchange, degToRad, fillCurvedArrowCanvas2d } from './interchange';
@@ -469,15 +470,17 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     uniqueStations.sort((a, b) => (keyStationIds.has(b.id) ? 1 : 0) - (keyStationIds.has(a.id) ? 1 : 0));
 
     const placements = new Map<string, LabelPlacement>();
-    const occupied: RectBox[] = allStations.map((station) => {
-      const point = toFitAllCanvasPoint(station);
-      const radius =
-        ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) * mapScale + 5;
-      return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
-    });
+    const occupied: RectBox[] = allStations
+      .filter((station) => !isJunctionStation(station))
+      .map((station) => {
+        const point = toFitAllCanvasPoint(station);
+        const radius =
+          ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) * mapScale + 5;
+        return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
+      });
 
     uniqueStations.forEach((station) => {
-      if (station.labelPosition === 'hidden') return;
+      if (isJunctionStation(station) || station.labelPosition === 'hidden') return;
       const point = toFitAllCanvasPoint(station);
       const textWidth = Math.max(24, measureTextWidth(station.name, labelFontBase));
       const labelWidth = textWidth + 16;
@@ -967,6 +970,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     };
 
     const drawStationNode = (station: Station, evalFrame: number) => {
+      if (isJunctionStation(station)) return;
       const arrivals = stationArrivalsMap.get(station.id) || [];
       const activeArrivals = arrivals.filter((a) => evalFrame >= a.frame);
       const isActive = activeArrivals.length > 0;
@@ -1118,22 +1122,24 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
 
     const drawLineEndpointBadges = (activeStationLines: Map<string, Set<string>>, alpha: number) => {
       if (!settings.showLineNameLabels || alpha <= 0.03) return;
-      const occupied: RectBox[] = allStations.map((station) => {
-        const point = toCanvasPoint(station);
-        const radius =
-          ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) *
-            mapScale *
-            camRatio +
-          8;
-        return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
-      });
+      const occupied: RectBox[] = allStations
+        .filter((station) => !isJunctionStation(station))
+        .map((station) => {
+          const point = toCanvasPoint(station);
+          const radius =
+            ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) *
+              mapScale *
+              camRatio +
+            8;
+          return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
+        });
       const pillFontPx = Math.round(preset.lineLabelFontSize * Math.max(0.86, uiScale) * Math.pow(camRatio, 0.52));
 
       allLines.forEach((line) => {
         const ordered = line.stationIds
           .filter((id) => activeStationLines.get(id)?.has(line.id))
           .map((id) => stationById.get(id))
-          .filter(Boolean) as Station[];
+          .filter((st): st is Station => Boolean(st) && !isJunctionStation(st));
         if (ordered.length < 2) return;
         const label = line.name;
         ctx.font = `700 ${pillFontPx}px ${SANS_STACK}`;
@@ -1288,6 +1294,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       const activeStationLines = new Map<string, Set<string>>();
       let openedStationCount = 0;
       allStations.forEach((st) => {
+        if (isJunctionStation(st)) return;
         const arrs = (stationArrivalsMap.get(st.id) || []).filter((a) => evalFrame >= a.frame);
         if (arrs.length > 0) {
           openedStationCount += 1;
@@ -1484,11 +1491,14 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
 
           const slideY = (1 - enterU) * -10 * uiScale + (1 - exitU) * -6 * uiScale;
           const ry = margin + idx * (rowH + rowGap) + slideY;
-          const startSt = stationById.get(plan.stationIds[0]);
-          const endSt = stationById.get(plan.stationIds[plan.stationIds.length - 1]);
+          const realPlanStations = plan.stationIds
+            .map((id) => stationById.get(id))
+            .filter((st): st is Station => Boolean(st) && !isJunctionStation(st));
+          const startSt = realPlanStations[0] || stationById.get(plan.stationIds[0]);
+          const endSt = realPlanStations[realPlanStations.length - 1] || stationById.get(plan.stationIds[plan.stationIds.length - 1]);
           const dateTag = formatVideoDateLabel(plan.segment, plan.stepIndex, dateMode);
           const routeText = `${startSt?.name || '-'} — ${endSt?.name || '-'}`;
-          const metaText = `+${plan.routeKm.toFixed(1)} km · ${plan.stationIds.length}站`;
+          const metaText = `+${plan.routeKm.toFixed(1)} km · ${realPlanStations.length || plan.stationIds.length}站`;
 
           const badgeFontPx = Math.max(11, Math.round(13.5 * uiScale));
           const routeFontPx = Math.max(13, Math.round(16 * uiScale));

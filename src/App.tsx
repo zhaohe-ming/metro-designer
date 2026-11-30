@@ -69,6 +69,7 @@ import {
   MapSettings,
   Section,
   Station,
+  isJunctionStation,
   normalizeMapSettings,
   normalizeSections
 } from './types';
@@ -293,10 +294,10 @@ const i18n = {
     profilePasswordMin: '密码长度至少 6 位',
     profilePasswordRequiredConfirm: '请再次输入新密码',
     profilePasswordMismatch: '两次输入的密码不一致',
-    labelDensity: '站点标签密度',
-    labelDensityPaper: '图纸缩放',
-    labelDensityAdaptive: '屏幕可读',
-    labelDensityKey: '仅关键'
+    labelDensity: '显示比例与标注',
+    labelDensityPaper: '海报固定',
+    labelDensityAdaptive: '智能适配',
+    labelDensityKey: '精简枢纽'
   },
   'en-US': {
     saveMap: 'Save',
@@ -371,10 +372,10 @@ const i18n = {
     profilePasswordMin: 'Password must be at least 6 characters',
     profilePasswordRequiredConfirm: 'Please re-enter the new password',
     profilePasswordMismatch: 'Passwords do not match',
-    labelDensity: 'Label density',
-    labelDensityPaper: 'Scale with view',
-    labelDensityAdaptive: 'Screen-readable',
-    labelDensityKey: 'Key stations only'
+    labelDensity: 'Scale & labels',
+    labelDensityPaper: 'Poster fixed',
+    labelDensityAdaptive: 'Smart adaptive',
+    labelDensityKey: 'Hubs only'
   }
 };
 
@@ -1908,7 +1909,7 @@ const App: React.FC = () => {
     // 避免下次开"我的地图"前还得再请求一次列表才看得到行数。
     const counts = {
       lineCount: lines.length,
-      stationCount: stations.length,
+      stationCount: stations.filter((s) => !isJunctionStation(s)).length,
       sectionCount: sections.length
     };
     try {
@@ -3114,7 +3115,7 @@ const App: React.FC = () => {
       const {map} = await api.createMap({name:data.name,...data.snapshot,gallerySourceToken:data.sourceToken,clientDraftId:createId()});
       if(getToken()!==sessionToken)return;
       applyLoadedMap({...map,...data.snapshot});
-      upsertSavedMap({...map,lineCount:data.snapshot.lines.length,stationCount:data.snapshot.stations.length,sectionCount:data.snapshot.sections.length});
+      upsertSavedMap({...map,lineCount:data.snapshot.lines.length,stationCount:data.snapshot.stations.filter((s) => !isJunctionStation(s)).length,sectionCount:data.snapshot.sections.length});
     } else {
       await persistGuestDraft();
       const draft:GuestDraft={version:1,id:createId(),updatedAt:Date.now(),name:data.name,...data.snapshot,currentLineId:data.snapshot.lines[0]?.id||null,gallerySourceToken:data.sourceToken};
@@ -3969,9 +3970,9 @@ const App: React.FC = () => {
                           );
                         }}
                         options={[
-                          { value: 'paper', label: text.labelDensityPaper },
                           { value: 'adaptive', label: text.labelDensityAdaptive },
-                          { value: 'key', label: text.labelDensityKey }
+                          { value: 'key', label: text.labelDensityKey },
+                          { value: 'paper', label: text.labelDensityPaper }
                         ]}
                       />
                     </section>

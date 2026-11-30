@@ -544,7 +544,7 @@ const storage = {
       const { rows } = await pgPool.query(
         `SELECT id, name, created_at, updated_at,
                 jsonb_array_length(COALESCE(lines, '[]'::jsonb))    AS line_count,
-                jsonb_array_length(COALESCE(stations, '[]'::jsonb)) AS station_count,
+                COALESCE((SELECT count(*) FROM jsonb_array_elements(COALESCE(stations, '[]'::jsonb)) elem WHERE COALESCE(elem->>'kind', 'station') <> 'junction'), 0) AS station_count,
                 jsonb_array_length(COALESCE(sections, '[]'::jsonb)) AS section_count
          FROM maps
          WHERE user_id = $1
@@ -572,7 +572,7 @@ const storage = {
         updatedAt: map.updatedAt,
         createdAt: map.createdAt,
         lineCount: Array.isArray(map.lines) ? map.lines.length : 0,
-        stationCount: Array.isArray(map.stations) ? map.stations.length : 0,
+        stationCount: Array.isArray(map.stations) ? map.stations.filter(s => s?.kind !== 'junction').length : 0,
         sectionCount: Array.isArray(map.sections) ? map.sections.length : 0
       }));
   },

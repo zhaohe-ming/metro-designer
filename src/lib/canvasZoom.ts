@@ -21,22 +21,49 @@ export interface VisualScales {
   allowTier1OverlapCull: boolean;
 }
 
+export type ZoomScaleChannel = 'dot' | 'stroke' | 'label' | 'pill';
+
 /**
- * 纯画布模式元素补偿缩放：与实时滚轮手势（liveElementScaleRatio）共享同一公式，保证缩放落停零跳变。
- * - paper: 严格跟随世界坐标（返回 1）
- * - adaptive / key: 在 [0.54, 1.82] 常用缩放区间内保持屏幕字号恒定可读，极端缩远/放大时平滑限幅
+ * 纯画布 / 轻城市模式四层解耦缩放定律：
+ * 彻底告别“圆点、线宽、字号同乘 1/scale”导致中景换乘环膨胀成巨球、全景线条消失的两难问题：
+ * - paper（海报固定）：所有元素严格 1:1 锁定世界坐标，所见即印刷导出比例
+ * - adaptive（智能适配）/ key（精简枢纽）：按视觉角色分别采用次线性温和补偿：
+ *   - dot（普通站/换乘环）：最克制（scale^-0.32，上限 1.28），47% 中景下换乘环体量精致不抢戏
+ *   - stroke（线路描边）：中等补偿（scale^-0.52，上限 1.90），全景彩线骨架清晰、中景挺拔干练
+ *   - label（站名文字）：保持屏幕可读且软限幅（scale^-0.72，上限 1.75），配合避让宁缺毋滥
+ *   - pill（线路名胶囊）：克制防遮挡（scale^-0.38，上限 1.28），不糊盖环线站名
  */
-export function plainCanvasElementScale(density: LabelDensity, viewportScale: number): number {
+export function plainCanvasChannelScale(
+  density: LabelDensity,
+  viewportScale: number,
+  channel: ZoomScaleChannel
+): number {
+  if (density === 'paper') return 1;
   const safeScale = Math.max(viewportScale, 0.0001);
-  return density === 'paper' ? 1 : clamp(1 / safeScale, 0.55, 2.5);
+  switch (channel) {
+    case 'dot':
+      return clamp(Math.pow(safeScale, -0.32), 0.55, 1.28);
+    case 'stroke':
+      return clamp(Math.pow(safeScale, -0.52), 0.55, 1.9);
+    case 'pill':
+      return clamp(Math.pow(safeScale, -0.38), 0.55, 1.28);
+    case 'label':
+    default:
+      return clamp(Math.pow(safeScale, -0.72), 0.55, 1.75);
+  }
+}
+
+export function plainCanvasElementScale(density: LabelDensity, viewportScale: number): number {
+  return plainCanvasChannelScale(density, viewportScale, 'label');
 }
 
 export function liveElementScaleRatio(
   density: LabelDensity,
   viewportScale: number,
-  renderedElementScale: number
+  renderedElementScale: number,
+  channel: ZoomScaleChannel = 'label'
 ): number {
-  return plainCanvasElementScale(density, viewportScale) / Math.max(renderedElementScale, 0.0001);
+  return plainCanvasChannelScale(density, viewportScale, channel) / Math.max(renderedElementScale, 0.0001);
 }
 
 /**
@@ -69,12 +96,11 @@ export function computeAmapVisualScales(density: LabelDensity, zoom: number): Vi
 }
 
 export function computePlainVisualScales(density: LabelDensity, viewportScale: number): VisualScales {
-  const elementScale = plainCanvasElementScale(density, viewportScale);
   return {
-    dotScale: elementScale,
-    strokeScale: elementScale,
-    labelScale: elementScale,
-    pillScale: elementScale,
+    dotScale: plainCanvasChannelScale(density, viewportScale, 'dot'),
+    strokeScale: plainCanvasChannelScale(density, viewportScale, 'stroke'),
+    labelScale: plainCanvasChannelScale(density, viewportScale, 'label'),
+    pillScale: plainCanvasChannelScale(density, viewportScale, 'pill'),
     allowTier1OverlapCull: viewportScale < 0.85
   };
 }

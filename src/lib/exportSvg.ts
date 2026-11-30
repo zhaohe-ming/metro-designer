@@ -2,7 +2,7 @@
 // 直接复用画布底层的平行偏移（offsetPath）、单点圆角/过点圆弧（roundedPath）、城市预设（stylePresets）
 // 与换乘站符号规划（interchange），输出完全独立、可无限放大不失真的标准 SVG 文档。
 
-import { Line, MapSettings, Section, Station } from '../types';
+import { Line, MapSettings, Section, Station, isJunctionStation } from '../types';
 import { getCityStylePreset } from '../stylePresets';
 import { buildCurvedArrowPath, planInterchange } from './interchange';
 import { buildSectionRenderGeometry, computeNetworkParallelLayout } from './offsetPath';
@@ -220,13 +220,15 @@ export function buildMetroSvg(params: {
     );
   });
 
-  // 站名排版与站点符号渲染
-  const occupiedBoxes: Box[] = stations.map((st) => ({
-    x: st.x - stylePreset.interchangeRadius - 3,
-    y: st.y - stylePreset.interchangeRadius - 3,
-    width: (stylePreset.interchangeRadius + 3) * 2,
-    height: (stylePreset.interchangeRadius + 3) * 2
-  }));
+  // 站名排版与站点符号渲染（无站名道岔分岔点只保留线路连通拓扑，不绘站圆与站名）
+  const occupiedBoxes: Box[] = stations
+    .filter((st) => !isJunctionStation(st))
+    .map((st) => ({
+      x: st.x - stylePreset.interchangeRadius - 3,
+      y: st.y - stylePreset.interchangeRadius - 3,
+      width: (stylePreset.interchangeRadius + 3) * 2,
+      height: (stylePreset.interchangeRadius + 3) * 2
+    }));
 
   const stationSvgElements: string[] = [];
   const labelSvgElements: string[] = [];
@@ -234,6 +236,7 @@ export function buildMetroSvg(params: {
   const fontWeight = mapSettings.dotLabelStyle.fontWeight || 700;
 
   stations.forEach((station) => {
+    if (isJunctionStation(station)) return;
     const passing = stationToLines.get(station.id) || [];
     const isInterchange = passing.length > 1;
     const primaryColor = passing[0]?.color || '#64748b';
@@ -333,7 +336,9 @@ export function buildMetroSvg(params: {
     lines.forEach((line) => {
       const lineSecs = validSections.filter((s) => s.lineId === line.id);
       const topo = deriveLineTopology(line, lineSecs);
-      const ordered = topo.stationIds.map((id) => stationById.get(id)).filter(Boolean) as Station[];
+      const ordered = topo.stationIds
+        .map((id) => stationById.get(id))
+        .filter((st): st is Station => Boolean(st) && !isJunctionStation(st));
       if (ordered.length < 2) return;
 
       const labelText = topo.isLoop && !/环/.test(line.name) ? `${line.name}·环线` : line.name;

@@ -185,6 +185,66 @@ describe('Pro Operations Mode Phase 1 Engine & Isolation', () => {
     expect(kin.visits[4].dwellSec).toBeGreaterThan(0);
   });
 
+  test('invisible track junction node (kind: junction) always runs non-stop with zero dwell in kinematics', () => {
+    const graph = reconcileGraph({
+      stations: [
+        { id: 'syq', name: '三元桥', x: 0, y: 0 },
+        { id: 'j_cap', name: '分岔点', kind: 'junction', labelPosition: 'hidden', x: 100, y: 0 },
+        { id: 't3', name: '3号航站楼', x: 200, y: 40 },
+        { id: 't2', name: '2号航站楼', x: 180, y: -50 }
+      ],
+      sections: [
+        { id: 'e1', lineId: 'CAP', startStationId: 'syq', endStationId: 'j_cap' },
+        { id: 'e2', lineId: 'CAP', startStationId: 'j_cap', endStationId: 't3' },
+        { id: 'e3', lineId: 'CAP', startStationId: 't3', endStationId: 't2' },
+        { id: 'e4', lineId: 'CAP', startStationId: 't2', endStationId: 'j_cap' }
+      ],
+      lines: [
+        {
+          id: 'CAP',
+          name: '首都机场线',
+          color: '#A192B2',
+          stationIds: ['syq', 'j_cap', 't3', 't2'],
+          sectionIds: ['e1', 'e2', 'e3', 'e4']
+        }
+      ]
+    });
+
+    const pattern: ProServicePattern = {
+      id: 'pat_cap',
+      name: '首都机场单向环',
+      code: '机场环',
+      color: '#A192B2',
+      category: 'local',
+      stopAtStart: true,
+      headwaySec: 480,
+      bidirectional: false,
+      routeSteps: [
+        // 即使路由步里默认写了 stopAtEnd: true，道岔分岔点也必须强制不停站贯通直过
+        { kind: 'section', sectionId: 'e1', lineId: 'CAP', fromStationId: 'syq', toStationId: 'j_cap', stopAtEnd: true },
+        { kind: 'section', sectionId: 'e2', lineId: 'CAP', fromStationId: 'j_cap', toStationId: 't3', stopAtEnd: true },
+        { kind: 'section', sectionId: 'e3', lineId: 'CAP', fromStationId: 't3', toStationId: 't2', stopAtEnd: true },
+        { kind: 'section', sectionId: 'e4', lineId: 'CAP', fromStationId: 't2', toStationId: 'j_cap', stopAtEnd: true },
+        { kind: 'section', sectionId: 'e1', lineId: 'CAP', fromStationId: 'j_cap', toStationId: 'syq', stopAtEnd: true }
+      ]
+    };
+
+    const doc = createEmptyProOpsDocument();
+    doc.servicePatterns = [pattern];
+    const { proOps, validations } = reconcileProOps(graph, doc);
+    expect(validations.pat_cap.status).toBe('valid');
+
+    const kin = solveServiceKinematics(graph, proOps, proOps.servicePatterns[0], validations.pat_cap, false);
+    expect(kin.status).toBe('valid');
+    // 两次经过 j_cap（visits[1] 与 visits[4]）均为不停车直过、停站时间 0s
+    for (const idx of [1, 4]) {
+      expect(kin.visits[idx].stationId).toBe('j_cap');
+      expect(kin.visits[idx].isStop).toBe(false);
+      expect(kin.visits[idx].dwellSec).toBe(0);
+      expect(kin.visits[idx].passSpeedKmh).toBeGreaterThan(40);
+    }
+  });
+
   test('shared interchange station is NOT treated as track-connected without explicit ProTrackConnection', () => {
     const graph = reconcileGraph({
       stations: [

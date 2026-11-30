@@ -1,4 +1,4 @@
-import { Section, Station } from '../types';
+import { Section, Station, isJunctionStation } from '../types';
 import { MapGraph } from '../lib/graphOps';
 import { measureSectionDistance } from './distance';
 import {
@@ -244,6 +244,7 @@ export function solveServiceKinematics(
     proOps.lineSpecs[lineId] || createDefaultLineSpec('6B');
 
   const resolveDwellSec = (stationId: string, override?: number): number => {
+    if (isJunctionStation(stationMap.get(stationId))) return 0;
     if (typeof override === 'number' && Number.isFinite(override)) return override;
     const prof = proOps.stationProfiles[stationId];
     if (prof && typeof prof.dwellSec === 'number') return prof.dwellSec;
@@ -321,8 +322,9 @@ export function solveServiceKinematics(
       cumulativeMeters += dist;
       const endStation = stationMap.get(step.toStationId);
       const line = lineMap.get(step.lineId);
-      // 终到站列车必须刹停（isLastStep => 物理速度归零），但记录真实停靠标记
-      const physicalStop = isLastStep ? true : step.stopAtEnd;
+      // 终到站列车必须刹停（isLastStep => 物理速度归零）；中间无站名分岔点始终不停车贯通直过
+      const isEndJunction = isJunctionStation(endStation);
+      const physicalStop = isLastStep ? true : isEndJunction ? false : step.stopAtEnd;
       const visitIdx = visits.length;
 
       visits.push({
@@ -336,9 +338,9 @@ export function solveServiceKinematics(
         cumulativeMeters,
         arrivalSec: 0,
         departureSec: 0,
-        dwellSec: !isLastStep && step.stopAtEnd ? resolveDwellSec(step.toStationId, step.dwellSecOverride) : 0,
+        dwellSec: !isLastStep && physicalStop ? resolveDwellSec(step.toStationId, step.dwellSecOverride) : 0,
         passSpeedKmh: 0,
-        isTransferStation: (stationLineCount.get(step.toStationId) || 1) >= 2,
+        isTransferStation: !isEndJunction && (stationLineCount.get(step.toStationId) || 1) >= 2,
         hasTurnback: Boolean(proOps.stationProfiles[step.toStationId]?.hasTurnback),
         hasPassingTrack: Boolean(proOps.stationProfiles[step.toStationId]?.hasPassingTrack)
       });
@@ -398,7 +400,8 @@ export function solveServiceKinematics(
         });
       } else {
         const endStation = stationMap.get(step.toStationId);
-        const physicalStop = isLastStep ? true : step.stopAtEnd;
+        const isEndJunction = isJunctionStation(endStation);
+        const physicalStop = isLastStep ? true : isEndJunction ? false : step.stopAtEnd;
         const visitIdx = visits.length;
         visits.push({
           visitIndex: visitIdx,
@@ -411,9 +414,9 @@ export function solveServiceKinematics(
           cumulativeMeters,
           arrivalSec: 0,
           departureSec: 0,
-          dwellSec: !isLastStep && step.stopAtEnd ? resolveDwellSec(step.toStationId, step.dwellSecOverride) : 0,
+          dwellSec: !isLastStep && physicalStop ? resolveDwellSec(step.toStationId, step.dwellSecOverride) : 0,
           passSpeedKmh: 0,
-          isTransferStation: (stationLineCount.get(step.toStationId) || 1) >= 2,
+          isTransferStation: !isEndJunction && (stationLineCount.get(step.toStationId) || 1) >= 2,
           hasTurnback: Boolean(proOps.stationProfiles[step.toStationId]?.hasTurnback),
           hasPassingTrack: Boolean(proOps.stationProfiles[step.toStationId]?.hasPassingTrack)
         });

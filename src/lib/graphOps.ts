@@ -314,11 +314,13 @@ export function insertStationOnSection(
     sectionId: string;
     station: Station;
     splitSharedPair?: boolean;
+    /** 若在区间已有途经点下标处晋升为分岔点/站点，直接消费该途经点而不重复保留 */
+    atWaypointIndex?: number;
     connectFrom?: { lineId: string; fromStationId: string; waypoints?: Waypoint[] };
     makeId?: () => string;
   }
 ): MapGraph {
-  const { sectionId, station, splitSharedPair = true, connectFrom, makeId = defaultMakeId } = params;
+  const { sectionId, station, splitSharedPair = true, atWaypointIndex, connectFrom, makeId = defaultMakeId } = params;
   const targetSection = graph.sections.find((s) => s.id === sectionId);
   if (!targetSection) return graph;
 
@@ -345,12 +347,24 @@ export function insertStationOnSection(
     const startSt = stationById.get(sec.startStationId);
     const endSt = stationById.get(sec.endStationId);
     const wps = sec.waypoints || [];
-    let splitIdx = 0;
-    if (startSt && endSt && wps.length > 0) {
-      splitIdx = findWaypointInsertIndex(startSt, wps, endSt, station).insertIndex;
+    let firstWps: Waypoint[];
+    let secondWps: Waypoint[];
+    if (
+      sec.id === sectionId &&
+      typeof atWaypointIndex === 'number' &&
+      atWaypointIndex >= 0 &&
+      atWaypointIndex < wps.length
+    ) {
+      firstWps = wps.slice(0, atWaypointIndex);
+      secondWps = wps.slice(atWaypointIndex + 1);
+    } else {
+      let splitIdx = 0;
+      if (startSt && endSt && wps.length > 0) {
+        splitIdx = findWaypointInsertIndex(startSt, wps, endSt, station).insertIndex;
+      }
+      firstWps = wps.slice(0, splitIdx);
+      secondWps = wps.slice(splitIdx);
     }
-    const firstWps = wps.slice(0, splitIdx);
-    const secondWps = wps.slice(splitIdx);
 
     nextSections.push(
       {
@@ -358,14 +372,16 @@ export function insertStationOnSection(
         lineId: sec.lineId,
         startStationId: sec.startStationId,
         endStationId: station.id,
-        ...(firstWps.length ? { waypoints: firstWps } : {})
+        ...(firstWps.length ? { waypoints: firstWps } : {}),
+        ...(sec.parallelOrder ? { parallelOrder: [...sec.parallelOrder] } : {})
       },
       {
         id: makeId(),
         lineId: sec.lineId,
         startStationId: station.id,
         endStationId: sec.endStationId,
-        ...(secondWps.length ? { waypoints: secondWps } : {})
+        ...(secondWps.length ? { waypoints: secondWps } : {}),
+        ...(sec.parallelOrder ? { parallelOrder: [...sec.parallelOrder] } : {})
       }
     );
     lineInsertHint.set(sec.lineId, { a: sec.startStationId, b: sec.endStationId });

@@ -31,7 +31,8 @@ function snapshot(map, includeNotes) {
   };
   const VALID_LABEL_POS = ['auto','top','right','bottom','left','top-left','top-right','bottom-left','bottom-right','hidden'];
   const stations = map.stations.map(item => ({ id: item.id, name: text(item.name, 80, true), ...point(item),
-    labelPosition: VALID_LABEL_POS.includes(item.labelPosition) ? item.labelPosition : 'auto',
+    labelPosition: item.kind === 'junction' ? 'hidden' : (VALID_LABEL_POS.includes(item.labelPosition) ? item.labelPosition : 'auto'),
+    ...(item.kind === 'junction' ? { kind: 'junction' } : {}),
     ...(includeNotes && typeof item.note === 'string' ? { note: item.note.slice(0, 2000) } : {}) }));
   const cleanWaypoint = wp => {
     const base = { ...point(wp) };
@@ -155,7 +156,7 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
   const labels = [], occupied = [];
   const labelFontSize = ultraDense ? 11.5 : dense ? 13 : 17;
   const labelCandidates = graph.stations
-    .filter(st => st.labelPosition !== 'hidden' && (terminals.has(st.id) || (memberships.get(st.id)?.size || 0) > 1))
+    .filter(st => st.kind !== 'junction' && st.labelPosition !== 'hidden' && (terminals.has(st.id) || (memberships.get(st.id)?.size || 0) > 1))
     .sort((a, b) => (memberships.get(b.id)?.size || 0) - (memberships.get(a.id)?.size || 0));
   const maxLabels = ultraDense ? 24 : dense ? 26 : 18;
   const padRect = ultraDense ? 12 : 2;
@@ -173,7 +174,7 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
       labels.push(`<text x="${choice[0].toFixed(1)}" y="${choice[1].toFixed(1)}" font-size="${labelFontSize}" font-weight="600" fill="${dark ? '#f8fafc' : '#0f172a'}" stroke="${dark ? '#0b2035' : '#ffffff'}" stroke-width="${dense ? 2.6 : 3}" paint-order="stroke">${xml(station.name)}</text>`);
     }
   }
-  const dots = graph.stations.map(station => {
+  const dots = graph.stations.filter(st => st.kind !== 'junction').map(station => {
     const p = pos(station), colors = [...(memberships.get(station.id) || [])], transfer = colors.length > 1;
     const r = ultraDense ? (transfer ? 2.6 : 1.15) : dense ? (transfer ? 3.8 : 1.9) : (transfer ? 6 : 3.2);
     const sw = ultraDense ? (transfer ? 1.1 : 0.75) : dense ? (transfer ? 1.4 : 1.1) : (transfer ? 1.7 : 1.5);
@@ -215,7 +216,7 @@ function summary(work, owner = false) {
 function publication(raw, graph, author, origin) {
   const meta = metadata(raw), clean = snapshot(graph, meta.includeNotes);
   return { ...meta, snapshot: clean, author, revision: crypto.randomUUID(),
-    counts: { lines: clean.lines.length, stations: clean.stations.length, sections: clean.sections.length },
+    counts: { lines: clean.lines.length, stations: clean.stations.filter(st => st.kind !== 'junction').length, sections: clean.sections.length },
     baseMap: clean.mapSettings.baseMap.mode, ...(origin ? { origin } : {}) };
 }
 module.exports = { fail, metadata, snapshot, artwork, summary, publication };

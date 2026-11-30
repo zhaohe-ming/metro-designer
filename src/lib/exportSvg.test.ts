@@ -25,4 +25,39 @@ describe('buildMetroSvg', () => {
     expect(svg).toContain('#e11d48');
     expect(svg).toContain('#2563eb');
   });
+
+  it('omits station circles and labels for invisible track junction nodes while keeping continuous paths', () => {
+    const svg = buildMetroSvg({
+      lines: [
+        {
+          id: 'cap',
+          name: '首都机场线',
+          color: '#A192B2',
+          stationIds: ['syq', 'j1', 't3', 't2'],
+          sectionIds: ['e1', 'e2', 'e3', 'e4']
+        }
+      ],
+      stations: [
+        { id: 'syq', name: '三元桥', x: 0, y: 0 },
+        { id: 'j1', name: '机场高速分岔点', kind: 'junction', labelPosition: 'hidden', x: 120, y: 0 },
+        { id: 't3', name: '3号航站楼', x: 220, y: 40 },
+        { id: 't2', name: '2号航站楼', x: 200, y: -50 }
+      ],
+      sections: [
+        { id: 'e1', lineId: 'cap', startStationId: 'syq', endStationId: 'j1' },
+        { id: 'e2', lineId: 'cap', startStationId: 'j1', endStationId: 't3' },
+        { id: 'e3', lineId: 'cap', startStationId: 't3', endStationId: 't2' },
+        { id: 'e4', lineId: 'cap', startStationId: 't2', endStationId: 'j1' }
+      ],
+      mapSettings: DEFAULT_MAP_SETTINGS
+    });
+
+    // 4 条区间路径完整保留，但仅渲染 3 座真实车站的圆点与站名，不含分岔点名字
+    expect(svg).toContain('三元桥');
+    expect(svg).toContain('3号航站楼');
+    expect(svg).toContain('2号航站楼');
+    expect(svg).not.toContain('机场高速分岔点');
+    const circles = svg.match(/<circle /g) || [];
+    expect(circles).toHaveLength(3);
+  });
 });

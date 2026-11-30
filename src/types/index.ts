@@ -10,6 +10,8 @@ export type StationLabelPosition =
   | 'bottom-right'
   | 'hidden';
 
+export type StationKind = 'station' | 'junction';
+
 export interface Station {
   id: string;
   name: string;
@@ -19,7 +21,12 @@ export interface Station {
   lat?: number;
   note?: string;
   labelPosition?: StationLabelPosition;
+  /** 节点类型：'station' 普通车站（默认），'junction' 无站名隐形分岔/合流道岔点（在线路/途经点上引出支线时生成） */
+  kind?: StationKind;
 }
+
+export const isJunctionStation = (station?: Pick<Station, 'kind'> | null): boolean =>
+  station?.kind === 'junction';
 
 export type WaypointCurveMode = 'corner' | 'arc';
 

@@ -267,4 +267,45 @@ describe('core topology transactions (connect / loop / branch / insert / removeF
     expect(g1.stations.some((s) => s.id === 'hubB')).toBe(false);
     expect(g1.lines.find((l) => l.id === 'L2')!.stationIds).toEqual(['s3', 'hubA', 's4']);
   });
+
+  it('insertStationOnSection with atWaypointIndex consumes waypoint into a junction and closes a lollipop loop cleanly', () => {
+    const sec1 = section('sec1', 'CAP', 'syq', 't3', {
+      waypoints: [{ x: 100, y: 0 }, { x: 200, y: 0 }, { x: 260, y: 40 }]
+    });
+    const sec2 = section('sec2', 'CAP', 't3', 't2');
+    const line: Line = {
+      id: 'CAP',
+      name: '首都机场线',
+      color: '#A192B2',
+      stationIds: ['syq', 't3', 't2'],
+      sectionIds: ['sec1', 'sec2']
+    };
+    const g0: MapGraph = {
+      lines: [line],
+      stations: [station('syq', 0, 0), station('t3', 320, 60), station('t2', 280, -60)],
+      sections: [sec1, sec2]
+    };
+
+    const g1 = insertStationOnSection(g0, {
+      sectionId: 'sec1',
+      atWaypointIndex: 1,
+      station: { id: 'j_cap', name: '分岔点', kind: 'junction', labelPosition: 'hidden', x: 200, y: 0 },
+      splitSharedPair: false,
+      connectFrom: { lineId: 'CAP', fromStationId: 't2', waypoints: [{ x: 220, y: -50, mode: 'arc' }] }
+    });
+
+    // 原 2 段拆分 + 1 段闭合回环 = 4 段；被消费的第 1 个途经点绝不重复残留
+    expect(g1.sections).toHaveLength(4);
+    const stem = g1.sections.find((s) => s.startStationId === 'syq' && s.endStationId === 'j_cap')!;
+    const toT3 = g1.sections.find((s) => s.startStationId === 'j_cap' && s.endStationId === 't3')!;
+    const back = g1.sections.find((s) => s.startStationId === 't2' && s.endStationId === 'j_cap')!;
+    expect(stem.waypoints).toEqual([{ x: 100, y: 0 }]);
+    expect(toT3.waypoints).toEqual([{ x: 260, y: 40 }]);
+    expect(back.waypoints).toEqual([{ x: 220, y: -50, mode: 'arc' }]);
+
+    const meta = deriveLineTopology(g1.lines[0], g1.sections);
+    expect(meta.hasBranch).toBe(true);
+    expect(meta.isLoop).toBe(false);
+    expect(meta.terminalStationIds).toEqual(['syq']);
+  });
 });

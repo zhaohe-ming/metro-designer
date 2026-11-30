@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ColorPicker, Dropdown, Modal, Space, Tooltip, Typography, message } from 'antd';
 import Input from 'antd/es/input';
 import { CloseOutlined, DeleteOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
-import { LINE_COLORS, Line, Station } from '../types';
+import { LINE_COLORS, Line, Station, isJunctionStation } from '../types';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import { reorderIdsByDrag, triggerLightHaptic } from '../lib/mobileTouchAim';
@@ -287,10 +287,15 @@ const Sidebar: React.FC<SidebarProps> = ({
     return map;
   }, [stations]);
 
+  const visibleStations = useMemo(
+    () => stations.filter((station) => !isJunctionStation(station)),
+    [stations]
+  );
+
   const getLineStations = (line: Line) => {
     return line.stationIds
       .map((id) => stationById.get(id))
-      .filter(Boolean) as Station[];
+      .filter((station): station is Station => Boolean(station) && !isJunctionStation(station));
   };
 
   // 大线网站点列表虚拟滚动参数（超过阈值才启用窗口化裁剪，避免一次性挂载上千个 DOM 节点）
@@ -317,12 +322,12 @@ const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     const el = stationListScrollRef.current;
     if (!el) return;
-    const maxScroll = Math.max(0, stations.length * STATION_ITEM_STRIDE - el.clientHeight);
+    const maxScroll = Math.max(0, visibleStations.length * STATION_ITEM_STRIDE - el.clientHeight);
     if (el.scrollTop > maxScroll) {
       el.scrollTop = maxScroll;
       setStationScrollTop(maxScroll);
     }
-  }, [stations.length]);
+  }, [visibleStations.length]);
 
   const openNameModal = (line: Line) => {
     setNameChangeModal({
@@ -529,7 +534,7 @@ const Sidebar: React.FC<SidebarProps> = ({
             onChange={setMobilePane}
             options={[
               { value: 'lines', label: `${text.lineList} (${lines.length})` },
-              { value: 'stations', label: `${text.allStations} (${stations.length})` }
+              { value: 'stations', label: `${text.allStations} (${visibleStations.length})` }
             ]}
           />
         </div>
@@ -608,7 +613,8 @@ const Sidebar: React.FC<SidebarProps> = ({
             lines.map((line) => {
               const active = currentLineId === line.id;
               const isExpanded = !!expandedLines[line.id];
-              const lineStations = isExpanded ? getLineStations(line) : [];
+              const lineRealStations = getLineStations(line);
+              const lineStations = isExpanded ? lineRealStations : [];
 
               return (
                 <article
@@ -670,7 +676,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                     </div>
 
                     <div className="metro-line-card__sub">
-                      <span>{line.stationIds.length}{language === 'en-US' ? ' ' : ''}{text.stationUnit}</span>
+                      <span>{lineRealStations.length}{language === 'en-US' ? ' ' : ''}{text.stationUnit}</span>
                       <span aria-hidden="true">·</span>
                       <span>{line.sectionIds.length}{language === 'en-US' ? ' ' : ''}{text.sectionUnit}</span>
                     </div>
@@ -748,19 +754,19 @@ const Sidebar: React.FC<SidebarProps> = ({
       >
         <div className="metro-sidebar__section-head">
           <div className="metro-sidebar__section-title">{text.allStations}</div>
-          <Text type="secondary">{stations.length}</Text>
+          <Text type="secondary">{visibleStations.length}</Text>
         </div>
 
         <div
           ref={stationListScrollRef}
           className="metro-station-list"
           onScroll={(e) => {
-            if (stations.length > VIRTUALIZE_THRESHOLD) {
+            if (visibleStations.length > VIRTUALIZE_THRESHOLD) {
               setStationScrollTop(e.currentTarget.scrollTop);
             }
           }}
         >
-          {stations.length === 0 ? (
+          {visibleStations.length === 0 ? (
             <div className="metro-empty-card metro-empty-card--stations">
               {/* 单站点的小图：一个被光圈包围的圆点 */}
               <svg
@@ -778,8 +784,8 @@ const Sidebar: React.FC<SidebarProps> = ({
               <div className="metro-empty-card__title">{text.emptyStationsTitle}</div>
               <div className="metro-empty-card__text">{text.emptyStationsText}</div>
             </div>
-          ) : stations.length <= VIRTUALIZE_THRESHOLD ? (
-            stations.map((station) => (
+          ) : visibleStations.length <= VIRTUALIZE_THRESHOLD ? (
+            visibleStations.map((station) => (
               <div
                 key={station.id}
                 className={`metro-station-item${onFocusStation ? ' is-clickable' : ''}`}
@@ -796,11 +802,11 @@ const Sidebar: React.FC<SidebarProps> = ({
               const overscan = 8;
               const visibleCount = Math.ceil(stationViewportHeight / STATION_ITEM_STRIDE) + overscan * 2;
               const startIndex = Math.max(0, Math.floor(stationScrollTop / STATION_ITEM_STRIDE) - overscan);
-              const endIndex = Math.min(stations.length, startIndex + visibleCount);
-              const totalHeight = stations.length * STATION_ITEM_STRIDE - 8;
+              const endIndex = Math.min(visibleStations.length, startIndex + visibleCount);
+              const totalHeight = visibleStations.length * STATION_ITEM_STRIDE - 8;
               return (
                 <div className="metro-station-list__virtual" style={{ height: Math.max(0, totalHeight) }}>
-                  {stations.slice(startIndex, endIndex).map((station, idx) => (
+                  {visibleStations.slice(startIndex, endIndex).map((station, idx) => (
                     <div
                       key={station.id}
                       className={`metro-station-item metro-station-item--virtual${onFocusStation ? ' is-clickable' : ''}`}

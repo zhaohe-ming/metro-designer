@@ -4,7 +4,7 @@ import {
   computePlainVisualScales,
   estimateSingleLineTextWidth,
   liveElementScaleRatio,
-  plainCanvasElementScale
+  plainCanvasChannelScale
 } from '../lib/canvasZoom';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -53,6 +53,7 @@ import {
   Section,
   Waypoint,
   LINE_COLORS,
+  isJunctionStation,
   normalizeMapSettings
 } from '../types';
 import {
@@ -222,8 +223,9 @@ const LABEL_POSITION_OPTIONS: Array<{ key: StationLabelPosition; label: string }
 ];
 
 function generateNextStationName(stations: ReadonlyArray<Station>): string {
-  const existing = new Set(stations.map((s) => s.name.trim()));
-  let idx = stations.length + 1;
+  const realStations = stations.filter((s) => !isJunctionStation(s));
+  const existing = new Set(realStations.map((s) => s.name.trim()));
+  let idx = realStations.length + 1;
   while (existing.has(`站点 ${idx}`) || existing.has(`站点${idx}`)) {
     idx += 1;
   }
@@ -2148,6 +2150,109 @@ const Canvas: React.FC<CanvasProps> = ({
     setInlineRename({ stationId: newStationId, value: defaultName, originalName: defaultName });
   };
 
+  /**
+   * 在既有区间线段或途经点处无损生成隐形道岔分岔点（Station.kind = 'junction'），
+   * 并立即进入绘制态从该分岔点拉出支线；若当前已持笔且处于同线连绘中，则直接汇入分岔点闭合（如首都机场线灯泡环）。
+   */
+  const branchFromSectionAt = (
+    section: Section,
+    worldPos: { x: number; y: number },
+    containerPointer: { x: number; y: number },
+    opts?: { atWaypointIndex?: number; alsoConnectFromAnchor?: boolean }
+  ) => {
+    commitInlineRenameIfNeeded();
+    const startSt = stationById.get(section.startStationId);
+    const endSt = stationById.get(section.endStationId);
+    if (!startSt || !endSt) return;
+
+    const atWpIdx = opts?.atWaypointIndex;
+    const wps = section.waypoints || [];
+    const targetWp = typeof atWpIdx === 'number' && atWpIdx >= 0 && atWpIdx < wps.length ? wps[atWpIdx] : null;
+
+    let exactWorld: { x: number; y: number };
+    let lngLat: { lng?: number; lat?: number } = {};
+    if (targetWp) {
+      exactWorld = { x: targetWp.x, y: targetWp.y };
+      if (typeof targetWp.lng === 'number' && typeof targetWp.lat === 'number') {
+        lngLat = { lng: targetWp.lng, lat: targetWp.lat };
+      } else {
+        lngLat = getLngLatFromContainerPoint(containerPointer) || {};
+      }
+    } else {
+      const proj = findWaypointInsertIndex(
+        getDisplayPoint(startSt),
+        wps.map((wp) => ({ ...getWaypointDisplayPoint(wp), mode: wp.mode })),
+        getDisplayPoint(endSt),
+        worldPos
+      );
+      exactWorld = isAmapMode ? worldPos : proj.projectedPoint;
+      lngLat = getLngLatFromContainerPoint(containerPointer) || {};
+    }
+
+    const newJunctionId = createId();
+    const newJunctionObj: Station = {
+      id: newJunctionId,
+      name: isEn ? 'Junction' : '分岔点',
+      kind: 'junction',
+      labelPosition: 'hidden',
+      x: exactWorld.x,
+      y: exactWorld.y,
+      ...lngLat
+    };
+
+    const targetLineId = currentLineId || section.lineId;
+    const shouldConnect = Boolean(
+      opts?.alsoConnectFromAnchor && drawAnchorStationId && drawAnchorStationId !== newJunctionId
+    );
+    const willCloseSameLine = shouldConnect && targetLineId === section.lineId;
+
+    if (onApplyGraphTransaction) {
+      onApplyGraphTransaction(
+        (graph) =>
+          insertStationOnSection(graph, {
+            sectionId: section.id,
+            station: newJunctionObj,
+            splitSharedPair: false,
+            ...(typeof atWpIdx === 'number' ? { atWaypointIndex: atWpIdx } : {}),
+            ...(shouldConnect && drawAnchorStationId
+              ? {
+                  connectFrom: {
+                    lineId: targetLineId,
+                    fromStationId: drawAnchorStationId,
+                    waypoints: drawPendingWaypoints
+                  }
+                }
+              : {})
+          }),
+        { selectLineId: targetLineId }
+      );
+    } else {
+      onAddStation(newJunctionObj);
+    }
+
+    setSelectedStationIds(new Set());
+    setSelectedWaypoint(null);
+    setSelectedSectionId(null);
+    setArcEditorWaypoint(null);
+    setActiveTool('draw');
+    setDrawPendingWaypoints([]);
+    setDrawWaypointSubmode(false);
+
+    if (willCloseSameLine) {
+      liftDrawingPen();
+      message.success?.(isEn ? 'Merged & closed at junction' : '已汇入分岔点闭合（已自动抬笔）');
+    } else {
+      setDrawAnchorStationId(newJunctionId);
+      if (!shouldConnect) {
+        message.info?.(
+          isEn
+            ? 'Branching from junction — click to place stations or right-click to lift pen'
+            : '已从分岔点起笔：点击画布继续拉出支线，右键结束'
+        );
+      }
+    }
+  };
+
   // ==================== 站点单选/框选 60fps 拖拽与换乘合并 ====================
 
   const beginStationDrag = (stationId: string) => {
@@ -3401,6 +3506,7 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const handleStationClick = (station: Station, e?: any) => {
     if (readOnly) {
+      if (isJunctionStation(station)) return;
       if (onReadOnlyStationClick) {
         onReadOnlyStationClick(station);
         return;
@@ -3433,7 +3539,7 @@ const Canvas: React.FC<CanvasProps> = ({
   };
 
   const handleStationDoubleClick = (station: Station, e?: any) => {
-    if (readOnly) return;
+    if (readOnly || isJunctionStation(station)) return;
     e?.evt?.preventDefault?.();
     e.cancelBubble = true;
     commitInlineRenameIfNeeded();
@@ -3589,20 +3695,24 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const tier1StationIds = useMemo(() => {
     const set = new Set<string>();
+    const addIfStation = (id: string) => {
+      const st = stationById.get(id);
+      if (st && !isJunctionStation(st)) set.add(id);
+    };
     Object.entries(stationLineCounts).forEach(([id, count]) => {
-      if (count >= 2) set.add(id);
+      if (count >= 2) addIfStation(id);
     });
     lines.forEach((line) => {
       const topo = lineTopologyById.get(line.id);
       if (topo) {
-        topo.terminalStationIds.forEach((id) => set.add(id));
+        topo.terminalStationIds.forEach(addIfStation);
       } else if (line.stationIds.length > 0) {
-        set.add(line.stationIds[0]);
-        set.add(line.stationIds[line.stationIds.length - 1]);
+        addIfStation(line.stationIds[0]);
+        addIfStation(line.stationIds[line.stationIds.length - 1]);
       }
     });
     return set;
-  }, [stationLineCounts, lines, lineTopologyById]);
+  }, [stationLineCounts, lines, lineTopologyById, stationById]);
 
   const labelDensity = mapSettings.labelDensity;
 
@@ -3625,9 +3735,14 @@ const Canvas: React.FC<CanvasProps> = ({
     const synchronize = (viewportScale: number) => {
       const stage = stageRef.current;
       if (!stage) return;
-      const ratio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, dotScale);
-      const elementStrokeScale = isAmapMode ? strokeScale : plainCanvasElementScale(labelDensity, viewportScale);
-      stage.find('.zoom-sized-element').forEach((node: any) => node.scale({ x: ratio, y: ratio }));
+      const dotRatio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, dotScale, 'dot');
+      const labelRatio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, labelScale, 'label');
+      const pillRatio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, pillScale, 'pill');
+      const relLabelRatio = dotRatio > 1e-4 ? labelRatio / dotRatio : 1;
+      const elementStrokeScale = isAmapMode ? strokeScale : plainCanvasChannelScale(labelDensity, viewportScale, 'stroke');
+      stage.find('.zoom-sized-dot').forEach((node: any) => node.scale({ x: dotRatio, y: dotRatio }));
+      stage.find('.zoom-sized-label-rel').forEach((node: any) => node.scale({ x: relLabelRatio, y: relLabelRatio }));
+      stage.find('.zoom-sized-pill').forEach((node: any) => node.scale({ x: pillRatio, y: pillRatio }));
       stage
         .find('.zoom-sized-stroke')
         .forEach((node: any) => node.strokeWidth(stylePreset.lineWidth * elementStrokeScale));
@@ -3914,6 +4029,7 @@ const Canvas: React.FC<CanvasProps> = ({
     const stationGrid = new SpatialBoxGrid<StationCollisionBox>(gridCellSize);
     for (let i = 0; i < stations.length; i += 1) {
       const st = stations[i];
+      if (isJunctionStation(st)) continue;
       const pt = pointOf(st);
       stationGrid.insert({
         stationId: st.id,
@@ -3971,7 +4087,7 @@ const Canvas: React.FC<CanvasProps> = ({
     });
 
     const computed = sortedStations.reduce<Record<string, LabelRect>>((result, station) => {
-      if (station.labelPosition === 'hidden') return result;
+      if (isJunctionStation(station) || station.labelPosition === 'hidden') return result;
       const isT1 = tier1StationIds.has(station.id);
       if (labelDensity === 'key' && !isT1) return result;
       const hasPinnedPosition = Boolean(station.labelPosition && station.labelPosition !== 'auto');
@@ -4092,6 +4208,7 @@ const Canvas: React.FC<CanvasProps> = ({
     const labelValues = Object.values(labelPlacements);
     for (let i = 0; i < labelValues.length; i += 1) occupiedGrid.insert(labelValues[i]);
     for (let i = 0; i < stations.length; i += 1) {
+      if (isJunctionStation(stations[i])) continue;
       const point = pointOf(stations[i]);
       occupiedGrid.insert({
         x: point.x - scaledInterchangeRadius - scaledStationCollisionRadius,
@@ -4115,7 +4232,7 @@ const Canvas: React.FC<CanvasProps> = ({
       const topo = lineTopologyById.get(line.id);
       const orderedStations = (topo?.stationIds || line.stationIds)
         .map((id) => stationById.get(id))
-        .filter(Boolean) as Station[];
+        .filter((st): st is Station => Boolean(st) && !isJunctionStation(st));
       if (orderedStations.length < 2) return;
 
       const isLoop = Boolean(topo?.isLoop);
@@ -4276,8 +4393,9 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return stations.slice(0, 8);
-    return stations
+    const realStations = stations.filter((st) => !isJunctionStation(st));
+    if (!q) return realStations.slice(0, 8);
+    return realStations
       .filter((st) => {
         if (st.name.toLowerCase().includes(q)) return true;
         const passing = stationToLines.get(st.id) || [];
@@ -4353,6 +4471,12 @@ const Canvas: React.FC<CanvasProps> = ({
           const captured = findNearestStationInDrawCapture(worldPos, Boolean(e.evt?.altKey));
           if (captured) {
             handleStationClickInDrawMode(captured);
+            return;
+          }
+          if (e.evt?.shiftKey) {
+            branchFromSectionAt(seg.section, worldPos, pointer, {
+              alsoConnectFromAnchor: Boolean(drawAnchorStationId)
+            });
             return;
           }
           insertStationIntoSectionAt(seg.section, worldPos, pointer, Boolean(drawAnchorStationId));
@@ -4518,16 +4642,35 @@ const Canvas: React.FC<CanvasProps> = ({
         const top = Math.max(54, screen.y - 18);
         let label = '';
         let dotColor = currentLine?.color || '#3b82f6';
+        const isSnapJunction = isJunctionStation(drawSnapStation);
         if (!drawAnchorStationId) {
-          label = isEn ? `Start from "${drawSnapStation.name}"` : `从「${drawSnapStation.name}」起笔`;
+          label = isSnapJunction
+            ? isEn
+              ? 'Branch from junction'
+              : '从分岔点引出支线'
+            : isEn
+              ? `Start from "${drawSnapStation.name}"`
+              : `从「${drawSnapStation.name}」起笔`;
         } else if (drawAnchorStationId === drawSnapStation.id) {
           label = isEn ? 'Click to lift pen' : '点击抬笔结束当前段';
           dotColor = '#f59e0b';
         } else if (currentLine?.stationIds.includes(drawSnapStation.id)) {
-          label = isEn ? `Close loop to "${drawSnapStation.name}"` : `连接闭合至「${drawSnapStation.name}」`;
+          label = isSnapJunction
+            ? isEn
+              ? 'Merge & close at junction'
+              : '汇入分岔点闭合'
+            : isEn
+              ? `Close loop to "${drawSnapStation.name}"`
+              : `连接闭合至「${drawSnapStation.name}」`;
           dotColor = '#10b981';
         } else {
-          label = isEn ? `Transfer at "${drawSnapStation.name}"` : `接入「${drawSnapStation.name}」换乘`;
+          label = isSnapJunction
+            ? isEn
+              ? 'Join at junction'
+              : '接入分岔点合流'
+            : isEn
+              ? `Transfer at "${drawSnapStation.name}"`
+              : `接入「${drawSnapStation.name}」换乘`;
           dotColor = '#3b82f6';
         }
         return (
@@ -5610,7 +5753,7 @@ const Canvas: React.FC<CanvasProps> = ({
                 return (
                   <Group
                     key={`line_label_${label.key}`}
-                    name="zoom-sized-element"
+                    name="zoom-sized-pill"
                     x={label.x}
                     y={label.y}
                     listening={canDragBadge}
@@ -5758,6 +5901,15 @@ const Canvas: React.FC<CanvasProps> = ({
                         if (e.evt && e.evt.button !== undefined && e.evt.button !== 0) return;
                         e.cancelBubble = true;
                         commitInlineRenameIfNeeded();
+                        if (activeTool === 'draw') {
+                          const stage = e.target.getStage();
+                          const pointer = stage?.getPointerPosition?.() || worldToScreenPoint(waypointPoint);
+                          branchFromSectionAt(section, waypointPoint, pointer, {
+                            atWaypointIndex: idx,
+                            alsoConnectFromAnchor: Boolean(drawAnchorStationId)
+                          });
+                          return;
+                        }
                         setSelectedWaypoint({ sectionId: section.id, waypointIndex: idx });
                         setSelectedSectionId(section.id);
                       }}
@@ -5930,16 +6082,31 @@ const Canvas: React.FC<CanvasProps> = ({
 
               {/* 站点与换乘符号 */}
               {stations.map((station) => {
+                const isJunction = isJunctionStation(station);
+                if (isJunction && readOnly) return null;
                 const stationColor = getStationColor(station.id);
-                const labelRect = labelPlacements[station.id];
-                const isInterchangeStation = (stationLineCounts[station.id] || 0) > 1;
+                const labelRect = isJunction ? undefined : labelPlacements[station.id];
+                const isInterchangeStation = !isJunction && (stationLineCounts[station.id] || 0) > 1;
                 const stationPoint = getDisplayPoint(station);
                 const isSelected = selectedStationIds.has(station.id);
                 const isDrawAnchor = drawAnchorStationId === station.id && activeTool === 'draw';
                 const isDrawSnapped = drawSnapStationId === station.id && activeTool === 'draw';
                 const isMergeTarget = mergeTargetStationId === station.id;
                 const isHighlighted = highlightedStationId === station.id;
-                const baseR = isInterchangeStation ? scaledInterchangeRadius : scaledNormalStationRadius;
+                const showJunctionHandle =
+                  isJunction &&
+                  (isSelected ||
+                    isDrawAnchor ||
+                    isDrawSnapped ||
+                    isHighlighted ||
+                    isMergeTarget ||
+                    activeTool === 'draw' ||
+                    (!mapSettings.hideWaypoints && Boolean(currentLine && currentLine.stationIds.includes(station.id))));
+                const baseR = isJunction
+                  ? Math.max(4.5, 5.2 * dotScale)
+                  : isInterchangeStation
+                    ? scaledInterchangeRadius
+                    : scaledNormalStationRadius;
 
                 return (
                   <Group
@@ -5949,7 +6116,7 @@ const Canvas: React.FC<CanvasProps> = ({
                       if (node) stationGroupNodeMapRef.current.set(station.id, node);
                       else stationGroupNodeMapRef.current.delete(station.id);
                     }}
-                    name="touch-edit-node touch-station zoom-sized-element"
+                    name="touch-edit-node touch-station zoom-sized-dot"
                     dragDistance={isCompact ? 8 : 3}
                     x={stationPoint.x}
                     y={stationPoint.y}
@@ -5976,15 +6143,19 @@ const Canvas: React.FC<CanvasProps> = ({
                     onDblClick={(e) => handleStationDoubleClick(station, e)}
                     onContextMenu={(e) => handleStationRightClick(e, station)}
                   >
-                    {isCompact ? (
+                    {isCompact || isJunction ? (
                       <Circle
-                        radius={Math.max(scaledNormalStationRadius, 22 / (isAmapMode ? 1 : scale))}
+                        radius={
+                          isCompact
+                            ? Math.max(scaledNormalStationRadius, 22 / (isAmapMode ? 1 : scale))
+                            : Math.max(9 * dotScale, 11 / Math.max(0.35, isAmapMode ? 1 : scale))
+                        }
                         fill="rgba(0,0,0,0.001)"
                       />
                     ) : null}
 
                     {(isDrawAnchor || isDrawSnapped || isSelected || isMergeTarget || isHighlighted) && (() => {
-                      const hlNudge = !isInterchangeStation ? stationTrackNudges.get(station.id) : undefined;
+                      const hlNudge = !isInterchangeStation && !isJunction ? stationTrackNudges.get(station.id) : undefined;
                       return (
                         <Circle
                           x={hlNudge ? hlNudge.dx : 0}
@@ -6016,7 +6187,30 @@ const Canvas: React.FC<CanvasProps> = ({
                       );
                     })()}
 
-                    {isInterchangeStation ? (
+                    {isJunction ? (
+                      showJunctionHandle ? (() => {
+                        const diamondSize = Math.max(7.2, 8.2 * dotScale);
+                        return (
+                          <Rect
+                            x={0}
+                            y={0}
+                            width={diamondSize}
+                            height={diamondSize}
+                            offsetX={diamondSize / 2}
+                            offsetY={diamondSize / 2}
+                            rotation={45}
+                            cornerRadius={1.4 * dotScale}
+                            fill={canvasPalette.stationStroke}
+                            stroke={stationColor}
+                            strokeWidth={Math.max(1.8, 2.1 * dotScale)}
+                            shadowColor={canvasPalette.dotShadow}
+                            shadowBlur={suppressShadows ? 0 : 4}
+                            listening={false}
+                            perfectDrawEnabled={false}
+                          />
+                        );
+                      })() : null
+                    ) : isInterchangeStation ? (
                       (() => {
                         const linesHere = stationToLines.get(station.id) || [];
                         const plan = planInterchange(
@@ -6145,7 +6339,12 @@ const Canvas: React.FC<CanvasProps> = ({
                     })()}
 
                     {labelRect ? (
-                      <Group x={labelRect.x - stationPoint.x} y={labelRect.y - stationPoint.y} listening={false}>
+                      <Group
+                        name="zoom-sized-label-rel"
+                        x={labelRect.x - stationPoint.x}
+                        y={labelRect.y - stationPoint.y}
+                        listening={false}
+                      >
                         <Text
                           text={station.name}
                           width={labelRect.width}
@@ -6399,6 +6598,71 @@ const Canvas: React.FC<CanvasProps> = ({
             const stId = Array.from(selectedStationIds)[0];
             const st = stationById.get(stId);
             if (!st) return null;
+            if (isJunctionStation(st)) {
+              return (
+                <div className="metro-mobile-sel-bar" onMouseDown={(e) => e.stopPropagation()}>
+                  <div className="metro-mobile-sel-bar__row">
+                    <span className="metro-mobile-sel-bar__title">
+                      <span
+                        className="metro-floating-menu__dot"
+                        style={{ backgroundColor: getStationColor(st.id) }}
+                      />
+                      <span>{isEn ? 'Junction' : '线路分岔点'}</span>
+                    </span>
+                    <div className="metro-mobile-sel-bar__actions">
+                      <button
+                        type="button"
+                        className="metro-mobile-sel-bar__chip is-primary"
+                        onClick={() => {
+                          if (!currentLineId) {
+                            const owning = lines.find((l) => l.stationIds.includes(st.id));
+                            if (owning) onSelectLine?.(owning.id);
+                            else if (!requireSelectedLineForDraw()) return;
+                          }
+                          setSelectedStationIds(new Set());
+                          setActiveTool('draw');
+                          setDrawAnchorStationId(st.id);
+                          setDrawPendingWaypoints([]);
+                        }}
+                      >
+                        <NodeIndexOutlined /> {isEn ? 'Branch' : '拉支线'}
+                      </button>
+                      <button
+                        type="button"
+                        className="metro-mobile-sel-bar__chip"
+                        onClick={() => {
+                          onBeginInteraction?.();
+                          const promotedName = generateNextStationName(stations);
+                          onUpdateStation({ ...st, kind: undefined, name: promotedName, labelPosition: 'auto' });
+                          setSelectedStationIds(new Set());
+                          setInlineRename({ stationId: st.id, value: promotedName, originalName: promotedName });
+                        }}
+                      >
+                        <PlusCircleOutlined /> {isEn ? 'To Station' : '转为车站'}
+                      </button>
+                      <button
+                        type="button"
+                        className="metro-mobile-sel-bar__chip is-danger"
+                        onClick={() => {
+                          onDeleteStation(st.id);
+                          setSelectedStationIds(new Set());
+                        }}
+                      >
+                        <DeleteOutlined />
+                      </button>
+                      <button
+                        type="button"
+                        className="metro-mobile-sel-bar__close"
+                        onClick={() => setSelectedStationIds(new Set())}
+                        aria-label="关闭选中条"
+                      >
+                        <CloseOutlined />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
             const curLabelPos: StationLabelPosition = st.labelPosition || 'auto';
             const inCurrentLine = Boolean(currentLine && currentLine.stationIds.includes(st.id));
             return (
@@ -6542,6 +6806,26 @@ const Canvas: React.FC<CanvasProps> = ({
                       }}
                     >
                       <PlusCircleOutlined /> {isEn ? 'Insert Station' : '在此插站'}
+                    </button>
+                    <button
+                      type="button"
+                      className="metro-mobile-sel-bar__chip"
+                      onClick={() => {
+                        const sSt = stationById.get(sec.startStationId);
+                        const eSt = stationById.get(sec.endStationId);
+                        const fallbackWorld =
+                          sSt && eSt
+                            ? { x: (sSt.x + eSt.x) / 2, y: (sSt.y + eSt.y) / 2 }
+                            : { x: 0, y: 0 };
+                        const tap =
+                          lastSectionTapRef.current?.sectionId === sec.id
+                            ? lastSectionTapRef.current
+                            : { world: fallbackWorld, screen: worldToScreenPoint(fallbackWorld) };
+                        setSelectedSectionId(null);
+                        branchFromSectionAt(sec, tap.world, tap.screen, { alsoConnectFromAnchor: false });
+                      }}
+                    >
+                      <NodeIndexOutlined /> {isEn ? 'Branch' : '出岔引支线'}
                     </button>
                     {pMeta && pMeta.totalSlots === 2 ? (
                       <button
@@ -6968,6 +7252,25 @@ const Canvas: React.FC<CanvasProps> = ({
                       type="button"
                       className="metro-floating-menu__item"
                       onClick={() => {
+                        const sec = sectionById.get(sectionKey);
+                        closeAllFloatingMenus();
+                        if (sec) {
+                          branchFromSectionAt(
+                            sec,
+                            getWaypointDisplayPoint(currentPoint),
+                            { x: sectionContextMenu.x, y: sectionContextMenu.y },
+                            { atWaypointIndex: pointIndex, alsoConnectFromAnchor: false }
+                          );
+                        }
+                      }}
+                    >
+                      <NodeIndexOutlined />
+                      <span>{isEn ? 'Branch from this waypoint' : '在此途经点引出支线'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="metro-floating-menu__item"
+                      onClick={() => {
                         closeAllFloatingMenus();
                         setSelectedWaypoint({ sectionId: sectionKey, waypointIndex: pointIndex });
                         setArcEditorWaypoint({ sectionId: sectionKey, waypointIndex: pointIndex });
@@ -7156,6 +7459,30 @@ const Canvas: React.FC<CanvasProps> = ({
                       <PlusCircleOutlined />
                       <span>在此处插入中间站</span>
                     </button>
+                    <button
+                      type="button"
+                      className="metro-floating-menu__item"
+                      onClick={() => {
+                        const sec = sectionById.get(sectionKey);
+                        const stage = stageRef.current;
+                        if (sec && stage) {
+                          const worldPos = getPointerWorldPosition(stage, {
+                            x: sectionContextMenu.x,
+                            y: sectionContextMenu.y
+                          });
+                          closeAllFloatingMenus();
+                          branchFromSectionAt(
+                            sec,
+                            worldPos,
+                            { x: sectionContextMenu.x, y: sectionContextMenu.y },
+                            { alsoConnectFromAnchor: false }
+                          );
+                        }
+                      }}
+                    >
+                      <NodeIndexOutlined />
+                      <span>{isEn ? 'Branch from here (no station)' : '在此处出岔引支线（无站名）'}</span>
+                    </button>
                     {sectionWaypoints.length > 0 ? (
                       <div className="metro-floating-menu__wp-list">
                         {sectionWaypoints.map((pt, idx) => (
@@ -7236,10 +7563,80 @@ const Canvas: React.FC<CanvasProps> = ({
         stationContextMenu.station &&
         (() => {
           const st = stationContextMenu.station!;
+          const isJunction = isJunctionStation(st);
           const menuLeft = Math.max(12, Math.min(stationContextMenu.x, stageSize.width - 248));
-          const menuTop = Math.max(12, Math.min(stationContextMenu.y, stageSize.height - 340));
+          const menuTop = Math.max(12, Math.min(stationContextMenu.y, stageSize.height - (isJunction ? 210 : 365)));
           const curLabelPos: StationLabelPosition = st.labelPosition || 'auto';
           const inCurrentLine = Boolean(currentLine && currentLine.stationIds.includes(st.id));
+
+          if (isJunction) {
+            return (
+              <div
+                className="station-context-menu metro-floating-menu"
+                role="region"
+                aria-label="分岔点操作"
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{ top: menuTop, left: menuLeft, zIndex: 1000, width: 236 }}
+              >
+                <div className="metro-floating-menu__header">
+                  <span className="metro-floating-menu__dot" style={{ backgroundColor: getStationColor(st.id) }} />
+                  <span className="metro-floating-menu__title">{isEn ? 'Track Junction' : '线路分岔点（无站名）'}</span>
+                </div>
+
+                <button
+                  type="button"
+                  className="metro-floating-menu__item"
+                  onClick={() => {
+                    closeAllFloatingMenus();
+                    if (!currentLineId) {
+                      const owning = lines.find((l) => l.stationIds.includes(st.id));
+                      if (owning) onSelectLine?.(owning.id);
+                      else if (!requireSelectedLineForDraw()) return;
+                    }
+                    setActiveTool('draw');
+                    setDrawAnchorStationId(st.id);
+                    setDrawPendingWaypoints([]);
+                  }}
+                >
+                  <NodeIndexOutlined />
+                  <span>{isEn ? 'Branch from this junction' : '从分岔点引出支线'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="metro-floating-menu__item"
+                  onClick={() => {
+                    closeAllFloatingMenus();
+                    onBeginInteraction?.();
+                    const promotedName = generateNextStationName(stations);
+                    onUpdateStation({
+                      ...st,
+                      kind: undefined,
+                      name: promotedName,
+                      labelPosition: 'auto'
+                    });
+                    setInlineRename({ stationId: st.id, value: promotedName, originalName: promotedName });
+                  }}
+                >
+                  <PlusCircleOutlined />
+                  <span>{isEn ? 'Convert to regular station' : '转为普通车站'}</span>
+                </button>
+
+                <div className="metro-floating-menu__divider" />
+                <button
+                  type="button"
+                  className="metro-floating-menu__item is-danger"
+                  onClick={() => {
+                    onDeleteStation(st.id);
+                    closeAllFloatingMenus();
+                  }}
+                >
+                  <DeleteOutlined />
+                  <span>{isEn ? 'Delete junction (merge sections)' : '删除分岔点（合并区间）'}</span>
+                </button>
+              </div>
+            );
+          }
 
           return (
             <div
@@ -7319,6 +7716,18 @@ const Canvas: React.FC<CanvasProps> = ({
               </div>
 
               <div className="metro-floating-menu__divider" />
+              <button
+                type="button"
+                className="metro-floating-menu__item"
+                onClick={() => {
+                  onBeginInteraction?.();
+                  onUpdateStation({ ...st, kind: 'junction', labelPosition: 'hidden' });
+                  closeAllFloatingMenus();
+                }}
+              >
+                <EyeInvisibleOutlined />
+                <span>{isEn ? 'Convert to hidden junction' : '转为无名分岔点'}</span>
+              </button>
               {inCurrentLine && currentLine && onRemoveStationFromLine && (
                 <button
                   type="button"

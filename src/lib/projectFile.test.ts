@@ -51,4 +51,25 @@ describe('projectFile serialization & compatibility', () => {
     expect(() => parseMetroProjectJson('{bad json')).toThrow(/有效/);
     expect(() => parseMetroProjectJson('{"hello":1}')).toThrow(/线路与站点/);
   });
+
+  test('preserves invisible track junction kind and hidden labelPosition across .metro round-trip', () => {
+    const raw = serializeMetroProject({
+      name: '机场线测试',
+      lines: [{ id: 'cap', name: '首都机场线', color: '#A192B2', stationIds: ['s1', 'j1', 's2'], sectionIds: ['e1', 'e2'] }],
+      stations: [
+        { id: 's1', name: '三元桥', x: 0, y: 0 },
+        { id: 'j1', name: '分岔点', kind: 'junction', x: 100, y: 0 },
+        { id: 's2', name: '3号航站楼', x: 200, y: 40 }
+      ],
+      sections: [
+        { id: 'e1', lineId: 'cap', startStationId: 's1', endStationId: 'j1' },
+        { id: 'e2', lineId: 'cap', startStationId: 'j1', endStationId: 's2' }
+      ],
+      mapSettings: DEFAULT_MAP_SETTINGS
+    });
+    const parsed = parseMetroProjectJson(raw);
+    const junc = parsed.stations.find((s) => s.id === 'j1')!;
+    expect(junc.kind).toBe('junction');
+    expect(junc.labelPosition).toBe('hidden');
+  });
 });

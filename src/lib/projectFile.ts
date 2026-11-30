@@ -127,6 +127,10 @@ function normalizeStations(rawStations: unknown): Station[] {
       if (typeof st.lat === 'number' && Number.isFinite(st.lat)) normalized.lat = st.lat;
       if (typeof st.note === 'string' && st.note) normalized.note = st.note;
       if (typeof st.labelPosition === 'string') normalized.labelPosition = st.labelPosition as Station['labelPosition'];
+      if (st.kind === 'junction') {
+        normalized.kind = 'junction';
+        if (!normalized.labelPosition) normalized.labelPosition = 'hidden';
+      }
       return normalized;
     });
 }

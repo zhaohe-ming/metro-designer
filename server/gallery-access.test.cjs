@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { resolveGalleryAdmins } = require('./lib/galleryAccess');
-const { snapshot, artwork } = require('./lib/galleryDomain');
+const { snapshot, artwork, publication } = require('./lib/galleryDomain');
 
 test('reviewed server configuration grants only the approved account', () => {
   assert.deepEqual([...resolveGalleryAdmins(undefined)], ['3855166698@qq.com']);
@@ -99,7 +99,7 @@ test('official Greater Bay Area all-mode gallery seed validates with 70 lines, 1
   assert.match(art.svg, /广州南站/);
 });
 
-test('official Beijing 2026 full network gallery seed validates with all 28 operating lines and beijing_wide light-city basemap', () => {
+test('official Beijing 2026 full network gallery seed validates with all 28 operating lines, Airport Express junction loop, and beijing_wide light-city basemap', () => {
   const seeds = require('./lib/gallerySeeds');
   const bj = seeds.find(item => item.id === 'example-beijing-full');
   assert.ok(bj, 'example-beijing-full seed must exist');
@@ -107,15 +107,22 @@ test('official Beijing 2026 full network gallery seed validates with all 28 oper
   assert.equal(bj.city, '北京');
   const clean = snapshot(bj.snapshot, false);
   assert.equal(clean.lines.length, 28);
-  assert.equal(clean.stations.length, 422);
+  const realStations = clean.stations.filter(s => s.kind !== 'junction');
+  const junctions = clean.stations.filter(s => s.kind === 'junction');
+  assert.equal(realStations.length, 422);
+  assert.equal(junctions.length, 1);
+  assert.equal(junctions[0].labelPosition, 'hidden');
+  const pub = publication(bj, clean, bj.author);
+  assert.equal(pub.counts.stations, 422);
   assert.equal(clean.mapSettings.cityStyle, 'beijing');
   assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
   assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'beijing_wide');
-  const names = new Set(clean.stations.map(s => s.name));
+  const names = new Set(realStations.map(s => s.name));
   for (const required of ['苹果园', '环球度假区', '潞阳', '东坝北', '四季青桥', '马连洼', '回龙观西大街', '天通苑东', '东大桥', '潘家园西', '嘉会湖', '大红门', '朱房北', '大兴机场', '3号航站楼', '燕山']) {
     assert.ok(names.has(required), `missing required 2026 Beijing station: ${required}`);
   }
   const art = artwork({ title: bj.title, coverCrop: bj.coverCrop, snapshot: clean });
   assert.match(art.svg, /<svg /);
   assert.match(art.svg, /西直门/);
+  assert.doesNotMatch(art.svg, /首都机场高速分岔点/);
 });

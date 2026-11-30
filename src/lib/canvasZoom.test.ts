@@ -1,19 +1,24 @@
 import {
   AMAP_REFERENCE_ZOOM,
   computeAmapVisualScales,
+  computePlainVisualScales,
   estimateSingleLineTextWidth,
   liveElementScaleRatio,
-  plainCanvasElementScale
+  plainCanvasChannelScale,
+  plainCanvasElementScale,
+  ZoomScaleChannel
 } from './canvasZoom';
 
-test.each(['adaptive', 'key'] as const)('%s label size agrees during zoom and after settling', density => {
-  const fontSize = 13;
-  for (const before of [0.2, 0.5, 0.7, 0.9, 1, 1.3, 2, 4]) {
-    const rendered = plainCanvasElementScale(density, before);
-    for (const current of [0.1, 0.4, 0.6, 0.8, 1, 1.2, 1.5, 3, 5]) {
-      const livePixels = fontSize * rendered * liveElementScaleRatio(density, current, rendered) * current;
-      const settledPixels = fontSize * plainCanvasElementScale(density, current) * current;
-      expect(livePixels).toBeCloseTo(settledPixels, 10);
+test.each(['adaptive', 'key'] as const)('%s all 4 visual channels agree during zoom and after settling', density => {
+  const channels: ZoomScaleChannel[] = ['dot', 'stroke', 'label', 'pill'];
+  for (const ch of channels) {
+    for (const before of [0.1, 0.2, 0.47, 0.7, 1, 1.5, 3]) {
+      const rendered = plainCanvasChannelScale(density, before, ch);
+      for (const current of [0.08, 0.25, 0.47, 0.8, 1, 1.4, 2.5, 5]) {
+        const liveSize = rendered * liveElementScaleRatio(density, current, rendered, ch) * current;
+        const settledSize = plainCanvasChannelScale(density, current, ch) * current;
+        expect(liveSize).toBeCloseTo(settledSize, 10);
+      }
     }
   }
 });
@@ -22,18 +27,33 @@ test('paper elements always follow the viewport with no compensating size change
   for (const current of [0.1, 0.5, 1, 2, 5]) {
     expect(plainCanvasElementScale('paper', current)).toBe(1);
     expect(liveElementScaleRatio('paper', current, 1)).toBe(1);
+    expect(computePlainVisualScales('paper', current)).toMatchObject({
+      dotScale: 1,
+      strokeScale: 1,
+      labelScale: 1,
+      pillScale: 1
+    });
   }
 });
 
-test('screen-readable labels stay constant across the wide readable range and continuous at the clamps', () => {
-  for (const current of [0.55, 0.8, 1, 1.2, 1.6, 1.8]) {
-    expect(plainCanvasElementScale('adaptive', current) * current).toBeCloseTo(1, 10);
-  }
-  for (const boundary of [1 / 1.85, 1 / 0.55]) {
-    const left = plainCanvasElementScale('adaptive', boundary - 0.00001) * (boundary - 0.00001);
-    const right = plainCanvasElementScale('adaptive', boundary + 0.00001) * (boundary + 0.00001);
-    expect(Math.abs(left - right)).toBeLessThan(0.00003);
-  }
+test('mid-zoom adaptive scales keep interchange dots restrained while keeping lines and labels crisp', () => {
+  const mid = computePlainVisualScales('adaptive', 0.47);
+  expect(mid.dotScale).toBeLessThanOrEqual(1.28);
+  expect(mid.pillScale).toBeLessThanOrEqual(1.28);
+  expect(mid.dotScale).toBeLessThan(mid.strokeScale);
+  expect(mid.strokeScale).toBeLessThan(mid.labelScale);
+  expect(mid.allowTier1OverlapCull).toBe(true);
+
+  const macro = computePlainVisualScales('adaptive', 0.12);
+  expect(macro.dotScale).toBeCloseTo(1.28, 5);
+  expect(macro.strokeScale).toBeCloseTo(1.9, 5);
+  expect(macro.labelScale).toBeCloseTo(1.75, 5);
+
+  const exactOne = computePlainVisualScales('adaptive', 1);
+  expect(exactOne.dotScale).toBeCloseTo(1, 5);
+  expect(exactOne.strokeScale).toBeCloseTo(1, 5);
+  expect(exactOne.labelScale).toBeCloseTo(1, 5);
+  expect(exactOne.pillScale).toBeCloseTo(1, 5);
 });
 
 test('AMap visual scales are stateless, deterministic, and shrink dots/pills cleanly at city-wide zoom', () => {
