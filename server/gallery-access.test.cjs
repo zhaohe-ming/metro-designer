@@ -127,24 +127,25 @@ test('official Beijing 2026 full network gallery seed validates with all 28 oper
   assert.doesNotMatch(art.svg, /首都机场高速分岔点/);
 });
 
-test('official Tokyo Metropolis 2026 full network gallery seed validates with 57 all-mode lines, zero stray kana, and tokyo_wide light-city basemap', () => {
+test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates with 87 lines, 1200+ stations, zero stray kana, and tokyo_wide light-city basemap', () => {
   const seeds = require('./lib/gallerySeeds');
   const tk = seeds.find(item => item.id === 'example-tokyo-full');
   assert.ok(tk, 'example-tokyo-full seed must exist');
   assert.equal(tk.category, 'real');
   assert.equal(tk.city, '东京');
   const clean = snapshot(tk.snapshot, false);
-  assert.equal(clean.lines.length, 57);
-  assert.equal(clean.stations.length, 695);
+  assert.equal(clean.lines.length, 87);
+  assert.ok(clean.stations.length >= 1200, 'Greater Tokyo should have 1200+ unique stations');
   assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
   assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'tokyo_wide');
   const names = new Set(clean.stations.map(s => s.name));
-  for (const required of ['新宿', '涩谷', '池袋', '东京', '大手町', '银座', '品川', '高轮Gateway', '上野', '浅草', '押上', '秋叶原', '北千住', '六本木', '都厅前', '台场', '羽田机场第3航站楼', '吉祥寺', '立川', '多摩中心', '八王子', '高尾山口', '町田', '奥多摩']) {
-    assert.ok(names.has(required), `missing required Tokyo station: ${required}`);
+  for (const required of ['新宿', '涩谷', '池袋', '东京', '大手町', '银座', '品川', '高轮Gateway', '上野', '浅草', '押上', '秋叶原', '北千住', '六本木', '都厅前', '台场', '羽田机场第3航站楼', '成田机场第1航站楼', '横滨', '港未来', '新横滨', '镰仓高校前', '片濑江之岛', '横须贺中央', '大宫', '川越', '筑波', '千叶', '海滨幕张', '立川', '八王子', '奥多摩']) {
+    assert.ok(names.has(required), `missing required Greater Tokyo station: ${required}`);
   }
   const strayKana = clean.stations.filter(s => /[\u3040-\u309F\u30A0-\u30FF]/.test(s.name));
-  assert.equal(strayKana.length, 0, 'Tokyo Chinese station names must have zero stray kana');
+  assert.equal(strayKana.length, 0, 'Greater Tokyo Chinese station names must have zero stray kana');
   const art = artwork({ title: tk.title, coverCrop: tk.coverCrop, snapshot: clean });
   assert.match(art.svg, /<svg /);
   assert.match(art.svg, /新宿/);
+  assert.match(art.svg, /横滨/);
 });
