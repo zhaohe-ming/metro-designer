@@ -8,6 +8,7 @@ import {
   sampleRoundedRoadPolyline,
   sampleSmoothClosedPolygon,
   sampleSmoothOpenSpline,
+  shouldFeatherLightCityEdges,
   snapTerrainDrawPoint
 } from './lightCity';
 import { buildMetroSvg } from './exportSvg';
@@ -325,5 +326,25 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(freePt.snapped).toBe(false);
     expect(freePt.x).toBe(408);
     expect(freePt.y).toBe(294);
+  });
+
+  test('tokyo_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'tokyo_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'tokyo_wide',
+          seed: 2026,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'tk_lbl', type: 'label', kind: 'district', x: 0, y: 0, text: '皇居·丸之内' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('tokyo_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
 });
