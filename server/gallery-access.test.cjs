@@ -126,3 +126,25 @@ test('official Beijing 2026 full network gallery seed validates with all 28 oper
   assert.match(art.svg, /西直门/);
   assert.doesNotMatch(art.svg, /首都机场高速分岔点/);
 });
+
+test('official Tokyo Metropolis 2026 full network gallery seed validates with 57 all-mode lines, zero stray kana, and tokyo_wide light-city basemap', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const tk = seeds.find(item => item.id === 'example-tokyo-full');
+  assert.ok(tk, 'example-tokyo-full seed must exist');
+  assert.equal(tk.category, 'real');
+  assert.equal(tk.city, '东京');
+  const clean = snapshot(tk.snapshot, false);
+  assert.equal(clean.lines.length, 57);
+  assert.equal(clean.stations.length, 695);
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'tokyo_wide');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['新宿', '涩谷', '池袋', '东京', '大手町', '银座', '品川', '高轮Gateway', '上野', '浅草', '押上', '秋叶原', '北千住', '六本木', '都厅前', '台场', '羽田机场第3航站楼', '吉祥寺', '立川', '多摩中心', '八王子', '高尾山口', '町田', '奥多摩']) {
+    assert.ok(names.has(required), `missing required Tokyo station: ${required}`);
+  }
+  const strayKana = clean.stations.filter(s => /[\u3040-\u309F\u30A0-\u30FF]/.test(s.name));
+  assert.equal(strayKana.length, 0, 'Tokyo Chinese station names must have zero stray kana');
+  const art = artwork({ title: tk.title, coverCrop: tk.coverCrop, snapshot: clean });
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /新宿/);
+});

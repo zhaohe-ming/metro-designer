@@ -100,7 +100,7 @@ export function getLightCityPalette(isDark = false): LightCityPalette {
  */
 export function shouldFeatherLightCityEdges(lightCity: Pick<LightCitySettings, 'archetype'> | undefined): boolean {
   return Boolean(
-    lightCity && (REAL_CITY_PACKS[lightCity.archetype] || lightCity.archetype === 'gba_wide' || lightCity.archetype === 'beijing_wide')
+    lightCity && (REAL_CITY_PACKS[lightCity.archetype] || lightCity.archetype === 'gba_wide' || lightCity.archetype === 'beijing_wide' || lightCity.archetype === 'tokyo_wide')
   );
 }
 

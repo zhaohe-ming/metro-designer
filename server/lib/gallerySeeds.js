@@ -59,11 +59,13 @@ const ring = [
   [[120,600],[200,600],[520,600],[920,600],[1120,800]],
   [[360,80],[360,200],[360,440],[360,760],[360,880]]
 ];
+const tokyoFullSeed = require('./tokyoGallerySeed.json');
 const beijingFullSeed = require('./beijingGallerySeed.json');
 const gbaFullSeed = require('./gbaGallerySeed.json');
 const shanghaiFullSeed = require('./shanghaiGallerySeed.json');
 
 module.exports = [
+  tokyoFullSeed,
   beijingFullSeed,
   gbaFullSeed,
   shanghaiFullSeed,
