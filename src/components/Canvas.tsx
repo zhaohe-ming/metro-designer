@@ -3754,7 +3754,8 @@ const Canvas: React.FC<CanvasProps> = ({
       const { shiftedFlat, renderFlat } = buildSectionRenderGeometry(
         seg.controlPoints,
         directedOffset,
-        lineCornerRadius
+        lineCornerRadius,
+        meta
       );
 
       return {

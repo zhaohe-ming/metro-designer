@@ -199,4 +199,90 @@ describe('Corridor parallel continuity, custom ordering & express skip-stop avoi
     expect(svg).toContain('M 100 204.4 L 220 204.4');
     expect(svg).toContain('cy="204.4"');
   });
+
+  test('shallow-angle X-crossing lines (~19deg like Guangfo vs Intercity) and zoomed-out nearby tracks never falsely offset or detach from station dots', () => {
+    const lineOrderMap = new Map<string, number>([
+      ['gf', 0],
+      ['ic', 1],
+      ['nearby', 2]
+    ]);
+    // Exact geometry from real Foshan 澜石 -> 世纪莲 crossing 广肇广惠城际 张槎 -> 顺德北 (~19.4° angle)
+    const sections = [
+      {
+        id: 'gf_ls_sjl',
+        lineId: 'gf',
+        startStationId: 'lanshi',
+        endStationId: 'shijilian',
+        points: [
+          { x: -2775.5, y: -682.4 },
+          { x: -2734.7, y: -582.0 }
+        ]
+      },
+      {
+        id: 'ic_zc_sdb',
+        lineId: 'ic',
+        startStationId: 'zhangcha',
+        endStationId: 'shundebei',
+        points: [
+          { x: -2880, y: -770 },
+          { x: -2620, y: -480 }
+        ]
+      },
+      // Separate parallel line 14px away (must stay unshifted even when zoomed-out gap = 14px!)
+      {
+        id: 'near_sep',
+        lineId: 'nearby',
+        startStationId: 'p1',
+        endStationId: 'p2',
+        points: [
+          { x: -2761.5, y: -682.4 },
+          { x: -2720.7, y: -582.0 }
+        ]
+      }
+    ];
+
+    for (const gap of [5.5, 9, 14.5]) {
+      const layout = computeNetworkParallelLayout({
+        sections,
+        lineOrderMap,
+        gap,
+        stationLineCounts: { lanshi: 1, shijilian: 1, zhangcha: 1, shundebei: 1, p1: 1, p2: 1 }
+      });
+      expect(layout.bySectionId.get('gf_ls_sjl')!.directedOffset).toBe(0);
+      expect(layout.bySectionId.get('ic_zc_sdb')!.directedOffset).toBe(0);
+      expect(layout.bySectionId.get('near_sep')!.directedOffset).toBe(0);
+    }
+  });
+
+  test('diverging overlap leaving a shared hub pins un-nudged single-line stations back to station centers', () => {
+    const H = { x: 200, y: 100 }; // shared interchange (e.g. 罗山路)
+    const A = { x: 200, y: 200 }; // line 11 next stop (秀沿路), then turns east
+    const A2 = { x: 300, y: 200 };
+    const B = { x: 200, y: 280 }; // line 16 next stop (周浦东), continues south
+    const B2 = { x: 200, y: 380 };
+
+    const layout = computeNetworkParallelLayout({
+      sections: [
+        { id: 'l11_ha', lineId: 'l11', startStationId: 'H', endStationId: 'A', points: [H, A] },
+        { id: 'l11_aa2', lineId: 'l11', startStationId: 'A', endStationId: 'A2', points: [A, A2] },
+        { id: 'l16_hb', lineId: 'l16', startStationId: 'H', endStationId: 'B', points: [H, B] },
+        { id: 'l16_bb2', lineId: 'l16', startStationId: 'B', endStationId: 'B2', points: [B, B2] }
+      ],
+      lineOrderMap: new Map([['l11', 0], ['l16', 1]]),
+      gap: 8,
+      stationLineCounts: { H: 2, A: 1, A2: 1, B: 1, B2: 1 }
+    });
+
+    const m11 = layout.bySectionId.get('l11_ha')!;
+    const m16 = layout.bySectionId.get('l16_hb')!;
+    expect(m11.pinEndToCenter).toBe(true);
+    expect(m16.pinEndToCenter).toBe(true);
+
+    const g11 = buildSectionRenderGeometry([H, A], m11.directedOffset, 0, m11);
+    const g16 = buildSectionRenderGeometry([H, B], m16.directedOffset, 0, m16);
+    // Separated at hub H, yet landing dead-center on single-line dots A and B!
+    expect(Math.abs(g11.shiftedPoints[0].x - g16.shiftedPoints[0].x)).toBeCloseTo(8, 3);
+    expect(g11.shiftedPoints[1]).toMatchObject({ x: A.x, y: A.y });
+    expect(g16.shiftedPoints[1]).toMatchObject({ x: B.x, y: B.y });
+  });
 });

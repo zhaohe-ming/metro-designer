@@ -31,13 +31,21 @@ export function computeDirectedParallelOffset(
   return isCanonicalDirection ? canonicalOffset : -canonicalOffset;
 }
 
+export interface OffsetEndpointOptions {
+  /** 当起点是未做轨道微调的单线站时，强制起点回归圆心，杜绝单侧并行避让导致端点悬空脱节 */
+  pinStartToCenter?: boolean;
+  /** 当终点是未做轨道微调的单线站时，强制终点回归圆心，杜绝单侧并行避让导致端点悬空脱节 */
+  pinEndToCenter?: boolean;
+}
+
 /**
  * 对带圆角/圆弧元数据的折线做真正的角平分线等距平行偏移，并自动调整同心转角半径。
  */
 export function offsetPolylinePoints(
   points: RPoint[],
   offset: number,
-  fallbackCornerRadius = 0
+  fallbackCornerRadius = 0,
+  endpointOptions?: OffsetEndpointOptions
 ): RPoint[] {
   if (points.length === 0) return [];
   if (Math.abs(offset) < EPS || points.length === 1) {
@@ -71,11 +79,13 @@ export function offsetPolylinePoints(
   }
 
   const out: RPoint[] = new Array(clean.length);
-  out[0] = {
-    ...clean[0],
-    x: clean[0].x + normals[0].x * offset,
-    y: clean[0].y + normals[0].y * offset
-  };
+  out[0] = endpointOptions?.pinStartToCenter
+    ? { ...clean[0] }
+    : {
+        ...clean[0],
+        x: clean[0].x + normals[0].x * offset,
+        y: clean[0].y + normals[0].y * offset
+      };
 
   for (let i = 1; i < clean.length - 1; i += 1) {
     const nPrev = normals[i - 1];
@@ -113,11 +123,13 @@ export function offsetPolylinePoints(
 
   const lastIdx = clean.length - 1;
   const lastNormal = normals[segCount - 1];
-  out[lastIdx] = {
-    ...clean[lastIdx],
-    x: clean[lastIdx].x + lastNormal.x * offset,
-    y: clean[lastIdx].y + lastNormal.y * offset
-  };
+  out[lastIdx] = endpointOptions?.pinEndToCenter
+    ? { ...clean[lastIdx] }
+    : {
+        ...clean[lastIdx],
+        x: clean[lastIdx].x + lastNormal.x * offset,
+        y: clean[lastIdx].y + lastNormal.y * offset
+      };
 
   return out;
 }
@@ -128,9 +140,10 @@ export function offsetPolylinePoints(
 export function buildSectionRenderGeometry(
   controlPoints: RPoint[],
   directedOffset: number,
-  fallbackCornerRadius: number
+  fallbackCornerRadius: number,
+  endpointOptions?: OffsetEndpointOptions
 ): { shiftedFlat: number[]; renderFlat: number[]; shiftedPoints: RPoint[]; renderPoints: Array<{ x: number; y: number }> } {
-  const shiftedPoints = offsetPolylinePoints(controlPoints, directedOffset, fallbackCornerRadius);
+  const shiftedPoints = offsetPolylinePoints(controlPoints, directedOffset, fallbackCornerRadius, endpointOptions);
   const renderPoints = roundCorners(shiftedPoints, fallbackCornerRadius);
   return {
     shiftedPoints,
@@ -250,6 +263,10 @@ export interface SectionParallelMeta {
   localGroupSectionIds: string[];
   /** 走廊主轴方向提示：horizontal 代表上下排布，vertical 代表左右排布 */
   axisHint: 'horizontal' | 'vertical';
+  /** 起点是否为未做轨道微调的单线站（绘制时平滑归心，绝不悬空错位） */
+  pinStartToCenter?: boolean;
+  /** 终点是否为未做轨道微调的单线站（绘制时平滑归心，绝不悬空错位） */
+  pinEndToCenter?: boolean;
 }
 
 export interface NetworkParallelLayout {
@@ -297,7 +314,9 @@ function isScreenCanonicalVector(dx: number, dy: number): boolean {
 
 /**
  * 计算两条不同线路区间之间的平行共线投影重叠长度与方向点积（用于识别跨多区间直达快线与分段普线的几何重合）。
- * 十字/斜交换乘线因 |dot| < 0.94（夹角 > 20°）被直接过滤，绝不误触发平行避让。
+ * 严格要求：
+ * 1. 夹角 <= ~10°（|dot| >= 0.985），彻底杜绝小角度 X 形斜交线（如 15°~20° 交叉）被误判为并线；
+ * 2. 投影重叠段的首、中、尾三点均须落在 distTol 容差内（由线段凸性保证整段重叠区间始终贴合，绝不把中点交叉两端发散的线路误并线）。
  */
 function measureCollinearOverlap(
   shorter: IndexedSection,
@@ -312,7 +331,7 @@ function measureCollinearOverlap(
     for (let j = 0; j < longer.segs.length; j += 1) {
       const q = longer.segs[j];
       const dot = p.tx * q.tx + p.ty * q.ty;
-      if (Math.abs(dot) < 0.94) continue;
+      if (Math.abs(dot) < 0.985) continue;
 
       const u0 = (p.ax - q.ax) * q.tx + (p.ay - q.ay) * q.ty;
       const u1 = (p.bx - q.ax) * q.tx + (p.by - q.ay) * q.ty;
@@ -321,14 +340,18 @@ function measureCollinearOverlap(
       const ov = hi - lo;
       if (ov <= 4) continue;
 
-      const uMid = (lo + hi) * 0.5;
-      const qx = q.ax + q.tx * uMid;
-      const qy = q.ay + q.ty * uMid;
       const denom = u1 - u0;
-      const tP = Math.abs(denom) > EPS ? Math.max(0, Math.min(1, (uMid - u0) / denom)) : 0.5;
-      const px = p.ax + (p.bx - p.ax) * tP;
-      const py = p.ay + (p.by - p.ay) * tP;
-      if (Math.hypot(px - qx, py - qy) <= distTol) {
+      const distAt = (uVal: number) => {
+        const qx = q.ax + q.tx * uVal;
+        const qy = q.ay + q.ty * uVal;
+        const tP = Math.abs(denom) > EPS ? Math.max(0, Math.min(1, (uVal - u0) / denom)) : 0.5;
+        const px = p.ax + (p.bx - p.ax) * tP;
+        const py = p.ay + (p.by - p.ay) * tP;
+        return Math.hypot(px - qx, py - qy);
+      };
+
+      const uMid = (lo + hi) * 0.5;
+      if (distAt(lo) <= distTol && distAt(uMid) <= distTol && distAt(hi) <= distTol) {
         overlapLen += ov;
         signedDotSum += dot * ov;
       }
@@ -488,7 +511,8 @@ export function computeNetworkParallelLayout(params: {
     if (ra !== rb) parent[rb] = ra;
   };
 
-  const distTol = Math.max(11, Math.abs(gap) * 1.65);
+  // Pass B 使用与缩放无关的严格世界空间中心线容差（6.5px），杜绝缩远画布时 gap 放大把相距十余像素的独立走廊误吸成共轨导致端点脱节
+  const distTol = 6.5;
   const maxPairDetourDist = Math.max(120, Math.abs(gap) * 14);
 
   // Pass A: 相同起终点区间归组（排除相距甚远的环线半圈绕行支路）
@@ -539,7 +563,7 @@ export function computeNetworkParallelLayout(params: {
       const shorter = a.totalLen <= b.totalLen ? a : b;
       const longer = a.totalLen <= b.totalLen ? b : a;
       const { overlapLen } = measureCollinearOverlap(shorter, longer, distTol);
-      const minRequired = Math.max(16, Math.min(36, shorter.totalLen * 0.48));
+      const minRequired = Math.max(16, shorter.totalLen * 0.72);
       if (overlapLen >= minRequired) {
         union(a.idx, b.idx);
       }
@@ -909,6 +933,20 @@ export function computeNetworkParallelLayout(params: {
           dy = (dy / mag) * maxNudge;
         }
         stationTrackNudges.set(stId, { dx, dy });
+      }
+    });
+
+    // Stage 6: 任何未被微调的单线端点站（例如仅单侧区间触发共线避让的分岔站），标记端点归心，确保线路永远精准接入站点圆心
+    indexed.forEach((sec) => {
+      const meta = bySectionId.get(sec.input.id);
+      if (!meta || Math.abs(meta.directedOffset) <= 0.4) return;
+      const startSingle = (stationLineCounts[sec.input.startStationId] || 0) === 1;
+      const endSingle = (stationLineCounts[sec.input.endStationId] || 0) === 1;
+      if (startSingle && !stationTrackNudges.has(sec.input.startStationId)) {
+        meta.pinStartToCenter = true;
+      }
+      if (endSingle && !stationTrackNudges.has(sec.input.endStationId)) {
+        meta.pinEndToCenter = true;
       }
     });
   }

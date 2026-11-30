@@ -199,7 +199,8 @@ export function buildMetroSvg(params: {
     const line = lineById.get(sec.lineId)!;
     const start = stationById.get(sec.startStationId)!;
     const end = stationById.get(sec.endStationId)!;
-    const directedOffset = parallelLayout.bySectionId.get(sec.id)?.directedOffset || 0;
+    const meta = parallelLayout.bySectionId.get(sec.id);
+    const directedOffset = meta?.directedOffset || 0;
 
     const controlPoints = [
       { x: start.x, y: start.y },
@@ -211,7 +212,7 @@ export function buildMetroSvg(params: {
       })),
       { x: end.x, y: end.y }
     ];
-    const { renderPoints } = buildSectionRenderGeometry(controlPoints, directedOffset, fallbackCornerR);
+    const { renderPoints } = buildSectionRenderGeometry(controlPoints, directedOffset, fallbackCornerR, meta);
     if (renderPoints.length < 2) return;
     const d = renderPoints.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${fmt(pt.x)} ${fmt(pt.y)}`).join(' ');
     lineSvgElements.push(
