@@ -59,10 +59,12 @@ const ring = [
   [[120,600],[200,600],[520,600],[920,600],[1120,800]],
   [[360,80],[360,200],[360,440],[360,760],[360,880]]
 ];
+const beijingFullSeed = require('./beijingGallerySeed.json');
 const gbaFullSeed = require('./gbaGallerySeed.json');
 const shanghaiFullSeed = require('./shanghaiGallerySeed.json');
 
 module.exports = [
+  beijingFullSeed,
   gbaFullSeed,
   shanghaiFullSeed,
   network('yunchuan', '云川轨道交通线网', '八条线路串起老城、新城与两岸生活。放射与环线结合，体验多层次的换乘组织。', cloud,
