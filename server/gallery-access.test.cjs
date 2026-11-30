@@ -59,3 +59,23 @@ test('gallery snapshot preserves curved waypoint radius/mode, >20 waypoints, dia
   assert.match(art.svg, /<path d="M /);
   assert.match(art.svg, /© 高德地图/);
 });
+
+test('official Shanghai full network gallery seed validates with all 21 operating lines and light-city basemap', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const sh = seeds.find(item => item.id === 'example-shanghai-full');
+  assert.ok(sh, 'example-shanghai-full seed must exist');
+  assert.equal(sh.category, 'real');
+  assert.equal(sh.city, '上海');
+  const clean = snapshot(sh.snapshot, false);
+  assert.equal(clean.lines.length, 21);
+  assert.equal(clean.stations.length, 416);
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'shanghai_wide');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['蟠祥路·国家会计学院', '国家会展中心', '浦东南路', '向城路', '浦电路', '上海松江站', '金吉路', '康恒路', '景洪路', '西岑', '康文路', '汇臻路', '上海国际旅游度假区', '浦东1号2号航站楼', '滴水湖', '花桥']) {
+    assert.ok(names.has(required), `missing required 2026 station: ${required}`);
+  }
+  const art = artwork({ title: sh.title, coverCrop: sh.coverCrop, snapshot: clean });
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /人民广场/);
+});

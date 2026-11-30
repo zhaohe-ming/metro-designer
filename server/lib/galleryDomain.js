@@ -131,24 +131,41 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
   graph.lines.forEach(line => { terminals.add(line.stationIds[0]); terminals.add(line.stationIds[line.stationIds.length-1]); line.stationIds.forEach(id => { if(!memberships.has(id)) memberships.set(id,new Set());memberships.get(id).add(line.color); }); });
   const lineById = new Map(graph.lines.map(line => [line.id,line]));
   const defaultCornerR = (graph.mapSettings.cornerRadius || 0) * scale;
+  const dense = graph.stations.length > 150;
+  const routeStrokeW = dense ? 2.5 : 4;
   const routes = graph.sections.map(edge => {
     const wps = edge.waypoints || [];
-    const pts = [byId.get(edge.startStationId), ...wps, byId.get(edge.endStationId)].map(pos);
+    const sA = byId.get(edge.startStationId), sB = byId.get(edge.endStationId);
+    let pts = [sA, ...wps, sB].map(pos);
+    if (Array.isArray(edge.parallelOrder) && edge.parallelOrder.length >= 2) {
+      const idx = edge.parallelOrder.indexOf(edge.lineId);
+      if (idx >= 0) {
+        const off = (idx - (edge.parallelOrder.length - 1) / 2) * (routeStrokeW * 1.15);
+        const dx = pts[pts.length - 1].x - pts[0].x, dy = pts[pts.length - 1].y - pts[0].y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ox = (-dy / len) * off, oy = (dx / len) * off;
+        pts = pts.map(p => ({ x: p.x + ox, y: p.y + oy }));
+      }
+    }
     const radii = [0, ...wps.map(wp => typeof wp.radius === 'number' ? wp.radius * scale : undefined), 0];
     const d = buildRoundedRouteSvgPath(pts, radii, defaultCornerR);
-    return `<path d="${d}" fill="none" stroke="${color(lineById.get(edge.lineId).color)}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>`;
+    return `<path d="${d}" fill="none" stroke="${color(lineById.get(edge.lineId).color)}" stroke-width="${routeStrokeW}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
   const labels = [], occupied = [];
+  const labelFontSize = dense ? 13 : 17;
   const labelIds=new Set(graph.stations.filter(st=>st.labelPosition!=='hidden'&&(terminals.has(st.id)||(memberships.get(st.id)?.size||0)>1))
-    .sort((a,b)=>(memberships.get(b.id)?.size||0)-(memberships.get(a.id)?.size||0)).slice(0,18).map(st=>st.id));
+    .sort((a,b)=>(memberships.get(b.id)?.size||0)-(memberships.get(a.id)?.size||0)).slice(0,dense?26:18).map(st=>st.id));
   const dots = graph.stations.map(station => {
     const p=pos(station), colors=[...(memberships.get(station.id) || [])], transfer=colors.length>1;
     if (labelIds.has(station.id)) {
-      const labelWidth=station.name.length*17, choices=[[p.x-labelWidth/2,p.y-15],[p.x+14,p.y+6],[p.x-labelWidth/2,p.y+28]];
-      const choice=choices.find(([x,y])=>x>=8&&x+labelWidth<width-8&&y>15&&y<height-14&&!occupied.some(r=>x<r.x+r.w&&x+labelWidth>r.x&&y-17<r.y+20&&y+3>r.y));
-      if(choice){occupied.push({x:choice[0],y:choice[1]-17,w:labelWidth});labels.push(`<text x="${choice[0].toFixed(1)}" y="${choice[1].toFixed(1)}" font-size="17" font-weight="600" fill="${dark?'#f8fafc':'#0f172a'}" stroke="${dark?'#0b2035':'#ffffff'}" stroke-width="3" paint-order="stroke">${xml(station.name)}</text>`);}
+      const labelWidth=station.name.length*labelFontSize, lh=labelFontSize+3;
+      const choices=[[p.x-labelWidth/2,p.y-(dense?11:15)],[p.x+(dense?9:14),p.y+4],[p.x-labelWidth/2,p.y+(dense?20:28)],[p.x-labelWidth-(dense?9:14),p.y+4]];
+      const choice=choices.find(([x,y])=>x>=8&&x+labelWidth<width-8&&y>labelFontSize&&y<height-12&&!occupied.some(r=>x<r.x+r.w&&x+labelWidth>r.x&&y-labelFontSize<r.y+lh&&y+3>r.y));
+      if(choice){occupied.push({x:choice[0],y:choice[1]-labelFontSize,w:labelWidth});labels.push(`<text x="${choice[0].toFixed(1)}" y="${choice[1].toFixed(1)}" font-size="${labelFontSize}" font-weight="600" fill="${dark?'#f8fafc':'#0f172a'}" stroke="${dark?'#0b2035':'#ffffff'}" stroke-width="${dense?2.6:3}" paint-order="stroke">${xml(station.name)}</text>`);}
     }
-    return `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${transfer?6:3.2}" fill="${dark?'#0b2035':'#ffffff'}" stroke="${transfer?(dark?'#ffffff':'#18344b'):color(colors[0])}" stroke-width="${transfer?1.7:1.5}"/>`;
+    const r = dense ? (transfer ? 3.8 : 1.9) : (transfer ? 6 : 3.2);
+    const sw = dense ? (transfer ? 1.4 : 1.1) : (transfer ? 1.7 : 1.5);
+    return `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${r}" fill="${dark?'#0b2035':'#ffffff'}" stroke="${transfer?(dark?'#ffffff':'#18344b'):color(colors[0])}" stroke-width="${sw}"/>`;
   }).join('');
   const lc = !geo && graph.mapSettings.baseMap.mode === 'light-city' ? graph.mapSettings.baseMap.lightCity : null;
   const lcSvg = lc && Array.isArray(lc.features) ? lc.features.map(f => {

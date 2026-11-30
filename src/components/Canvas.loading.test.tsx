@@ -36,7 +36,7 @@ jest.mock('react-konva', () => {
     return React.createElement('div', { 'data-testid': 'stage', style }, children);
   });
   return { Stage, Layer: node('layer'), Circle: node('circle'), Text: node('text'), Group: node('group'),
-    Line: node('line'), Rect: node('rect'), Arc: node('arc'), Path: node('path') };
+    Line: node('line'), Rect: node('rect'), Arc: node('arc'), Path: node('path'), Image: node('image'), Shape: node('shape') };
 });
 const stations = Array.from({ length: 1000 }, (_, index) => ({ id: String(index), name: `站点${index}`,
   x: 9000 + index, y: 9000 + index, lng: 117 + index % 40 * 0.005, lat: 39 + Math.floor(index / 40) * 0.005 }));

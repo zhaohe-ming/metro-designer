@@ -17,8 +17,8 @@ module.exports = function createGalleryStore(ctx) {
         const now=new Date(Date.now()-seeds.indexOf(seed)*1000).toISOString();
         const published=publication(seed,seed.snapshot,seed.author);published.cover=require('./galleryDomain').artwork(published).svg;
         const work={id:seed.id, ownerId:null, sourceMapId:null, version:1, published, pending:null, visibility:'public',reviewStatus:'approved',featured:true,example:true,createdAt:now,updatedAt:now,publishedAt:now};
-        if(pool) await pool.query('INSERT INTO gallery_works(id,owner_id,source_map_id,payload) VALUES($1,NULL,NULL,$2) ON CONFLICT(id) DO NOTHING',[work.id,work]);
-        else { const db=json();if(!db.gallery.works.some(w=>w.id===work.id)){db.gallery.works.push(work);write(db);} }
+        if(pool) await pool.query('INSERT INTO gallery_works(id,owner_id,source_map_id,payload) VALUES($1,NULL,NULL,$2) ON CONFLICT(id) DO UPDATE SET payload = EXCLUDED.payload WHERE gallery_works.owner_id IS NULL',[work.id,work]);
+        else { const db=json();const idx=db.gallery.works.findIndex(w=>w.id===work.id);if(idx<0){db.gallery.works.push(work);write(db);}else if(db.gallery.works[idx].ownerId===null){db.gallery.works[idx]=work;write(db);} }
       }
     })().catch(error=>{ready=null;throw error;});
     return ready;
