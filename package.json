@@ -9,6 +9,10 @@
     "build": "node scripts/build-prod.cjs",
     "typecheck": "tsc --noEmit",
     "test": "react-scripts test",
+    "test:ci": "react-scripts test --watchAll=false",
+    "test:node": "node scripts/run-node-tests.cjs",
+    "test:gallery": "node scripts/gallery.test.cjs",
+    "test:all": "npm run typecheck && npm run test:ci && npm run test:node && npm run test:gallery",
     "eject": "react-scripts eject"
   },
   "dependencies": {

@@ -149,3 +149,67 @@ test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates
   assert.match(art.svg, /新宿/);
   assert.match(art.svg, /横滨/);
 });
+
+test('all 4 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const expected = [
+    { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },
+    { id: 'example-beijing-full', minSegs: 28, minPatterns: 4 },
+    { id: 'example-gba-full', minSegs: 70, minPatterns: 5 },
+    { id: 'example-tokyo-full', minSegs: 85, minPatterns: 5 }
+  ];
+  for (const spec of expected) {
+    const seed = seeds.find(item => item.id === spec.id);
+    assert.ok(seed, `missing seed ${spec.id}`);
+    const clean = snapshot(seed.snapshot, false);
+    const segs = clean.mapSettings?.videoExport?.segments || [];
+    assert.ok(segs.length >= spec.minSegs, `${spec.id} videoExport.segments (${segs.length}) < ${spec.minSegs}`);
+    assert.ok(segs.every(s => typeof s.openDate === 'string' && /^\d{4}-\d{2}/.test(s.openDate)), `${spec.id} segments must carry YYYY-MM openDate`);
+    assert.ok(clean.proOps && clean.proOps.schemaVersion === 1, `${spec.id} must preserve proOps v1`);
+    assert.ok(clean.proOps.servicePatterns.length >= spec.minPatterns, `${spec.id} proOps patterns (${clean.proOps.servicePatterns.length}) < ${spec.minPatterns}`);
+    assert.ok(Object.keys(clean.proOps.stationProfiles).length >= 2, `${spec.id} proOps should define passing/turnback stationProfiles`);
+  }
+});
+
+test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly', () => {
+  const base = {
+    lines: [{ id: 'L1', name: '1号线', color: '#2563eb', stationIds: ['S1', 'S2'], sectionIds: ['E1'] }],
+    stations: [
+      { id: 'S1', name: '起点', x: 0, y: 0 },
+      { id: 'S2', name: '终点', x: 240, y: 0 }
+    ],
+    sections: [{ id: 'E1', lineId: 'L1', startStationId: 'S1', endStationId: 'S2', waypoints: [] }],
+    mapSettings: {}
+  };
+  const emptyClean = snapshot({ ...base, proOps: { schemaVersion: 1, servicePatterns: [] } }, false);
+  assert.equal(emptyClean.proOps, undefined);
+
+  const populated = snapshot(
+    {
+      ...base,
+      proOps: {
+        schemaVersion: 1,
+        lineSpecs: { L1: { rollingStock: '6A', maxSpeedKmh: 120 } },
+        stationProfiles: { S1: { hasPassingTrack: true } },
+        servicePatterns: [
+          {
+            id: 'p1',
+            name: '快车',
+            code: '快',
+            color: '#2563eb',
+            category: 'express',
+            stopAtStart: true,
+            routeSteps: [{ kind: 'section', sectionId: 'E1', lineId: 'L1', fromStationId: 'S1', toStationId: 'S2', stopAtEnd: true }],
+            headwaySec: 600,
+            bidirectional: true
+          }
+        ]
+      }
+    },
+    false
+  );
+  assert.ok(populated.proOps);
+  assert.equal(populated.proOps.servicePatterns.length, 1);
+  assert.equal(populated.proOps.lineSpecs.L1.maxSpeedKmh, 120);
+  assert.equal(populated.proOps.stationProfiles.S1.hasPassingTrack, true);
+});

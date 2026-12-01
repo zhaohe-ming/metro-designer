@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { normalizeMapSettings } = require('./mapSettings');
+const { normalizeProOpsDocument } = require('./proOps');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const text = (value, max, required = false) => {
   if (typeof value !== 'string' || value.trim().length > max || (required && !value.trim())) throw fail('作品信息格式无效');
@@ -71,7 +72,18 @@ function snapshot(map, includeNotes) {
   });
   const mapSettings = normalizeMapSettings(map.mapSettings);
   if (mapSettings.baseMap.mode === 'amap' && [...stations, ...sections.flatMap(edge => edge.waypoints || [])].some(item => !Number.isFinite(item.lng) || !Number.isFinite(item.lat))) throw fail('高德线网含有缺少经纬度的站点或折点，请补齐后发布');
-  return { lines, stations, sections, mapSettings };
+  let proOps;
+  if (map.proOps && typeof map.proOps === 'object' && !Array.isArray(map.proOps)) {
+    const normalized = normalizeProOpsDocument(map.proOps);
+    const hasData =
+      Object.keys(normalized.lineSpecs).length > 0 ||
+      Object.keys(normalized.stationProfiles).length > 0 ||
+      Object.keys(normalized.sectionOverrides).length > 0 ||
+      normalized.trackConnections.length > 0 ||
+      normalized.servicePatterns.length > 0;
+    if (hasData) proOps = normalized;
+  }
+  return { lines, stations, sections, mapSettings, ...(proOps ? { proOps } : {}) };
 }
 const project = (lng, lat, zoom) => { const s = Math.sin(lat * Math.PI / 180), size = 256 * 2 ** zoom;
   return { x: (lng + 180) / 360 * size, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * size }; };

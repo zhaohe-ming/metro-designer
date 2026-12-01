@@ -294,3 +294,57 @@ test('从地理底图存档切换打开轻城市或纯画布存档（documentKey
   // 打开另一份轻城市存档时，绝不能触发地理->画布坐标变换写回！
   expect(onApplyGraphTransaction).not.toHaveBeenCalled();
 });
+
+test('大线网在纯画布放大局部时启用视口裁剪，显著减少挂载的 Konva 站点与区间节点', () => {
+  // 300 座横向分布跨度 30,000px 的站点（0..29900），在默认 960x640 视口下仅小部分落在可视区+缓冲区内
+  const wideStations = Array.from({ length: 300 }, (_, i) => ({
+    id: `w_${i}`,
+    name: `远景站${i}`,
+    x: i * 100,
+    y: 300
+  }));
+  const wideSections = Array.from({ length: 299 }, (_, i) => ({
+    id: `ws_${i}`,
+    lineId: 'l_wide',
+    startStationId: `w_${i}`,
+    endStationId: `w_${i + 1}`,
+    waypoints: []
+  }));
+  const wideLine = {
+    id: 'l_wide',
+    name: '超长测试干线',
+    color: '#2563eb',
+    stationIds: wideStations.map((s) => s.id),
+    sectionIds: wideSections.map((s) => s.id)
+  };
+
+  act(() => {
+    root.render(
+      <Canvas
+        currentLineId="l_wide"
+        lines={[wideLine]}
+        stations={wideStations as any}
+        sections={wideSections as any}
+        mapSettings={{
+          ...DEFAULT_MAP_SETTINGS,
+          showLineNameLabels: false,
+          baseMap: { mode: 'plain' }
+        }}
+        initialViewport={{ scale: 1, x: 0, y: 0 }}
+        documentKey="doc_cull_test"
+        onAddStation={() => {}}
+        onUpdateStation={() => {}}
+        onAddStationToLine={() => {}}
+        onRenameStation={() => {}}
+        onDeleteSection={() => {}}
+        onReorderStations={() => {}}
+        onDeleteStation={() => {}}
+      />
+    );
+  });
+
+  const mountedCircles = host.querySelectorAll('[data-node="circle"]').length;
+  // 300 站应被视口裁剪到 10..60 座左右，远低于全量 300 站
+  expect(mountedCircles).toBeGreaterThan(5);
+  expect(mountedCircles).toBeLessThan(80);
+});

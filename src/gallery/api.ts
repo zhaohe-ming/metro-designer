@@ -1,6 +1,7 @@
 import { getToken, MapSummary, UserDto } from '../api';
 import { Line, Station, Section, MapSettings } from '../types';
-export type Graph = {lines:Line[];stations:Station[];sections:Section[];mapSettings:MapSettings};
+import type { ProOpsDocument } from '../pro-ops/types';
+export type Graph = {lines:Line[];stations:Station[];sections:Section[];mapSettings:MapSettings;proOps?:ProOpsDocument};
 export type Crop = {zoom:number;x:number;y:number};
 export type Metadata = {title:string;description:string;city:string;category:'real'|'fictional'|'concept';allowFork:boolean;includeNotes:boolean;coverCrop:Crop};
 export type Work = Metadata & {id:string;author:{name:string;avatar?:string;official?:boolean};counts:{lines:number;stations:number;sections:number};

@@ -6,10 +6,18 @@ import {
   liveElementScaleRatio,
   plainCanvasChannelScale
 } from '../lib/canvasZoom';
+import {
+  boundsIntersect,
+  computeFlatPolylineBounds,
+  computeSnapshotWorldRect,
+  computeVisibleWorldBounds,
+  pointInBounds,
+  WorldBounds
+} from '../lib/viewportCull';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Konva from 'konva';
-import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape } from 'react-konva';
+import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape, Image as KonvaImage } from 'react-konva';
 import { Input, Button, message, ColorPicker, Dropdown, Tooltip, Spin } from 'antd';
 import {
   ArrowDownOutlined,
@@ -514,6 +522,12 @@ const Canvas: React.FC<CanvasProps> = ({
     screen: { x: number; y: number };
   } | null>(null);
   const stageRef = useRef<any>(null);
+  const mainNetworkLayerRef = useRef<any>(null);
+  const mainNetworkGroupRef = useRef<any>(null);
+  const panSnapshotImageRef = useRef<any>(null);
+  const interactionSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interactionSnapshotActiveRef = useRef(false);
+  const zoomOverrideActiveRef = useRef(false);
   const overlayLayerRef = useRef<any>(null);
   const drawingPreviewLineRef = useRef<any>(null);
   const tempDragWaypointRef = useRef<any>(null);
@@ -539,6 +553,7 @@ const Canvas: React.FC<CanvasProps> = ({
   const isAmapMode = mapSettings.baseMap.mode === 'amap';
   const isLightCityMode = mapSettings.baseMap.mode === 'light-city';
   const lightCity = mapSettings.baseMap.lightCity;
+  const isLargeGraph = stations.length > 200 || sections.length > 200;
 
   // 轻城市「底图造景」独立状态（平时关闭，地形元素 100% 锁定防误触）
   const [terrainEditMode, setTerrainEditMode] = useState(false);
@@ -1688,30 +1703,116 @@ const Canvas: React.FC<CanvasProps> = ({
     onUpdateSection
   ]);
 
+  const captureInteractionSnapshot = () => {
+    if (
+      interactionSnapshotActiveRef.current ||
+      isAmapMode ||
+      terrainEditMode ||
+      isDraggingNode ||
+      !isLargeGraph ||
+      !canvasSceneReady
+    ) {
+      return;
+    }
+    const stage = stageRef.current;
+    const layer = mainNetworkLayerRef.current;
+    const group = mainNetworkGroupRef.current;
+    const snapNode = panSnapshotImageRef.current;
+    if (!stage || !layer || !group || !snapNode) return;
+    const srcCanvas = layer.getCanvas?.()?._canvas as HTMLCanvasElement | undefined;
+    if (!srcCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0) return;
+    const worldRect = computeSnapshotWorldRect(stage.position(), stage.scaleX(), stageSize.width, stageSize.height);
+    if (!worldRect) return;
+
+    let snapCanvas = interactionSnapshotCanvasRef.current;
+    if (!snapCanvas) {
+      if (typeof document === 'undefined') return;
+      snapCanvas = document.createElement('canvas');
+      interactionSnapshotCanvasRef.current = snapCanvas;
+    }
+    if (snapCanvas.width !== srcCanvas.width || snapCanvas.height !== srcCanvas.height) {
+      snapCanvas.width = srcCanvas.width;
+      snapCanvas.height = srcCanvas.height;
+    }
+    const ctx = snapCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, snapCanvas.width, snapCanvas.height);
+    ctx.drawImage(srcCanvas, 0, 0);
+
+    snapNode.image(snapCanvas);
+    snapNode.position({ x: worldRect.x, y: worldRect.y });
+    snapNode.size({ width: worldRect.width, height: worldRect.height });
+    snapNode.visible(true);
+    group.visible(false);
+    layer.listening(false);
+    interactionSnapshotActiveRef.current = true;
+  };
+
+  const releaseInteractionSnapshot = useCallback(() => {
+    if (!interactionSnapshotActiveRef.current) return;
+    interactionSnapshotActiveRef.current = false;
+    panSnapshotImageRef.current?.visible?.(false);
+    mainNetworkGroupRef.current?.visible?.(true);
+    const layer = mainNetworkLayerRef.current;
+    if (layer) {
+      layer.listening(canvasSceneReady && activeTool !== 'pan' && !isSpaceHeld);
+      layer.batchDraw?.();
+    }
+  }, [canvasSceneReady, activeTool, isSpaceHeld]);
+
+  useLayoutEffect(() => {
+    releaseInteractionSnapshot();
+  }, [
+    releaseInteractionSnapshot,
+    stations,
+    sections,
+    lines,
+    mapSettings,
+    isAmapMode,
+    terrainEditMode,
+    isDraggingNode,
+    stageSize.width,
+    stageSize.height,
+    canvasSceneReady
+  ]);
+
   const startCanvasInteraction = () => {
     if (canvasInteractionEndTimerRef.current !== null) {
       window.clearTimeout(canvasInteractionEndTimerRef.current);
       canvasInteractionEndTimerRef.current = null;
     }
+    captureInteractionSnapshot();
     setIsMapInteracting(true);
+  };
+
+  const finishCanvasInteractionNow = () => {
+    releaseInteractionSnapshot();
+    const stage = stageRef.current;
+    if (stage && !isAmapMode) {
+      const pos = stage.position();
+      const sx = stage.scaleX();
+      syncZoomElementSizesRef.current(sx);
+      setScale((prev) => (Math.abs(sx - prev) > 0.0001 ? sx : prev));
+      setPosition((prev) =>
+        Math.abs(pos.x - prev.x) > 0.5 || Math.abs(pos.y - prev.y) > 0.5 ? { x: pos.x, y: pos.y } : prev
+      );
+      stage.batchDraw?.();
+    }
+    setIsMapInteracting(false);
   };
 
   const scheduleCanvasInteractionEnd = (delayMs = 150) => {
     if (canvasInteractionEndTimerRef.current !== null) {
       window.clearTimeout(canvasInteractionEndTimerRef.current);
+      canvasInteractionEndTimerRef.current = null;
+    }
+    if (delayMs <= 0) {
+      finishCanvasInteractionNow();
+      return;
     }
     canvasInteractionEndTimerRef.current = window.setTimeout(() => {
       canvasInteractionEndTimerRef.current = null;
-      const stage = stageRef.current;
-      if (stage && !isAmapMode) {
-        const pos = stage.position();
-        const sx = stage.scaleX();
-        setScale((prev) => (Math.abs(sx - prev) > 0.0001 ? sx : prev));
-        setPosition((prev) =>
-          Math.abs(pos.x - prev.x) > 0.5 || Math.abs(pos.y - prev.y) > 0.5 ? { x: pos.x, y: pos.y } : prev
-        );
-      }
-      setIsMapInteracting(false);
+      finishCanvasInteractionNow();
     }, delayMs);
   };
 
@@ -1725,7 +1826,7 @@ const Canvas: React.FC<CanvasProps> = ({
     }
 
     startCanvasInteraction();
-    scheduleCanvasInteractionEnd(150);
+    scheduleCanvasInteractionEnd(140);
 
     const now = performance.now();
     if (now - wheelStepLockRef.current < WHEEL_STEP_LOCK_MS) return;
@@ -1753,7 +1854,9 @@ const Canvas: React.FC<CanvasProps> = ({
 
     stage.scale({ x: clampedScale, y: clampedScale });
     stage.position(newPos);
-    syncZoomElementSizesRef.current(clampedScale);
+    if (!interactionSnapshotActiveRef.current) {
+      syncZoomElementSizesRef.current(clampedScale);
+    }
     stage.batchDraw();
   };
 
@@ -2911,7 +3014,9 @@ const Canvas: React.FC<CanvasProps> = ({
     }
     stage.scale({ x: next.scale, y: next.scale });
     stage.position({ x: next.x, y: next.y });
-    syncZoomElementSizesRef.current(next.scale);
+    if (!interactionSnapshotActiveRef.current) {
+      syncZoomElementSizesRef.current(next.scale);
+    }
     stage.batchDraw();
   };
 
@@ -3269,7 +3374,7 @@ const Canvas: React.FC<CanvasProps> = ({
       if (Math.abs(sx - scale) > 0.001) {
         setScale(sx);
       }
-      scheduleCanvasInteractionEnd(120);
+      scheduleCanvasInteractionEnd(0);
       return;
     }
 
@@ -3735,6 +3840,9 @@ const Canvas: React.FC<CanvasProps> = ({
     const synchronize = (viewportScale: number) => {
       const stage = stageRef.current;
       if (!stage) return;
+      const isDiverged = !isAmapMode && Math.abs(viewportScale - scale) >= 1e-4;
+      if (!isDiverged && !zoomOverrideActiveRef.current) return;
+      zoomOverrideActiveRef.current = isDiverged;
       const dotRatio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, dotScale, 'dot');
       const labelRatio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, labelScale, 'label');
       const pillRatio = isAmapMode ? 1 : liveElementScaleRatio(labelDensity, viewportScale, pillScale, 'pill');
@@ -3748,7 +3856,9 @@ const Canvas: React.FC<CanvasProps> = ({
         .forEach((node: any) => node.strokeWidth(stylePreset.lineWidth * elementStrokeScale));
     };
     syncZoomElementSizesRef.current = synchronize;
-    synchronize(stageRef.current?.scaleX() || scale);
+    if (!interactionSnapshotActiveRef.current) {
+      synchronize(stageRef.current?.scaleX() || scale);
+    }
   });
 
   const scaledLineWidth = stylePreset.lineWidth * strokeScale;
@@ -3773,8 +3883,6 @@ const Canvas: React.FC<CanvasProps> = ({
   const scaledLineLabelTerminalGap = 12 * pillScale;
   const scaledLineLabelMinDistance = 20 * pillScale;
   const scaledLineLabelSideGap = 7 * pillScale;
-
-  const isLargeGraph = stations.length > 200 || sections.length > 200;
 
   const parallelSceneData = useMemo(() => {
     if (!canvasSceneReady) {
@@ -4406,13 +4514,94 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const viewportScaleForHit = isAmapMode ? 1 : scale;
 
+  // 大线网视口裁剪（>= 120 站且非高德/底图造景态）：只挂载当前可视区（含四周过扫缓冲区）及正在交互的节点，大幅降低 Konva 节点数与重绘耗时
+  const shouldViewportCull =
+    canvasSceneReady &&
+    !isAmapMode &&
+    !terrainEditMode &&
+    stations.length >= 120 &&
+    stageSize.width > 0 &&
+    stageSize.height > 0;
+
+  const visibleWorldBounds = useMemo<WorldBounds | null>(() => {
+    if (!shouldViewportCull) return null;
+    const overscanPx = Math.max(420, Math.round(Math.max(stageSize.width, stageSize.height) * 0.45));
+    return computeVisibleWorldBounds(position, scale, stageSize.width, stageSize.height, overscanPx);
+  }, [shouldViewportCull, position.x, position.y, scale, stageSize.width, stageSize.height]);
+
+  const segmentBoundsBySectionId = useMemo(() => {
+    const map = new Map<string, WorldBounds>();
+    if (!canvasSceneReady || isAmapMode) return map;
+    for (let i = 0; i < preparedLineSegments.length; i += 1) {
+      const seg = preparedLineSegments[i];
+      const b = computeFlatPolylineBounds(seg.renderFlat);
+      if (b) map.set(seg.section.id, b);
+    }
+    return map;
+  }, [canvasSceneReady, isAmapMode, preparedLineSegments]);
+
+  const pinnedStationIds = useMemo(() => {
+    const set = new Set<string>();
+    selectedStationIds.forEach((id) => set.add(id));
+    if (drawAnchorStationId) set.add(drawAnchorStationId);
+    if (drawSnapStationId) set.add(drawSnapStationId);
+    if (mergeTargetStationId) set.add(mergeTargetStationId);
+    if (highlightedStationId) set.add(highlightedStationId);
+    if (inlineRename?.stationId) set.add(inlineRename.stationId);
+    if (selectedSectionId) {
+      const sec = sectionById.get(selectedSectionId);
+      if (sec) {
+        set.add(sec.startStationId);
+        set.add(sec.endStationId);
+      }
+    }
+    if (selectedWaypoint?.sectionId) {
+      const sec = sectionById.get(selectedWaypoint.sectionId);
+      if (sec) {
+        set.add(sec.startStationId);
+        set.add(sec.endStationId);
+      }
+    }
+    if (arcEditorWaypoint?.sectionId) {
+      const sec = sectionById.get(arcEditorWaypoint.sectionId);
+      if (sec) {
+        set.add(sec.startStationId);
+        set.add(sec.endStationId);
+      }
+    }
+    return set;
+  }, [
+    selectedStationIds,
+    drawAnchorStationId,
+    drawSnapStationId,
+    mergeTargetStationId,
+    highlightedStationId,
+    inlineRename,
+    selectedSectionId,
+    selectedWaypoint,
+    arcEditorWaypoint,
+    sectionById
+  ]);
+
   const renderLines = (suppressShadow: boolean) => {
     const result: JSX.Element[] = [];
     const hitStroke = Math.max(SECTION_HIT_STROKE_WIDTH / Math.max(0.28, viewportScaleForHit), scaledLineWidth + 14);
+    const sectionCullPad = Math.max(36, scaledLineWidth * 4);
 
     preparedLineSegments.forEach((seg) => {
       const { slotIndex, renderFlat } = seg;
       const isSelectedSec = selectedSectionId === seg.section.id;
+      if (
+        visibleWorldBounds &&
+        !isSelectedSec &&
+        !pinnedStationIds.has(seg.section.startStationId) &&
+        !pinnedStationIds.has(seg.section.endStationId)
+      ) {
+        const segBounds = segmentBoundsBySectionId.get(seg.section.id);
+        if (segBounds && !boundsIntersect(segBounds, visibleWorldBounds, sectionCullPad)) {
+          return;
+        }
+      }
 
       const handleSectionMouseDown = (e: any) => {
         if (readOnly) return;
@@ -4576,7 +4765,9 @@ const Canvas: React.FC<CanvasProps> = ({
           lineCap="round"
           lineJoin="round"
           perfectDrawEnabled={false}
-          shadowColor={seg.line.color}
+          shadowForStrokeEnabled={false}
+          shadowEnabled={!suppressShadow}
+          shadowColor={suppressShadow ? undefined : seg.line.color}
           shadowBlur={suppressShadow ? 0 : isSelectedSec ? stylePreset.lineShadowBlur + 4 : stylePreset.lineShadowBlur}
           shadowOpacity={
             suppressShadow ? 0 : Math.max(canvasPalette.lineShadowOpacity, stylePreset.lineShadowOpacity)
@@ -5172,9 +5363,23 @@ const Canvas: React.FC<CanvasProps> = ({
           )}
         </Layer>
 
-        <Layer listening={canvasSceneReady && activeTool !== 'pan' && !isSpaceHeld}>
+        <Layer
+          ref={mainNetworkLayerRef}
+          listening={canvasSceneReady && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld}
+        >
           {canvasSceneReady && (
             <>
+              <KonvaImage
+                ref={(node) => {
+                  panSnapshotImageRef.current = node;
+                  if (node && !interactionSnapshotActiveRef.current) {
+                    node.visible?.(false);
+                  }
+                }}
+                image={interactionSnapshotCanvasRef.current ?? undefined}
+                listening={false}
+                perfectDrawEnabled={false}
+              />
               {/* 底图造景态（terrainEditMode）：挂载逐要素可交互 Konva 节点，支持直接点选拖拽塑形 */}
               {isLightCityMode && lightCity && terrainEditMode && (
                 <Group
@@ -5737,12 +5942,23 @@ const Canvas: React.FC<CanvasProps> = ({
               )}
 
               <Group
+                ref={mainNetworkGroupRef}
                 opacity={terrainEditMode ? 0.32 : 1}
-                listening={!terrainEditMode && activeTool !== 'pan' && !isSpaceHeld}
+                listening={!terrainEditMode && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld}
               >
               {renderLines(suppressShadows)}
 
               {lineNamePlacements.map((label) => {
+                if (
+                  visibleWorldBounds &&
+                  !boundsIntersect(
+                    { minX: label.x, maxX: label.x + label.width, minY: label.y, maxY: label.y + label.height },
+                    visibleWorldBounds,
+                    48
+                  )
+                ) {
+                  return null;
+                }
                 const canDragBadge =
                   !readOnly &&
                   !terrainEditMode &&
@@ -5837,7 +6053,9 @@ const Canvas: React.FC<CanvasProps> = ({
                       fill={lineBadgeColors.fill}
                       stroke={label.line.color}
                       strokeWidth={isAmapMode ? Math.max(1.5, scaledLineLabelStrokeWidth) : scaledLineLabelStrokeWidth}
-                      shadowColor={label.line.color}
+                      shadowEnabled={!suppressShadows}
+                      shadowForStrokeEnabled={false}
+                      shadowColor={suppressShadows ? undefined : label.line.color}
                       shadowBlur={suppressShadows ? 0 : isAmapMode ? 8 : 4}
                       shadowOpacity={suppressShadows ? 0 : isAmapMode ? 0.22 : 0.16}
                       perfectDrawEnabled={false}
@@ -5861,6 +6079,18 @@ const Canvas: React.FC<CanvasProps> = ({
               {/* 途经点控制柄：支持全局「默认隐藏途经点」开关（选中或调节圆弧时仍显示当前控制柄） */}
               {sections.map((section) => {
                 const points = section.waypoints || [];
+                if (!points.length) return null;
+                if (
+                  visibleWorldBounds &&
+                  selectedWaypoint?.sectionId !== section.id &&
+                  arcEditorWaypoint?.sectionId !== section.id &&
+                  selectedSectionId !== section.id
+                ) {
+                  const secBounds = segmentBoundsBySectionId.get(section.id);
+                  if (secBounds && !boundsIntersect(secBounds, visibleWorldBounds, 40)) {
+                    return null;
+                  }
+                }
                 const hideByDefault = Boolean(mapSettings.hideWaypoints);
                 const visiblePoints = points
                   .map((pt, idx) => ({ pt, idx }))
@@ -6084,15 +6314,21 @@ const Canvas: React.FC<CanvasProps> = ({
               {stations.map((station) => {
                 const isJunction = isJunctionStation(station);
                 if (isJunction && readOnly) return null;
-                const stationColor = getStationColor(station.id);
-                const labelRect = isJunction ? undefined : labelPlacements[station.id];
-                const isInterchangeStation = !isJunction && (stationLineCounts[station.id] || 0) > 1;
                 const stationPoint = getDisplayPoint(station);
                 const isSelected = selectedStationIds.has(station.id);
                 const isDrawAnchor = drawAnchorStationId === station.id && activeTool === 'draw';
                 const isDrawSnapped = drawSnapStationId === station.id && activeTool === 'draw';
                 const isMergeTarget = mergeTargetStationId === station.id;
                 const isHighlighted = highlightedStationId === station.id;
+                if (visibleWorldBounds && !pinnedStationIds.has(station.id)) {
+                  const stationCullPad = Math.max(180 * labelScale, 48);
+                  if (!pointInBounds(stationPoint.x, stationPoint.y, visibleWorldBounds, stationCullPad)) {
+                    return null;
+                  }
+                }
+                const stationColor = getStationColor(station.id);
+                const labelRect = isJunction ? undefined : labelPlacements[station.id];
+                const isInterchangeStation = !isJunction && (stationLineCounts[station.id] || 0) > 1;
                 const showJunctionHandle =
                   isJunction &&
                   (isSelected ||
@@ -6319,7 +6555,9 @@ const Canvas: React.FC<CanvasProps> = ({
                           fill={canvasPalette.stationStroke}
                           stroke={stationColor}
                           strokeWidth={scaledNormalStationStrokeWidth}
-                          shadowColor={canvasPalette.dotShadow}
+                          shadowEnabled={!suppressShadows}
+                          shadowForStrokeEnabled={false}
+                          shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
                           shadowBlur={suppressShadows ? 0 : 4}
                           perfectDrawEnabled={false}
                         />
@@ -6331,7 +6569,9 @@ const Canvas: React.FC<CanvasProps> = ({
                           fill={stationColor}
                           stroke={canvasPalette.stationStroke}
                           strokeWidth={scaledNormalStationStrokeWidth}
-                          shadowColor={canvasPalette.dotShadow}
+                          shadowEnabled={!suppressShadows}
+                          shadowForStrokeEnabled={false}
+                          shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
                           shadowBlur={suppressShadows ? 0 : 4}
                           perfectDrawEnabled={false}
                         />
@@ -6358,11 +6598,17 @@ const Canvas: React.FC<CanvasProps> = ({
                           stroke={isLargeGraph ? (isAmapMode ? readableLabelShadow : canvasPalette.labelShadow) : undefined}
                           strokeWidth={isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0}
                           fillAfterStrokeEnabled={isLargeGraph}
+                          shadowEnabled={!suppressShadows && !isLargeGraph}
+                          shadowForStrokeEnabled={false}
                           shadowColor={
-                            isLargeGraph ? undefined : isAmapMode ? readableLabelShadow : canvasPalette.labelShadow
+                            isLargeGraph || suppressShadows
+                              ? undefined
+                              : isAmapMode
+                                ? readableLabelShadow
+                                : canvasPalette.labelShadow
                           }
-                          shadowBlur={suppressShadows ? 0 : isAmapMode ? 5 : isDarkCanvas ? 5 : 2}
-                          shadowOpacity={suppressShadows ? 0 : 1}
+                          shadowBlur={suppressShadows || isLargeGraph ? 0 : isAmapMode ? 5 : isDarkCanvas ? 5 : 2}
+                          shadowOpacity={suppressShadows || isLargeGraph ? 0 : 1}
                           perfectDrawEnabled={false}
                         />
                       </Group>

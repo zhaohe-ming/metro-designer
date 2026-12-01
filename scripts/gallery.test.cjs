@@ -16,9 +16,10 @@ async function main(){
     const cover=await fetch(base+`/api/gallery/works/${seed.id}/cover`);assert.equal(cover.status,200);assert.match(cover.headers.get('content-type'),/image\/svg/);assert.ok((await cover.text()).includes('<polyline'));
     assert.equal((await req('GET','/api/gallery/works?q=无匹配')).data.total,0);
     assert.equal((await req('GET','/api/gallery/mine')).status,401);assert.equal((await req('GET','/api/gallery/admin','owner')).status,403);
-    const fork=(await req('POST',`/api/gallery/works/${seed.id}/fork`)).data;assert.ok(fork.sourceToken);
+    const fork=(await req('POST',`/api/gallery/works/${seed.id}/fork`)).data;assert.ok(fork.sourceToken);assert.ok(fork.snapshot.proOps&&fork.snapshot.proOps.servicePatterns.length>=4,'mega-city seed fork preserves proOps');
     const mapPayload={name:'私人原稿',...fork.snapshot,gallerySourceToken:fork.sourceToken};mapPayload.stations[0].note='私人备注绝不公开';mapPayload.stations[1].name='<script>alert(1)</script>';
     const created=await req('POST','/api/maps','owner',mapPayload);assert.equal(created.status,200);const mapId=created.data.map.id;
+    const storedPro=(await req('GET',`/api/maps/${mapId}/pro-ops`,'owner')).data;assert.ok(storedPro?.proOps?.servicePatterns?.length>=4,'forked map persists proOps in storage');
     assert.equal((await req('GET',`/api/maps/${mapId}`,'other')).status,404);
     assert.equal((await req('POST','/api/maps','owner',{...mapPayload,gallerySourceToken:'forged'})).status,400);
     const publish={sourceMapId:mapId,title:'公开试验作品',category:'fictional',description:'架空测试',city:'',allowFork:true,includeNotes:false,coverCrop:{zoom:1,x:0,y:0}};
@@ -29,7 +30,7 @@ async function main(){
     assert.equal((await req('POST',`/api/gallery/admin/works/${id}/review`,'owner',{action:'approve',version:mine.version})).status,403);
     assert.equal((await req('POST',`/api/gallery/admin/works/${id}/review`,'admin',{action:'approve',version:99})).status,409);
     assert.equal((await req('POST',`/api/gallery/admin/works/${id}/review`,'admin',{action:'approve',version:mine.version})).status,200);
-    let live=(await req('GET',`/api/gallery/works/${id}`)).data.work;assert.ok(!JSON.stringify(live).includes('私人备注'));assert.equal(live.origin.id,seed.id);assert.ok(!live.sourceMapId);assert.ok(!live.ownerId);
+    let live=(await req('GET',`/api/gallery/works/${id}`)).data.work;assert.ok(!JSON.stringify(live).includes('私人备注'));assert.equal(live.origin.id,seed.id);assert.ok(!live.sourceMapId);assert.ok(!live.ownerId);assert.ok(live.snapshot.proOps&&live.snapshot.proOps.servicePatterns.length>=4,'published work preserves proOps');
     const escaped=await(await fetch(base+`/api/gallery/works/${id}/cover`)).text();assert.ok(!escaped.includes('<script>'));
     assert.ok(require('../server/lib/galleryDomain').artwork({...live,title:'<script>alert(1)</script>'}).svg.includes('&lt;script&gt;'));
     for(let i=0;i<2;i++)assert.equal((await req('PUT',`/api/gallery/works/${id}/reactions`,'other',{kind:'like',active:true})).data.likes,1);

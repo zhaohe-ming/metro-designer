@@ -82,14 +82,18 @@ module.exports = function registerGallery(app, ctx) {
   }));
   app.post('/api/gallery/works',auth,submitLimit,wrap(async(req,res)=>{
     const user=await verified(req),map=await storage.getMap(req.userId,req.body.sourceMapId);if(!map)throw fail('请先保存地图',404);
-    const pending=publication(req.body,map,author(user),await store.origin(map.id,req.userId));pending.cover=await cover(pending,`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(pending.coverCrop)}`);
+    const proRec=typeof storage.getMapProOps==='function'?await storage.getMapProOps(req.userId,map.id):null;
+    const sourceMap=proRec?.proOps?{...map,proOps:proRec.proOps}:map;
+    const pending=publication(req.body,sourceMap,author(user),await store.origin(map.id,req.userId));pending.cover=await cover(pending,`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(pending.coverCrop)}`);
     const now=new Date().toISOString(),work={id:crypto.randomUUID(),ownerId:req.userId,sourceMapId:map.id,version:1,published:null,pending,reviewStatus:'pending',visibility:'withdrawn',featured:false,example:false,createdAt:now,updatedAt:now,publishedAt:null};
     await store.insert(work);res.status(201).json({work:summary(work,true)});
   }));
   app.put('/api/gallery/works/:id',auth,submitLimit,wrap(async(req,res)=>{
     const user=await verified(req),work=await owned(req);version(req,work);
     const map=await storage.getMap(req.userId,work.sourceMapId);if(!map)throw fail('私人原稿已移除，请另存为地图后发布',404);
-    const pending=publication(req.body,map,author(user),await store.origin(map.id,req.userId));pending.cover=await cover(pending,`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(pending.coverCrop)}`);
+    const proRec=typeof storage.getMapProOps==='function'?await storage.getMapProOps(req.userId,map.id):null;
+    const sourceMap=proRec?.proOps?{...map,proOps:proRec.proOps}:map;
+    const pending=publication(req.body,sourceMap,author(user),await store.origin(map.id,req.userId));pending.cover=await cover(pending,`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(pending.coverCrop)}`);
     const next=await store.update({...work,pending,reviewStatus:'pending',reviewNote:''},work.version);res.json({work:summary(next,true)});
   }));
   app.post('/api/gallery/works/:id/withdraw',auth,writeLimit,wrap(async(req,res)=>{const work=await owned(req);version(req,work);const next=await store.update({...work,visibility:'withdrawn',pending:null,reviewStatus:work.published?'approved':'returned',reviewNote:'已撤回'},work.version);res.json({work:summary(next,true)});}));

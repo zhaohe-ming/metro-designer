@@ -2036,10 +2036,11 @@ const App: React.FC = () => {
       updatedAt: map.updatedAt
     });
     setMapName(map.name);
-    setProOps(null);
-    proOpsRef.current = null;
+    const initialProOps = map.proOps && typeof map.proOps === 'object' ? (map.proOps as ProOpsDocument) : null;
+    setProOps(initialProOps);
+    proOpsRef.current = initialProOps;
     proOpsDirtyRef.current = false;
-    proOpsLoadedMapIdRef.current = null;
+    proOpsLoadedMapIdRef.current = initialProOps && map.id ? map.id : null;
     resetHistory();
     setVideoModalOpen(false);
     try {
@@ -3128,14 +3129,20 @@ const App: React.FC = () => {
     // 从广场复制来的是一张完整线网：不再弹「画第一条线」的通用引导（帮助入口仍可随时打开），改为直接指向核心能力
     markCanvasOnboardingSeen();
     const hasDatedSegments = Boolean(data.snapshot.mapSettings?.videoExport?.segments?.some((seg) => seg.openDate));
+    const hasProOpsPatterns = Boolean(data.snapshot.proOps?.servicePatterns?.length);
     message.success({
-      duration: 8,
+      duration: 9,
       content: (
         <span>
           副本已打开，可以继续设计。
           <Button type="link" size="small" style={{ paddingInline: 4 }} onClick={() => setVideoModalOpen(true)}>
-            {hasDatedSegments ? '预览按开通日期生长的演示视频' : '预览线网演示视频'}
+            {hasDatedSegments ? '预览按开通日期生长的视频' : '预览线网演示视频'}
           </Button>
+          {hasProOpsPatterns ? (
+            <Button type="link" size="small" style={{ paddingInline: 4 }} onClick={() => setWorkspaceMode('pro')}>
+              体验快慢车运行图
+            </Button>
+          ) : null}
         </span>
       )
     });
