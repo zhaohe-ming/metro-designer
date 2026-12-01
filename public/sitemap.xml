@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://transitcanvas.com/</loc>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/gallery</loc>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/works/example-tokyo-full</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/works/example-gba-full</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/works/example-beijing-full</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/works/example-shanghai-full</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/downloads.html</loc>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://transitcanvas.com/android.html</loc>
+    <priority>0.6</priority>
+  </url>
+</urlset>

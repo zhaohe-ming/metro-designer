@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Typography, message } from 'antd';
 import {
+  AppstoreOutlined,
   ArrowRightOutlined,
   LockOutlined,
   MailOutlined,
@@ -33,6 +34,7 @@ type Mode =
 
 interface AuthPanelProps {
   onPreview?: () => void;
+  onOpenGallery?: (path?: string) => void;
   embedded?: boolean;
   contextHint?: string;
   // 验证邮箱 / 重置密码成功后父组件接管：保存 token + user 并卸载 AuthPanel
@@ -53,7 +55,7 @@ function readTokenFromUrl(): { kind: 'verify' | 'reset' | null; token: string } 
   return { kind: null, token: '' };
 }
 
-const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embedded = false, contextHint }) => {
+const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, onOpenGallery, embedded = false, contextHint }) => {
   const initialTokenInUrl = useMemo(readTokenFromUrl, []);
   const [mode, setMode] = useState<Mode>(() => {
     if (initialTokenInUrl.kind === 'verify') return 'verifying_url';
@@ -275,7 +277,7 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
     <div className={`auth-card auth-card--${mode}${embedded ? " auth-card--embedded" : ""}${onPreview ? " auth-card--preview-entry" : ""}`}>
       <div className="auth-card__inner">
         {!embedded && <section className="auth-card__info">
-          <AuthBrandPanel />
+          <AuthBrandPanel onOpenGallery={onOpenGallery} />
         </section>}
 
         <section className="auth-card__form">
@@ -596,10 +598,25 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
                 正在为你登录…
               </Paragraph>
             )}
-            {onPreview && (mode === 'login' || mode === 'register') && (
-              <Button className="auth-preview-btn" block size="large" onClick={onPreview}>
-                免登录预览 <ArrowRightOutlined />
-              </Button>
+            {(onPreview || onOpenGallery) && (mode === 'login' || mode === 'register') && (
+              <div className="auth-guest-actions">
+                {onOpenGallery && (
+                  <Button
+                    className="auth-gallery-btn"
+                    block
+                    size="large"
+                    icon={<AppstoreOutlined />}
+                    onClick={() => onOpenGallery('/gallery')}
+                  >
+                    免登录逛作品广场（东京 / 大湾区 / 北京 / 上海）
+                  </Button>
+                )}
+                {onPreview && (
+                  <Button className="auth-preview-btn" block size="large" onClick={onPreview}>
+                    直接打开空白画布体验 <ArrowRightOutlined />
+                  </Button>
+                )}
+              </div>
             )}
             <nav className="auth-policy-links" aria-label="产品说明">
               <a href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私与数据说明</a>

@@ -20,7 +20,7 @@ const CanvasStartPrompt: React.FC<CanvasStartPromptProps> = ({
   return (
     <section className="metro-canvas-start" aria-labelledby="canvas-start-title">
       <div className="metro-canvas-start__content">
-        <img className={`metro-canvas-start__art${artReady ? ' is-ready' : ''}`} src={`${process.env.PUBLIC_URL}/canvas-start-network.png`}
+        <img className={`metro-canvas-start__art${artReady ? ' is-ready' : ''}`} src={`${process.env.PUBLIC_URL}/canvas-start-network.webp`}
           width={216} height={112} alt="" draggable={false} onLoad={() => setArtReady(true)} />
         <h1 id="canvas-start-title">{english ? 'Start with your first line' : '从第一条线路开始'}</h1>
         <p>

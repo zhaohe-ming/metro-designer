@@ -21,9 +21,10 @@ yarn-error.log*
 server/data/*.json
 server/data/*.tmp
 
-# Locally-exported demo videos (导出演示视频功能产物)
+# Locally-exported demo videos & promotional video projects (导出演示视频与宣传片工程产物)
 transitcanvas-video/
 metro-designer-video/
+promo-v*/
 
 # Editor and OS files
 .DS_Store

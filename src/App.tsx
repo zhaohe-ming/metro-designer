@@ -32,22 +32,15 @@ import {
 import { createId } from './utils/id';
 import AuthPanel from './components/AuthPanel';
 import { GuestDraft, createGuestDraft, readGuestDraft, writeGuestDraft, deleteGuestDraft, hasGuestSession, setGuestSession } from './lib/guestDraft';
-import GuestAnimationPreview from './components/GuestAnimationPreview';
-import Canvas from './components/Canvas';
-import GalleryPage from './gallery/GalleryPage';
 import PrivateMapThumbnail from './gallery/PrivateMapThumbnail';
-import PublishDialog from './gallery/PublishDialog';
 import { gallery, Work } from './gallery/api';
 import './gallery/gallery.css';
 import DraggableModal from './components/DraggableModal';
 import ElasticCapsuleTabs from './components/ElasticCapsuleTabs';
 import Sidebar from './components/Sidebar';
 import Toolbar from './components/Toolbar';
-import VideoExportModal, { VideoExportConfig } from './components/VideoExportModal';
+import type { VideoExportConfig } from './components/VideoExportModal';
 import { markCanvasOnboardingSeen } from './components/CanvasOnboardingModal';
-import AIAssistantModal from './components/AIAssistantModal';
-import AIApiSettingsModal from './components/AIApiSettingsModal';
-import AmapApiSettingsModal from './components/AmapApiSettingsModal';
 import {
   CUSTOM_AMAP_CHANGED_EVENT,
   hasConfiguredCustomAmapKey,
@@ -75,11 +68,8 @@ import {
   normalizeSections
 } from './types';
 import { generateLightCity } from './lib/lightCity';
-import { LightCityPickerModal } from './components/LightCityPanel';
 import BaseMapPicker from './components/BaseMapPicker';
-import AboutPanel from './components/AboutPanel';
-import { exportVideoFromStage } from './lib/exportVideo';
-import { VideoExportProgress } from './lib/recordVideo';
+import type { VideoExportProgress } from './lib/recordVideo';
 import {
   connectStationsOnLine as connectGraphStations,
   deleteStationFromGraph,
@@ -94,7 +84,6 @@ import {
   summarizeAIOperation
 } from './lib/networkEngine';
 import { computeNetworkParallelLayout, moveLineInParallelOrder } from './lib/offsetPath';
-import { buildMetroSvg } from './lib/exportSvg';
 import { DocumentSession } from './lib/documentSession';
 import {
   interpretCommand,
@@ -122,6 +111,18 @@ import type { ProOpsDocument } from './pro-ops/types';
 import type { ProCanvasBridge, ProUndoBridge } from './pro-ops/ProWorkspace';
 
 const ProWorkspace = React.lazy(() => import('./pro-ops/ProWorkspace'));
+const Canvas = React.lazy(() => import('./components/Canvas'));
+const GalleryPage = React.lazy(() => import('./gallery/GalleryPage'));
+const PublishDialog = React.lazy(() => import('./gallery/PublishDialog'));
+const GuestAnimationPreview = React.lazy(() => import('./components/GuestAnimationPreview'));
+const VideoExportModal = React.lazy(() => import('./components/VideoExportModal'));
+const AIAssistantModal = React.lazy(() => import('./components/AIAssistantModal'));
+const AIApiSettingsModal = React.lazy(() => import('./components/AIApiSettingsModal'));
+const AmapApiSettingsModal = React.lazy(() => import('./components/AmapApiSettingsModal'));
+const LightCityPickerModal = React.lazy(() =>
+  import('./components/LightCityPanel').then((mod) => ({ default: mod.LightCityPickerModal }))
+);
+const AboutPanel = React.lazy(() => import('./components/AboutPanel'));
 
 // 头像 dataURL 体积阈值：超过即认为是"需要压缩的大头像"。
 // 后端 PUT /api/me 给的硬上限是 200_000；这里取 60KB 作为"还能再瘦一点"的软阈值。
@@ -2198,6 +2199,7 @@ const App: React.FC = () => {
     videoAbortRef.current = controller;
 
     try {
+      const { exportVideoFromStage } = await import('./lib/exportVideo');
       const blob = await exportVideoFromStage({
         stage: stageRef.current,
         segments: config.segments,
@@ -2826,6 +2828,7 @@ const App: React.FC = () => {
 
   const handleExportSvg = async () => {
     try {
+      const { buildMetroSvg } = await import('./lib/exportSvg');
       const svgContent = buildMetroSvg({
         lines: linesRef.current,
         stations: stationsRef.current,
@@ -3138,7 +3141,9 @@ const App: React.FC = () => {
     });
   };
   if (publicRoute) return <ConfigProvider theme={antdThemeConfig}><AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
-    <GalleryPage path={publicPath} user={userProfile} onNavigate={navigatePublic} onEditor={returnToEditor} onAuthenticated={handleAuthenticated} onCopy={copyPublicWork}/>
+    <React.Suspense fallback={<div className="metro-guest-loading" role="status">正在加载作品广场…</div>}>
+      <GalleryPage path={publicPath} user={userProfile} onNavigate={navigatePublic} onEditor={returnToEditor} onAuthenticated={handleAuthenticated} onCopy={copyPublicWork}/>
+    </React.Suspense>
   </AntdApp></ConfigProvider>;
 
   if (!isSignedInView && !previewMode) {
@@ -3146,7 +3151,11 @@ const App: React.FC = () => {
       <ConfigProvider theme={antdThemeConfig}>
         <AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
           <div className="auth-layout" data-interface-theme={resolvedInterfaceTheme}>
-            <AuthPanel onAuthenticated={handleAuthenticated} onPreview={() => { guestRestorePromiseRef.current = startGuestPreview(); }} />
+            <AuthPanel
+              onAuthenticated={handleAuthenticated}
+              onPreview={() => { guestRestorePromiseRef.current = startGuestPreview(); }}
+              onOpenGallery={(target) => navigatePublic(target || '/gallery')}
+            />
           </div>
         </AntdApp>
       </ConfigProvider>
@@ -3156,8 +3165,16 @@ const App: React.FC = () => {
   return (
     <ConfigProvider theme={antdThemeConfig}>
       <AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
-    <PublishDialog source={publishSource} user={userProfile} onClose={()=>setPublishSource(null)} onDone={()=>{gallery.mine().then(r=>setMyPublications(r.works)).catch(()=>{});}}/>
-    <GuestAnimationPreview open={guestAnimationOpen} onClose={() => setGuestAnimationOpen(false)} />
+    {publishSource && (
+      <React.Suspense fallback={null}>
+        <PublishDialog source={publishSource} user={userProfile} onClose={()=>setPublishSource(null)} onDone={()=>{gallery.mine().then(r=>setMyPublications(r.works)).catch(()=>{});}}/>
+      </React.Suspense>
+    )}
+    {guestAnimationOpen && (
+      <React.Suspense fallback={null}>
+        <GuestAnimationPreview open={guestAnimationOpen} onClose={() => setGuestAnimationOpen(false)} />
+      </React.Suspense>
+    )}
     <DraggableModal
       title={
         authAction === 'save'
@@ -3422,8 +3439,10 @@ const App: React.FC = () => {
           <Content className={`metro-content${workspaceMode === 'pro' ? ' is-pro-mode' : ''}`}>
             <div className="metro-canvas-stage">
 
-              {(!previewMode || guestReady) ? <Canvas
-                readOnly={workspaceMode === 'pro'}
+              {(!previewMode || guestReady) ? (
+                <React.Suspense fallback={<div className="metro-guest-loading" role="status">正在加载线网画布…</div>}>
+                  <Canvas
+                    readOnly={workspaceMode === 'pro'}
                 onReadOnlyStationClick={workspaceMode === 'pro' ? proCanvasBridge?.onReadOnlyStationClick : undefined}
                 onReadOnlySectionClick={workspaceMode === 'pro' ? proCanvasBridge?.onReadOnlySectionClick : undefined}
                 renderStageOverlay={workspaceMode === 'pro' ? proCanvasBridge?.renderStageOverlay : undefined}
@@ -3473,6 +3492,8 @@ const App: React.FC = () => {
                 viewCommand={viewCmd}
                 mobileViewControlsHost={mobileViewControlsHost}
               />
+                </React.Suspense>
+              )
               : <div className="metro-guest-loading" role="status">正在打开本机草稿…</div>}
               {workspaceMode === 'pro' ? (
                 <div ref={setProStageHost} />
@@ -3527,42 +3548,50 @@ const App: React.FC = () => {
           </Content>
         </Layout>
 
-        <VideoExportModal
-          key={currentMap?.id || localProject?.id || 'unsaved'}
-          open={videoModalOpen}
-          lines={lines}
-          stations={stations}
-          sections={sections}
-          settings={mapSettings}
-          metersPerUnit={proOps?.scaleConfig?.metersPerUnit}
-          defaultTitle={currentMap?.name || localProject?.name || (guestDraftId ? mapName : '') || '城市轨道线网历程'}
-          config={mapSettings.videoExport}
-          onChange={(config) => {
-            if (JSON.stringify(mapSettingsRef.current.videoExport) === JSON.stringify(config)) return;
-            pushHistory();
-            setMapSettings(prev => normalizeMapSettings({ ...prev, videoExport: config }));
-          }}
-          onCancel={() => setVideoModalOpen(false)}
-          onConfirm={handleConfirmSegments}
-          requiresLogin={!userProfile && !isDesktopClient && !hasDesktopBridge()}
-        />
+        {videoModalOpen && (
+          <React.Suspense fallback={null}>
+            <VideoExportModal
+              key={currentMap?.id || localProject?.id || 'unsaved'}
+              open={videoModalOpen}
+              lines={lines}
+              stations={stations}
+              sections={sections}
+              settings={mapSettings}
+              metersPerUnit={proOps?.scaleConfig?.metersPerUnit}
+              defaultTitle={currentMap?.name || localProject?.name || (guestDraftId ? mapName : '') || '城市轨道线网历程'}
+              config={mapSettings.videoExport}
+              onChange={(config) => {
+                if (JSON.stringify(mapSettingsRef.current.videoExport) === JSON.stringify(config)) return;
+                pushHistory();
+                setMapSettings(prev => normalizeMapSettings({ ...prev, videoExport: config }));
+              }}
+              onCancel={() => setVideoModalOpen(false)}
+              onConfirm={handleConfirmSegments}
+              requiresLogin={!userProfile && !isDesktopClient && !hasDesktopBridge()}
+            />
+          </React.Suspense>
+        )}
 
-        <AIAssistantModal
-          open={aiModalOpen}
-          busy={aiBusy}
-          userId={userProfile?.id || null}
-          mapKey={currentMap?.id || localProject?.id || guestDraftId || 'draft'}
-          mapName={mapDisplayName}
-          lines={lines}
-          stations={stations}
-          mapSettings={mapSettings}
-          externalPromptRequest={externalAiPrompt}
-          canUndo={canUndo}
-          onUndo={handleUndo}
-          onAnalyzeStream={handleAiAnalyzeStream}
-          onApply={handleAiApply}
-          onCancel={() => setAiModalOpen(false)}
-        />
+        {aiModalOpen && (
+          <React.Suspense fallback={null}>
+            <AIAssistantModal
+              open={aiModalOpen}
+              busy={aiBusy}
+              userId={userProfile?.id || null}
+              mapKey={currentMap?.id || localProject?.id || guestDraftId || 'draft'}
+              mapName={mapDisplayName}
+              lines={lines}
+              stations={stations}
+              mapSettings={mapSettings}
+              externalPromptRequest={externalAiPrompt}
+              canUndo={canUndo}
+              onUndo={handleUndo}
+              onAnalyzeStream={handleAiAnalyzeStream}
+              onApply={handleAiApply}
+              onCancel={() => setAiModalOpen(false)}
+            />
+          </React.Suspense>
+        )}
 
         <DraggableModal
           title="保存地图"
@@ -3785,40 +3814,48 @@ const App: React.FC = () => {
             setSettingsVisible(false);
           }} />}
 
-        <LightCityPickerModal
-          open={lightCityPickerOpen}
-          initialArchetype={mapSettings.baseMap.lightCity?.archetype || 'london'}
-          initialSeed={mapSettings.baseMap.lightCity?.seed}
-          isDark={resolvedInterfaceTheme === 'dark' || mapSettings.canvasTheme === 'dark'}
-          language={language}
-          onCancel={() => setLightCityPickerOpen(false)}
-          onConfirm={(archetype: LightCityArchetype, seed: number, openSculptImmediately: boolean) => {
-            pushHistory();
-            const generated = generateLightCity({ archetype, seed, stations, language });
-            setMapSettings((prev) =>
-              normalizeMapSettings({
-                ...prev,
-                baseMap: {
-                  ...prev.baseMap,
-                  mode: 'light-city',
-                  lightCity: {
-                    ...generated,
-                    opacity: prev.baseMap.lightCity?.opacity ?? 1,
-                    layerVisibility: prev.baseMap.lightCity?.layerVisibility || generated.layerVisibility
-                  }
+        {lightCityPickerOpen && (
+          <React.Suspense fallback={null}>
+            <LightCityPickerModal
+              open={lightCityPickerOpen}
+              initialArchetype={mapSettings.baseMap.lightCity?.archetype || 'london'}
+              initialSeed={mapSettings.baseMap.lightCity?.seed}
+              isDark={resolvedInterfaceTheme === 'dark' || mapSettings.canvasTheme === 'dark'}
+              language={language}
+              onCancel={() => setLightCityPickerOpen(false)}
+              onConfirm={(archetype: LightCityArchetype, seed: number, openSculptImmediately: boolean) => {
+                pushHistory();
+                const generated = generateLightCity({ archetype, seed, stations, language });
+                setMapSettings((prev) =>
+                  normalizeMapSettings({
+                    ...prev,
+                    baseMap: {
+                      ...prev.baseMap,
+                      mode: 'light-city',
+                      lightCity: {
+                        ...generated,
+                        opacity: prev.baseMap.lightCity?.opacity ?? 1,
+                        layerVisibility: prev.baseMap.lightCity?.layerVisibility || generated.layerVisibility
+                      }
+                    }
+                  })
+                );
+                setLightCityPickerOpen(false);
+                setSettingsVisible(false);
+                if (openSculptImmediately) {
+                  setOpenTerrainSculptSeq((s) => s + 1);
                 }
-              })
-            );
-            setLightCityPickerOpen(false);
-            setSettingsVisible(false);
-            if (openSculptImmediately) {
-              setOpenTerrainSculptSeq((s) => s + 1);
-            }
-          }}
-        />
+              }}
+            />
+          </React.Suspense>
+        )}
 
-        {aboutVisible && <AboutPanel language={language} onClose={() => setAboutVisible(false)}
-          onOpenProfile={() => { setAboutVisible(false); setProfileVisible(true); }} />}
+        {aboutVisible && (
+          <React.Suspense fallback={null}>
+            <AboutPanel language={language} onClose={() => setAboutVisible(false)}
+              onOpenProfile={() => { setAboutVisible(false); setProfileVisible(true); }} />
+          </React.Suspense>
+        )}
 
         <DraggableModal title={text.settings} open={settingsVisible} onCancel={() => setSettingsVisible(false)} footer={null} width={640}>
           {/* 三个 tab：通用（语言/界面主题）、外观（画布主题/地图样式/城市风格/线名标签）、地图（底图/AMap 样式/站名标签三件套）
@@ -4388,31 +4425,39 @@ const App: React.FC = () => {
             <Button onClick={() => setSettingsVisible(false)}>{text.close}</Button>
           </div>
         </DraggableModal>
-        <AIApiSettingsModal
-          open={aiApiSettingsOpen}
-          onClose={() => setAiApiSettingsOpen(false)}
-          onOpenAmapSettings={() => setAmapApiSettingsOpen(true)}
-        />
-        <AmapApiSettingsModal
-          open={amapApiSettingsOpen}
-          onClose={() => setAmapApiSettingsOpen(false)}
-          isCurrentlyGeoMode={mapSettings.baseMap.mode === 'amap'}
-          onActivateGeoMode={() => {
-            if (mapSettings.baseMap.mode !== 'amap') {
-              pushHistory();
-              setMapSettings((prev) =>
-                normalizeMapSettings({
-                  ...prev,
-                  baseMap: {
-                    ...prev.baseMap,
-                    mode: 'amap',
-                    amap: prev.baseMap.amap || DEFAULT_MAP_SETTINGS.baseMap.amap!
-                  }
-                })
-              );
-            }
-          }}
-        />
+        {aiApiSettingsOpen && (
+          <React.Suspense fallback={null}>
+            <AIApiSettingsModal
+              open={aiApiSettingsOpen}
+              onClose={() => setAiApiSettingsOpen(false)}
+              onOpenAmapSettings={() => setAmapApiSettingsOpen(true)}
+            />
+          </React.Suspense>
+        )}
+        {amapApiSettingsOpen && (
+          <React.Suspense fallback={null}>
+            <AmapApiSettingsModal
+              open={amapApiSettingsOpen}
+              onClose={() => setAmapApiSettingsOpen(false)}
+              isCurrentlyGeoMode={mapSettings.baseMap.mode === 'amap'}
+              onActivateGeoMode={() => {
+                if (mapSettings.baseMap.mode !== 'amap') {
+                  pushHistory();
+                  setMapSettings((prev) =>
+                    normalizeMapSettings({
+                      ...prev,
+                      baseMap: {
+                        ...prev.baseMap,
+                        mode: 'amap',
+                        amap: prev.baseMap.amap || DEFAULT_MAP_SETTINGS.baseMap.amap!
+                      }
+                    })
+                  );
+                }
+              }}
+            />
+          </React.Suspense>
+        )}
 
         <DraggableModal
           title={text.profile}

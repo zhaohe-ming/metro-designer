@@ -292,6 +292,51 @@ const Sidebar: React.FC<SidebarProps> = ({
     [stations]
   );
 
+  const stationLinesMap = useMemo(() => {
+    const map = new Map<string, Line[]>();
+    lines.forEach((line) => {
+      const seen = new Set<string>();
+      line.stationIds.forEach((stationId) => {
+        if (seen.has(stationId)) return;
+        seen.add(stationId);
+        const list = map.get(stationId);
+        if (list) list.push(line);
+        else map.set(stationId, [line]);
+      });
+    });
+    return map;
+  }, [lines]);
+
+  const renderStationLineBadges = (stationId: string) => {
+    const serving = stationLinesMap.get(stationId) || [];
+    const maxDots = isMobileDrawer ? 3 : 4;
+    const shown = serving.slice(0, maxDots);
+    const overflow = serving.length - shown.length;
+    const tooltip = serving.length > 0
+      ? serving.map((line) => line.name).join(' · ')
+      : (language === 'en-US' ? 'Unlinked station' : '未连线');
+    return (
+      <div className="metro-station-item__lines" title={tooltip}>
+        {serving.length === 0 ? (
+          <span className="metro-station-item__unlinked">{language === 'en-US' ? 'Unlinked' : '未连线'}</span>
+        ) : (
+          <>
+            {shown.map((line) => (
+              <span
+                key={line.id}
+                className="metro-station-item__line-dot"
+                style={{ backgroundColor: line.color }}
+                aria-label={line.name}
+              />
+            ))}
+            {overflow > 0 && <span className="metro-station-item__line-more">+{overflow}</span>}
+          </>
+        )}
+        {onFocusStation && isMobileDrawer && <EnvironmentOutlined className="metro-station-item__locate" />}
+      </div>
+    );
+  };
+
   const getLineStations = (line: Line) => {
     return line.stationIds
       .map((id) => stationById.get(id))
@@ -792,9 +837,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => onFocusStation?.(station.id)}
               >
                 <div className="metro-station-item__name" title={station.name}>{station.name}</div>
-                <div className="metro-station-item__coords">
-                  {onFocusStation && isMobileDrawer ? <EnvironmentOutlined /> : `${station.x.toFixed(0)}, ${station.y.toFixed(0)}`}
-                </div>
+                {renderStationLineBadges(station.id)}
               </div>
             ))
           ) : (
@@ -814,9 +857,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                       onClick={() => onFocusStation?.(station.id)}
                     >
                       <div className="metro-station-item__name" title={station.name}>{station.name}</div>
-                      <div className="metro-station-item__coords">
-                        {onFocusStation && isMobileDrawer ? <EnvironmentOutlined /> : `${station.x.toFixed(0)}, ${station.y.toFixed(0)}`}
-                      </div>
+                      {renderStationLineBadges(station.id)}
                     </div>
                   ))}
                 </div>
