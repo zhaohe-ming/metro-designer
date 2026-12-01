@@ -51,6 +51,8 @@ interface VideoExportModalProps {
   onChange: (config: VideoExportConfig) => void;
   onCancel: () => void;
   onConfirm: (config: VideoExportConfig) => void;
+  /** 访客可完整预览与配置；为 true 时导出按钮提示需登录（真正的登录拦截在上层 onConfirm 中处理） */
+  requiresLogin?: boolean;
 }
 
 const DEFAULT_TITLE_DURATION_SEC = 3;
@@ -120,7 +122,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   config,
   onChange,
   onCancel,
-  onConfirm
+  onConfirm,
+  requiresLogin = false
 }) => {
   const [draft, setDraft] = useState<VideoExportConfig>(() =>
     buildInitialDraft(config, defaultTitle, lines, stations, sections)
@@ -1018,7 +1021,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                 取消
               </Button>
               <Button type="primary" size="middle" onClick={handleConfirmExport}>
-                导出
+                {requiresLogin ? '登录后导出' : '导出'}
               </Button>
             </div>
           </div>

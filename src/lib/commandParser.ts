@@ -850,9 +850,14 @@ export function interpretCommand(input: string, ctx: CommandContext): ResolvedCo
       const a = rest[0]?.value?.toLowerCase();
       if (a === 'in') return { kind: 'action', action: { type: 'zoom_in' }, undoable: false, summary: '放大一档' };
       if (a === 'out') return { kind: 'action', action: { type: 'zoom_out' }, undoable: false, summary: '缩小一档' };
-      const v = Number(rest[0]?.value);
-      if (!Number.isFinite(v) || v <= 0) return err('用法：zoom 1.5 | zoom in | zoom out');
-      return { kind: 'action', action: { type: 'zoom', value: Math.max(0.1, Math.min(5, v)) }, undoable: false, summary: `缩放到 ${v}×` };
+      // 与右下角 HUD 统一单位：`zoom 45%` / `zoom 45`（大于 5 视为百分比）/ `zoom 1.5`（倍数），最终钳到 10%–500%
+      const raw = String(rest[0]?.value ?? '').trim().replace(/[%％]$/, '');
+      const isPercent = raw !== String(rest[0]?.value ?? '').trim();
+      const v = Number(raw);
+      if (!raw || !Number.isFinite(v) || v <= 0) return err('用法：zoom 150% | zoom 1.5 | zoom in | zoom out');
+      const scale = Math.max(0.1, Math.min(5, isPercent || v > 5 ? v / 100 : v));
+      const percent = Math.round(scale * 100);
+      return { kind: 'action', action: { type: 'zoom', value: scale }, undoable: false, summary: `缩放到 ${percent}%` };
     }
 
     case 'fit':

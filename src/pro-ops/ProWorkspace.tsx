@@ -1339,7 +1339,6 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             <div className="pro-sider-header">
               <div className="pro-sider-header__title">
                 <span>专业运营</span>
-                <span className="pro-sider-header__badge">Phase 2</span>
               </div>
               <button type="button" className="pro-btn pro-btn--sm" onClick={onExitProMode}>
                 返回绘制

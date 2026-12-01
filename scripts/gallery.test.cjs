@@ -9,8 +9,8 @@ async function main(){
   const base=`http://127.0.0.1:${port}`;
   const req=async(method,url,user,body)=>{const r=await fetch(base+url,{method,headers:{'Content-Type':'application/json',...(user?{Authorization:`Bearer ${jwt.sign({userId:user,purpose:'login'},secret)}`}:{})},...(body?{body:JSON.stringify(body)}:{})});const data=await r.json().catch(()=>null);return {status:r.status,data};};
   try{
-    for(let i=0;i<80;i++){try{if((await fetch(base+'/api/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
-    const list=await req('GET','/api/gallery/works');assert.equal(list.status,200);assert.equal(list.data.total,6);assert.ok(list.data.works.every(w=>w.example&&w.allowFork&&!w.snapshot&&!w.sourceMapId&&!w.author.email));
+    for(let i=0;i<300;i++){try{if((await fetch(base+'/api/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
+    const list=await req('GET','/api/gallery/works');assert.equal(list.status,200);assert.equal(list.data.total,require('../server/lib/gallerySeeds').length);assert.ok(list.data.works.every(w=>w.example&&w.allowFork&&!w.snapshot&&!w.sourceMapId&&!w.author.email));
     const expired=await fetch(base+'/api/gallery/works',{headers:{Authorization:'Bearer expired-token'}});assert.equal(expired.status,200);
     const seed=list.data.works[0];const detail=(await req('GET',`/api/gallery/works/${seed.id}`)).data.work;assert.ok(detail.snapshot.stations.length>40);assert.equal(detail.snapshot.lines.length,detail.counts.lines);
     const cover=await fetch(base+`/api/gallery/works/${seed.id}/cover`);assert.equal(cover.status,200);assert.match(cover.headers.get('content-type'),/image\/svg/);assert.ok((await cover.text()).includes('<polyline'));
@@ -47,7 +47,7 @@ async function main(){
     const display=await req('POST','/api/gallery/works','other',{...publish,sourceMapId:(await req('POST','/api/maps','other',{name:'仅展示',...fork.snapshot})).data.map.id,allowFork:false});const displayId=display.data.work.id;
     const displayWork=(await req('GET','/api/gallery/mine','other')).data.works[0];await req('POST',`/api/gallery/admin/works/${displayId}/review`,'admin',{action:'approve',version:displayWork.version});assert.equal((await req('POST',`/api/gallery/works/${displayId}/fork`)).status,403);
     const upgrade=await fetch(base+'/api/gallery/mine',{headers:{Authorization:`Bearer ${jwt.sign({userId:'owner',purpose:'upgrade'},secret)}`}});assert.equal(upgrade.status,401);
-    console.log('PASS: six editable seeds; public/private isolation; XML escaping; attribution; verified publishing; review/version conflicts; previous public version; hide/resubmit; withdrawal preserves original; idempotent likes/saves; reports; display-only permission; token purpose.');
+    console.log('PASS: all editable seeds listed; public/private isolation; XML escaping; attribution; verified publishing; review/version conflicts; previous public version; hide/resubmit; withdrawal preserves original; idempotent likes/saves; reports; display-only permission; token purpose.');
   }catch(e){console.error(logs);throw e;}finally{server.kill();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

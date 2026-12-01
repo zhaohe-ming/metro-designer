@@ -44,6 +44,7 @@ import ElasticCapsuleTabs from './components/ElasticCapsuleTabs';
 import Sidebar from './components/Sidebar';
 import Toolbar from './components/Toolbar';
 import VideoExportModal, { VideoExportConfig } from './components/VideoExportModal';
+import { markCanvasOnboardingSeen } from './components/CanvasOnboardingModal';
 import AIAssistantModal from './components/AIAssistantModal';
 import AIApiSettingsModal from './components/AIApiSettingsModal';
 import AmapApiSettingsModal from './components/AmapApiSettingsModal';
@@ -2178,7 +2179,12 @@ const App: React.FC = () => {
   };
 
   const handleConfirmSegments = async (config: VideoExportConfig) => {
-    if (!userProfile && !isDesktopClient && !hasDesktopBridge()) { requestGuestAuth('video'); return; }
+    // 访客可以完整预览与配置；只有真正导出 MP4 时才要求登录。先收起导出弹窗，登录成功后由 authAction 恢复（配置已随 onChange 写入草稿）
+    if (!userProfile && !isDesktopClient && !hasDesktopBridge()) {
+      setVideoModalOpen(false);
+      requestGuestAuth('video');
+      return;
+    }
     if (videoAbortRef.current) return;
     if (!stageRef.current) {
       message.error('画布尚未准备好');
@@ -2864,10 +2870,7 @@ const App: React.FC = () => {
     save: handleOpenSaveMap,
     saveAsLocal: () => handleSaveLocalProject(true),
     exportPng: handleExportImage,
-    openVideo: () => {
-      if (userProfile || isDesktopClient || hasDesktopBridge()) setVideoModalOpen(true);
-      else requestGuestAuth('video');
-    },
+    openVideo: () => setVideoModalOpen(true),
     openProjectContent: openRawProjectContent
   });
   desktopDispatchRef.current = {
@@ -2876,10 +2879,7 @@ const App: React.FC = () => {
     save: handleOpenSaveMap,
     saveAsLocal: () => handleSaveLocalProject(true),
     exportPng: handleExportImage,
-    openVideo: () => {
-      if (userProfile || isDesktopClient || hasDesktopBridge()) setVideoModalOpen(true);
-      else requestGuestAuth('video');
-    },
+    openVideo: () => setVideoModalOpen(true),
     openProjectContent: openRawProjectContent
   };
 
@@ -3121,7 +3121,21 @@ const App: React.FC = () => {
       const draft:GuestDraft={version:1,id:createId(),updatedAt:Date.now(),name:data.name,...data.snapshot,currentLineId:data.snapshot.lines[0]?.id||null,gallerySourceToken:data.sourceToken};
       await writeGuestDraft(draft);applyGuestDraft(draft);setGuestSession(true);setPreviewMode(true);
     }
-    setGuestInitialViewport(undefined);navigatePublic('/');message.success('副本已打开，可以继续设计');
+    setGuestInitialViewport(undefined);navigatePublic('/');
+    // 从广场复制来的是一张完整线网：不再弹「画第一条线」的通用引导（帮助入口仍可随时打开），改为直接指向核心能力
+    markCanvasOnboardingSeen();
+    const hasDatedSegments = Boolean(data.snapshot.mapSettings?.videoExport?.segments?.some((seg) => seg.openDate));
+    message.success({
+      duration: 8,
+      content: (
+        <span>
+          副本已打开，可以继续设计。
+          <Button type="link" size="small" style={{ paddingInline: 4 }} onClick={() => setVideoModalOpen(true)}>
+            {hasDatedSegments ? '预览按开通日期生长的演示视频' : '预览线网演示视频'}
+          </Button>
+        </span>
+      )
+    });
   };
   if (publicRoute) return <ConfigProvider theme={antdThemeConfig}><AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
     <GalleryPage path={publicPath} user={userProfile} onNavigate={navigatePublic} onEditor={returnToEditor} onAuthenticated={handleAuthenticated} onCopy={copyPublicWork}/>
@@ -3171,7 +3185,7 @@ const App: React.FC = () => {
             : authAction === 'ai'
               ? '登录后即可使用自然语言驱动 AI 规划与修改线网。'
               : authAction === 'video'
-                ? '登录后即可导出高清线路建设历程动态视频。'
+                ? '预览与配置已保留，登录后即可导出 MP4 视频。'
                 : '登录后自动同步云端地图并解锁全部专业能力。'
         }
         onAuthenticated={handleAuthenticated}
@@ -3272,7 +3286,7 @@ const App: React.FC = () => {
                 language={language}
                 onExportImage={handleExportImage}
                 onExportSvg={handleExportSvg}
-                onOpenVideoModal={() => (userProfile || isDesktopClient || hasDesktopBridge()) ? setVideoModalOpen(true) : requestGuestAuth('video')}
+                onOpenVideoModal={() => setVideoModalOpen(true)}
                 onOpenGallery={openGallery}
                 onOpenGuide={() => setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'open_guide' } })}
                 onUndo={workspaceMode === 'pro' && proUndoBridge ? proUndoBridge.undo : handleUndo}
@@ -3521,7 +3535,7 @@ const App: React.FC = () => {
           sections={sections}
           settings={mapSettings}
           metersPerUnit={proOps?.scaleConfig?.metersPerUnit}
-          defaultTitle={currentMap?.name || localProject?.name || '城市轨道线网历程'}
+          defaultTitle={currentMap?.name || localProject?.name || (guestDraftId ? mapName : '') || '城市轨道线网历程'}
           config={mapSettings.videoExport}
           onChange={(config) => {
             if (JSON.stringify(mapSettingsRef.current.videoExport) === JSON.stringify(config)) return;
@@ -3530,6 +3544,7 @@ const App: React.FC = () => {
           }}
           onCancel={() => setVideoModalOpen(false)}
           onConfirm={handleConfirmSegments}
+          requiresLogin={!userProfile && !isDesktopClient && !hasDesktopBridge()}
         />
 
         <AIAssistantModal

@@ -178,6 +178,12 @@ describe('interpretCommand — 站点、途经点、轻城市与 AI 穿透', () 
       ops: [{ type: 'configure_map', cityStyle: 'mtr' }]
     });
     expect(interpretCommand('zoom 1.5', ctx)).toMatchObject({ kind: 'action' });
+    // 单位与 HUD 一致：百分号、大于 5 的裸数字都按百分比解释，提示里给出钳制后的真实比例
+    expect(interpretCommand('zoom 1.5', ctx)).toMatchObject({ action: { type: 'zoom', value: 1.5 }, summary: '缩放到 150%' });
+    expect(interpretCommand('zoom 45%', ctx)).toMatchObject({ action: { type: 'zoom', value: 0.45 }, summary: '缩放到 45%' });
+    expect(interpretCommand('zoom 45', ctx)).toMatchObject({ action: { type: 'zoom', value: 0.45 }, summary: '缩放到 45%' });
+    expect(interpretCommand('zoom 900%', ctx)).toMatchObject({ action: { type: 'zoom', value: 5 }, summary: '缩放到 500%' });
+    expect(interpretCommand('zoom abc', ctx)).toMatchObject({ kind: 'error' });
     expect(interpretCommand('theme dark', ctx)).toMatchObject({ kind: 'action', undoable: true });
     expect(interpretCommand('corner 16', ctx)).toMatchObject({ kind: 'action', undoable: true });
   });

@@ -10,6 +10,8 @@ import {gallery,Work,GalleryUser,Report,PrivateMap,categoryNames} from './api';
 import './gallery.css';
 type Props={path:string;user:GalleryUser|null;onNavigate:(path:string)=>void;onEditor:()=>void;onAuthenticated:(value:{token:string;user:UserDto})=>void|Promise<void>;onCopy:(data:Awaited<ReturnType<typeof gallery.fork>>)=>Promise<void>};
 const status=(work:Work)=>work.reviewStatus==='pending'?'审核中':work.reviewStatus==='returned'?'待修改':work.visibility==='hidden'?'已隐藏':work.visibility==='public'?'已发布':'已撤回';
+// 示例角标：只有架空城市示例标「架空示例」，现实城市 / 规划设想示例统一标「示例作品」
+const exampleBadge=(work:Work)=>work.example?(work.category==='fictional'?'架空示例':'示例作品'):null;
 const initial=(user:GalleryUser|null)=>user?.username?.slice(0,1).toUpperCase()||'访';
 export default function GalleryPage({path,user,onNavigate,onEditor,onAuthenticated,onCopy}:Props){
   const [works,setWorks]=useState<Work[]>([]),[detail,setDetail]=useState<Work|null>(null),[total,setTotal]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState('');
@@ -47,7 +49,7 @@ export default function GalleryPage({path,user,onNavigate,onEditor,onAuthenticat
   const reviewAction=async(work:Work,action:string)=>{setReviewBusy(true);try{await gallery.review(work,action,reviewNote);setReview(null);setRefresh(n=>n+1);message.success('审核操作已保存');}catch(e:any){message.error(e.message);}finally{setReviewBusy(false);}};
   const reactions=(work:Work)=><div className="gallery-reactions"><Button type="text" aria-label={work.liked?'取消点赞':'点赞'} aria-pressed={work.liked} icon={work.liked?<HeartFilled/>:<HeartOutlined/>} className={work.liked?'is-liked':''} onClick={()=>void react(work,'like')}>{work.likes||0}</Button><Button type="text" aria-label={work.saved?'取消收藏':'收藏'} aria-pressed={work.saved} icon={work.saved?<StarFilled/>:<StarOutlined/>} className={work.saved?'is-saved':''} onClick={()=>void react(work,'save')}>{work.saves||0}</Button></div>;
   const card=(work:Work)=><article className="gallery-card" key={work.id}>
-    <button className="gallery-card-cover" onClick={()=>onNavigate(`/works/${work.id}`)} aria-label={`查看${work.title}`}><img src={gallery.cover(work)} alt={`${work.title}线网图`} loading="lazy" width={768} height={480}/>{work.example?<span className="gallery-example">架空示例</span>:null}</button>
+    <button className="gallery-card-cover" onClick={()=>onNavigate(`/works/${work.id}`)} aria-label={`查看${work.title}`}><img src={gallery.cover(work)} alt={`${work.title}线网图`} loading="lazy" width={768} height={480}/>{exampleBadge(work)?<span className="gallery-example">{exampleBadge(work)}</span>:null}</button>
     <div className="gallery-card-heading"><button onClick={()=>onNavigate(`/works/${work.id}`)}>{work.title}</button><span>{categoryNames[work.category]}</span></div>
     <div className="gallery-card-meta-row"><div className="gallery-card-author"><Avatar size={22} src={work.author.avatar||undefined}>{work.author.name.slice(0,1)}</Avatar><span>{work.author.name}</span>{work.author.official?<CheckCircleOutlined aria-label="官方示例"/>:null}</div><span className="gallery-card-counts">{work.counts.lines} 线路 · {work.counts.stations} 站</span>{reactions(work)}</div>
   </article>;
@@ -57,7 +59,7 @@ export default function GalleryPage({path,user,onNavigate,onEditor,onAuthenticat
     <main className="gallery-main">
     {detailId?<><button className="gallery-back" onClick={()=>onNavigate('/gallery')}><ArrowLeftOutlined/> 返回作品广场</button>{detail?<>
       <div className="gallery-detail-heading"><h1>{detail.title}</h1><span className="gallery-category-badge">{categoryNames[detail.category]}</span></div>
-      <div className="gallery-detail-meta"><Avatar size={26} src={detail.author.avatar||undefined}>{detail.author.name.slice(0,1)}</Avatar><span>{detail.author.name}</span><b>·</b><span>{detail.counts.lines} 条线路 · {detail.counts.stations} 座站点</span>{detail.example?<span>架空示例</span>:null}</div>
+      <div className="gallery-detail-meta"><Avatar size={26} src={detail.author.avatar||undefined}>{detail.author.name.slice(0,1)}</Avatar><span>{detail.author.name}</span><b>·</b><span>{detail.counts.lines} 条线路 · {detail.counts.stations} 座站点</span>{exampleBadge(detail)?<span>{exampleBadge(detail)}</span>:null}</div>
       <div className="gallery-detail-grid">{detail.snapshot?<GalleryMap key={detail.id} id={detail.id} graph={detail.snapshot}/>:null}<aside className="gallery-detail-aside"><section><h2>作品介绍</h2><p>{detail.description||'作者尚未填写简介。'}</p><div className="gallery-tags"><span>{categoryNames[detail.category]}</span><span>{detail.baseMap==='amap'?'地理底图':detail.baseMap==='light-city'?'轻城市':'纯画布'}</span>{detail.city?<span>{detail.city}</span>:null}</div></section>
         <section className="gallery-permission"><h3><CheckCircleOutlined/> {detail.allowFork?'允许复制再创作':'仅供展示'}</h3><p>{detail.allowFork?'复制后可在工作台继续设计，作品保留原作来源。':'在这里自由浏览和缩放作品。'}</p>{detail.origin?<a href={`/works/${detail.origin.id}`} onClick={e=>{e.preventDefault();onNavigate(`/works/${detail.origin!.id}`);}}>基于 {detail.origin.title} · {detail.origin.author}</a>:null}</section>
         <Button type="primary" block size="large" icon={<ArrowRightOutlined/>} onClick={()=>{document.querySelector('.gallery-map')?.scrollIntoView({behavior:'smooth',block:'center'});document.querySelector<HTMLButtonElement>('.gallery-map-tools button')?.click();}}>打开体验</Button>
