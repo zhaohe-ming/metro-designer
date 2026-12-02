@@ -23,6 +23,14 @@ module.exports = function registerGallery(app, ctx) {
   const version=(req,work)=>{if(req.body.version!==work.version)throw fail('作品已更新，请刷新后重试',409);};
   const author=user=>({name:user.username||'线网设计者',avatar:/^data:image\/(png|jpeg|webp);base64,/.test(user.avatar||'')?user.avatar:'',official:false});
   const previewCache=new Map();
+  const stripLegacyStationLabels=svg=>typeof svg==='string'?svg.replace(/(<g[^>]*font-family=[^>]*>)([\s\S]*?)(<\/g>)/,(_,open,body,close)=>`${open}${body.replace(/<text\b[^>]*>[\s\S]*?<\/text>/g,'')}${close}`):svg;
+  const renderCoverSvg=(pub,cacheKey)=>{
+    if(pub.baseMap==='amap'&&pub.cover)return stripLegacyStationLabels(pub.cover);
+    if(previewCache.has(cacheKey))return previewCache.get(cacheKey);
+    const svg=artwork(pub).svg;
+    while(previewCache.size>=48)previewCache.delete(previewCache.keys().next().value);
+    previewCache.set(cacheKey,svg);return svg;
+  };
   function wgs84ToGcj02(lng,lat){
     if(!(lng>=72.004&&lng<=137.8347&&lat>=0.8293&&lat<=55.8271))return [lng,lat];
     const PI=Math.PI,A=6378245.0,EE=0.00669342162296594323,x=lng-105.0,y=lat-35.0;
@@ -72,7 +80,7 @@ module.exports = function registerGallery(app, ctx) {
     const key=`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(data.coverCrop)}`;
     image(res,req.body.diagramOnly===true?artwork(data).svg:await cover(data,key));
   }));
-  app.get('/api/gallery/works/:id/cover',wrap(async(req,res)=>{const work=await publicWork(req.params.id);const svg=work.published.cover||artwork(work.published).svg;const etag=`"${work.published.revision}"`;res.set('ETag',etag);if(req.headers['if-none-match']===etag)return res.status(304).end();image(res,svg,'public, max-age=300');}));
+  app.get('/api/gallery/works/:id/cover',wrap(async(req,res)=>{const work=await publicWork(req.params.id);const svg=renderCoverSvg(work.published,`cover:${work.id}:${work.published.revision}:v2`);const etag=`"${work.published.revision}-v2"`;res.set('ETag',etag);if(req.headers['if-none-match']===etag)return res.status(304).end();image(res,svg,'public, max-age=300');}));
   app.get('/api/gallery/works/:id',optional,wrap(async(req,res)=>{const work=await publicWork(req.params.id);const [info]=await enrich([work],req.userId);res.set('Cache-Control','private, no-store').json({work:{...info,snapshot:work.published.snapshot}});}));
   app.post('/api/gallery/works/:id/fork',optional,writeLimit,wrap(async(req,res)=>{
     const work=await publicWork(req.params.id);if(!work.published.allowFork)throw fail('作者选择了仅供展示',403);
@@ -100,7 +108,7 @@ module.exports = function registerGallery(app, ctx) {
   app.put('/api/gallery/works/:id/reactions',auth,writeLimit,wrap(async(req,res)=>{await publicWork(req.params.id);if(!['like','save'].includes(req.body.kind)||typeof req.body.active!=='boolean')throw fail('互动格式无效');res.json(await store.react(req.params.id,req.userId,req.body.kind,req.body.active));}));
   app.post('/api/gallery/works/:id/report',auth,writeLimit,wrap(async(req,res)=>{await publicWork(req.params.id);if(!['侵权','内容不当','误导信息','其他'].includes(req.body.reason)||typeof req.body.note!=='string'||req.body.note.length>300)throw fail('举报信息格式无效');await store.report(req.params.id,req.userId,{reason:req.body.reason,note:req.body.note,createdAt:new Date().toISOString(),resolved:false});res.json({ok:true});}));
   app.get('/api/gallery/admin/works/:id',auth,wrap(async(req,res)=>{await admin(req);const work=await store.get(req.params.id);if(!work)throw fail('作品不存在',404);const p=work.pending||work.published;res.set('Cache-Control','no-store').json({work:{...summary(work,true),snapshot:p.snapshot,version:work.version}});}));
-  app.get('/api/gallery/admin/works/:id/cover',auth,wrap(async(req,res)=>{await admin(req);const work=await store.get(req.params.id);if(!work)throw fail('作品不存在',404);const p=work.pending||work.published;image(res,p.cover||artwork(p).svg);}));
+  app.get('/api/gallery/admin/works/:id/cover',auth,wrap(async(req,res)=>{await admin(req);const work=await store.get(req.params.id);if(!work)throw fail('作品不存在',404);const p=work.pending||work.published;image(res,renderCoverSvg(p,`admin-cover:${work.id}:${p.revision}:v2`));}));
   app.post('/api/gallery/admin/works/:id/review',auth,writeLimit,wrap(async(req,res)=>{
     await admin(req);const work=await store.get(req.params.id);if(!work)throw fail('作品不存在',404);version(req,work);
     const {action,note}=req.body;if(!['approve','return','hide','restore','feature','unfeature'].includes(action)||typeof(note||'')!=='string'||String(note||'').length>300)throw fail('审核操作无效');

@@ -77,7 +77,8 @@ test('official Shanghai full network gallery seed validates with all 21 operatin
   }
   const art = artwork({ title: sh.title, coverCrop: sh.coverCrop, snapshot: clean });
   assert.match(art.svg, /<svg /);
-  assert.match(art.svg, /人民广场/);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
 });
 
 test('official Greater Bay Area all-mode gallery seed validates with 70 lines, 1000+ stations, and gba_wide light-city basemap', () => {
@@ -96,7 +97,8 @@ test('official Greater Bay Area all-mode gallery seed validates with 70 lines, 1
   }
   const art = artwork({ title: gba.title, coverCrop: gba.coverCrop, snapshot: clean });
   assert.match(art.svg, /<svg /);
-  assert.match(art.svg, /广州南站/);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
 });
 
 test('official Beijing 2026 full network gallery seed validates with all 28 operating lines, Airport Express junction loop, and beijing_wide light-city basemap', () => {
@@ -123,8 +125,8 @@ test('official Beijing 2026 full network gallery seed validates with all 28 oper
   }
   const art = artwork({ title: bj.title, coverCrop: bj.coverCrop, snapshot: clean });
   assert.match(art.svg, /<svg /);
-  assert.match(art.svg, /西直门/);
-  assert.doesNotMatch(art.svg, /首都机场高速分岔点/);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
 });
 
 test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates with 87 lines, 1200+ stations, zero stray kana, and tokyo_wide light-city basemap', () => {
@@ -146,8 +148,38 @@ test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates
   assert.equal(strayKana.length, 0, 'Greater Tokyo Chinese station names must have zero stray kana');
   const art = artwork({ title: tk.title, coverCrop: tk.coverCrop, snapshot: clean });
   assert.match(art.svg, /<svg /);
-  assert.match(art.svg, /新宿/);
-  assert.match(art.svg, /横滨/);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
+test('all 6 fictional gallery seeds have bespoke light-city basemaps, full unique station names, paper labelDensity, and label-free covers', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const fictionalIds = [
+    'example-yunchuan',
+    'example-huanwan',
+    'example-shanhai',
+    'example-chenghu',
+    'example-xinggang',
+    'example-linjiang'
+  ];
+  for (const id of fictionalIds) {
+    const seed = seeds.find(item => item.id === id);
+    assert.ok(seed, `missing fictional seed ${id}`);
+    assert.equal(seed.category, 'fictional');
+    const clean = snapshot(seed.snapshot, false);
+    assert.equal(clean.mapSettings.labelDensity, 'paper', `${id} must display all station names`);
+    assert.equal(clean.mapSettings.baseMap.mode, 'light-city', `${id} should use bespoke light-city basemap`);
+    assert.ok(clean.mapSettings.baseMap.lightCity.features.length >= 5, `${id} lightCity should have terrain features`);
+    const names = clean.stations.map(s => s.name);
+    assert.equal(new Set(names).size, names.length, `${id} must not have duplicate station names`);
+    assert.ok(names.every(n => !/\d+$/.test(n) || /T\d$/.test(n)), `${id} must not have numbered clone station names`);
+    const usedIds = new Set(clean.lines.flatMap(l => l.stationIds));
+    assert.equal(clean.stations.filter(s => !usedIds.has(s.id)).length, 0, `${id} must have zero orphan stations`);
+    assert.ok((clean.mapSettings.videoExport?.segments?.length || 0) >= clean.lines.length, `${id} should have chronicle video segments`);
+    const art = artwork({ title: seed.title, coverCrop: seed.coverCrop, snapshot: clean });
+    assert.match(art.svg, /<path d="M /);
+    assert.doesNotMatch(art.svg, /<text\b/);
+  }
 });
 
 test('all 4 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {

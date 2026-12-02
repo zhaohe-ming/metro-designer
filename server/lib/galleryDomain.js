@@ -140,13 +140,13 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
   const scale = geo ? 1 : fitScale * crop.zoom;
   const pos = item => { const p = geo ? project(item.lng, item.lat, zoom) : item; return { x: (p.x - actualCenter.x) * scale + width/2, y: (p.y - actualCenter.y) * scale + height/2 }; };
   const byId = new Map(graph.stations.map(station => [station.id, station]));
-  const memberships = new Map(); const terminals = new Set();
-  graph.lines.forEach(line => { terminals.add(line.stationIds[0]); terminals.add(line.stationIds[line.stationIds.length-1]); line.stationIds.forEach(id => { if(!memberships.has(id)) memberships.set(id,new Set());memberships.get(id).add(line.color); }); });
+  const memberships = new Map();
+  graph.lines.forEach(line => { line.stationIds.forEach(id => { if(!memberships.has(id)) memberships.set(id,new Set());memberships.get(id).add(line.color); }); });
   const lineById = new Map(graph.lines.map(line => [line.id,line]));
   const defaultCornerR = (graph.mapSettings.cornerRadius || 0) * scale;
   const ultraDense = graph.stations.length > 550;
   const dense = graph.stations.length > 150;
-  const routeStrokeW = ultraDense ? 1.75 : dense ? 2.5 : 4;
+  const routeStrokeW = ultraDense ? 1.75 : dense ? 2.5 : 4.2;
   const routes = graph.sections.map(edge => {
     const wps = edge.waypoints || [];
     const sA = byId.get(edge.startStationId), sB = byId.get(edge.endStationId);
@@ -165,30 +165,9 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
     const d = buildRoundedRouteSvgPath(pts, radii, defaultCornerR);
     return `<path d="${d}" fill="none" stroke="${color(lineById.get(edge.lineId).color)}" stroke-width="${routeStrokeW}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
-  const labels = [], occupied = [];
-  const labelFontSize = ultraDense ? 11.5 : dense ? 13 : 17;
-  const labelCandidates = graph.stations
-    .filter(st => st.kind !== 'junction' && st.labelPosition !== 'hidden' && (terminals.has(st.id) || (memberships.get(st.id)?.size || 0) > 1))
-    .sort((a, b) => (memberships.get(b.id)?.size || 0) - (memberships.get(a.id)?.size || 0));
-  const maxLabels = ultraDense ? 24 : dense ? 26 : 18;
-  const padRect = ultraDense ? 12 : 2;
-  const labelIds = new Set(ultraDense ? labelCandidates.map(st => st.id) : labelCandidates.slice(0, maxLabels).map(st => st.id));
-  const orderedForLabels = ultraDense ? labelCandidates : graph.stations.filter(st => labelIds.has(st.id));
-  for (const station of orderedForLabels) {
-    if (labels.length >= maxLabels) break;
-    const p = pos(station);
-    const labelWidth = station.name.length * labelFontSize, lh = labelFontSize + 3;
-    const choices = [[p.x - labelWidth / 2, p.y - (dense ? 10 : 15)], [p.x + (dense ? 8 : 14), p.y + 4], [p.x - labelWidth / 2, p.y + (dense ? 18 : 28)], [p.x - labelWidth - (dense ? 8 : 14), p.y + 4]];
-    const choice = choices.find(([x, y]) => x >= 8 && x + labelWidth < width - 8 && y > labelFontSize && y < height - 12 &&
-      !occupied.some(r => x - padRect < r.x + r.w && x + labelWidth + padRect > r.x && y - labelFontSize - padRect < r.y + lh && y + 3 + padRect > r.y));
-    if (choice) {
-      occupied.push({ x: choice[0], y: choice[1] - labelFontSize, w: labelWidth });
-      labels.push(`<text x="${choice[0].toFixed(1)}" y="${choice[1].toFixed(1)}" font-size="${labelFontSize}" font-weight="600" fill="${dark ? '#f8fafc' : '#0f172a'}" stroke="${dark ? '#0b2035' : '#ffffff'}" stroke-width="${dense ? 2.6 : 3}" paint-order="stroke">${xml(station.name)}</text>`);
-    }
-  }
   const dots = graph.stations.filter(st => st.kind !== 'junction').map(station => {
     const p = pos(station), colors = [...(memberships.get(station.id) || [])], transfer = colors.length > 1;
-    const r = ultraDense ? (transfer ? 2.6 : 1.15) : dense ? (transfer ? 3.8 : 1.9) : (transfer ? 6 : 3.2);
+    const r = ultraDense ? (transfer ? 2.6 : 1.15) : dense ? (transfer ? 3.8 : 1.9) : (transfer ? 5.8 : 3.2);
     const sw = ultraDense ? (transfer ? 1.1 : 0.75) : dense ? (transfer ? 1.4 : 1.1) : (transfer ? 1.7 : 1.5);
     return `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${r}" fill="${dark ? '#0b2035' : '#ffffff'}" stroke="${transfer ? (dark ? '#ffffff' : '#18344b') : color(colors[0])}" stroke-width="${sw}"/>`;
   }).join('');
@@ -214,7 +193,7 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
     }
     return '';
   }).join('') : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${xml(work.title)}"><rect width="100%" height="100%" fill="${lc?(dark?'#0f172a':'#f6f7f9'):(dark?'#0b2035':'#f8fbfd')}"/>${baseImage?`<image href="${baseImage}" width="768" height="480"/>`:''}${lcSvg?`<g opacity="${lc.opacity??1}">${lcSvg}</g>`:''}<g font-family="Microsoft YaHei,PingFang SC,sans-serif">${routes}${dots}${labels.join('')}</g>${baseImage?`<text x="754" y="470" font-size="10" fill="#18344b" text-anchor="end">${xml(baseAttribution)}</text>`:''}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${xml(work.title)}"><rect width="100%" height="100%" fill="${lc?(dark?'#0f172a':'#f6f7f9'):(dark?'#0b2035':'#f8fbfd')}"/>${baseImage?`<image href="${baseImage}" width="768" height="480"/>`:''}${lcSvg?`<g opacity="${lc.opacity??1}">${lcSvg}</g>`:''}<g>${routes}${dots}</g>${baseImage?`<text x="754" y="470" font-size="10" fill="#18344b" text-anchor="end">${xml(baseAttribution)}</text>`:''}</svg>`;
   return { svg, staticMap: geo ? { center: geoCenter, zoom, width, height } : null };
 }
 function summary(work, owner = false) {
