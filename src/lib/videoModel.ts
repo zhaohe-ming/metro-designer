@@ -61,7 +61,8 @@ export function parseVideoDecimalYear(raw: string): number | null {
 
 /**
  * 计算单段开通路径的物理里程（公里）：
- * - 若地理底图且节点具备有效经纬度，使用 Haversine 球面大圆真实距离；
+ * - 若传入 sectionMeters（与专业运营同一张区间里程表：手填 / 全长标定 / 经纬度 / 比例尺），直接累加；
+ * - 否则若节点具备有效经纬度（isGeoMode 为 true 时启用），使用 Haversine 球面大圆真实距离；
  * - 否则使用画布世界坐标长度 × metersPerUnit（默认 25 米/单位）换算等效运营里程。
  */
 export function computeVideoRouteKilometers(params: {
@@ -70,8 +71,13 @@ export function computeVideoRouteKilometers(params: {
   worldLength: number;
   isGeoMode: boolean;
   metersPerUnit?: number;
+  sectionMeters?: Readonly<Record<string, number>>;
 }): number {
-  const { edges, stationById, worldLength, isGeoMode, metersPerUnit } = params;
+  const { edges, stationById, worldLength, isGeoMode, metersPerUnit, sectionMeters } = params;
+  if (sectionMeters && edges.length > 0 && edges.every(({ section }) => typeof sectionMeters[section.id] === 'number')) {
+    const meters = edges.reduce((acc, { section }) => acc + sectionMeters[section.id], 0);
+    return Math.max(0.2, meters / 1000);
+  }
   if (isGeoMode && edges.length > 0) {
     const haversineKm = (lng1: number, lat1: number, lng2: number, lat2: number) => {
       const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -161,11 +167,45 @@ export function buildVideoTimelineSchedule(params: {
     openDate: string;
     durationFrames: number;
     holdFrames: number;
+    /** 挂靠的前序条目下标（自动补全的缺段）：不单独占批次，在挂靠条目生长到 attachAt（0–1）时同批长出 */
+    attachTo?: number;
+    attachAt?: number;
   }>;
 }): VideoTimelineSchedule {
   const { dateMode, fps, speedMultiplier, titleFrames, outroFrames, items } = params;
   const safeSpeed = Math.max(0.5, Math.min(3, speedMultiplier || 1));
   const parsedYears = items.map((it) => (dateMode === 'date' ? parseVideoDecimalYear(it.openDate) : null));
+  const hostOf = (idx: number) => {
+    const host = items[idx].attachTo;
+    return typeof host === 'number' && host >= 0 && host < idx ? host : -1;
+  };
+  // 把挂靠条目放进宿主所在批次，并顺延该批次的生长/停留终点
+  const placeAttached = (
+    idx: number,
+    segWindows: ScheduledSegmentWindow[],
+    wave: ScheduledWaveWindow,
+    durationFrames: number,
+    holdFrames: number
+  ) => {
+    const host = segWindows[hostOf(idx)];
+    const at = Math.max(0, Math.min(1, items[idx].attachAt ?? 0));
+    const startFrame = host.startFrame + Math.round(at * (host.endFrame - host.startFrame));
+    const endFrame = startFrame + durationFrames;
+    wave.segmentIndices.push(idx);
+    wave.endFrame = Math.max(wave.endFrame, endFrame);
+    wave.holdEndFrame = Math.max(wave.holdEndFrame, endFrame + holdFrames);
+    segWindows[idx] = {
+      index: idx,
+      waveIndex: wave.waveIndex,
+      startFrame,
+      endFrame,
+      holdEndFrame: wave.holdEndFrame,
+      decimalYear: parsedYears[idx] ?? host.decimalYear
+    };
+    wave.segmentIndices.forEach((member) => {
+      segWindows[member].holdEndFrame = wave.holdEndFrame;
+    });
+  };
   const canChronicle =
     params.mode === 'chronicle' &&
     dateMode === 'date' &&
@@ -174,23 +214,29 @@ export function buildVideoTimelineSchedule(params: {
 
   if (!canChronicle) {
     let cursor = titleFrames;
-    const segWindows: ScheduledSegmentWindow[] = [];
+    const segWindows: ScheduledSegmentWindow[] = new Array(items.length);
     const waves: ScheduledWaveWindow[] = [];
     items.forEach((it, idx) => {
+      if (hostOf(idx) >= 0) {
+        const wave = waves[segWindows[hostOf(idx)].waveIndex];
+        placeAttached(idx, segWindows, wave, it.durationFrames, it.holdFrames);
+        cursor = Math.max(cursor, wave.holdEndFrame);
+        return;
+      }
       const startFrame = cursor;
       const endFrame = cursor + it.durationFrames;
       const holdEndFrame = endFrame + it.holdFrames;
       const yr = parsedYears[idx];
-      segWindows.push({
+      segWindows[idx] = {
         index: idx,
-        waveIndex: idx,
+        waveIndex: waves.length,
         startFrame,
         endFrame,
         holdEndFrame,
         decimalYear: yr
-      });
+      };
       waves.push({
-        waveIndex: idx,
+        waveIndex: waves.length,
         segmentIndices: [idx],
         startFrame,
         endFrame,
@@ -222,8 +268,14 @@ export function buildVideoTimelineSchedule(params: {
   }
 
   // Chronicle 模式：按列表顺序（若已按日期增序则自动聚合同期批次；若用户故意打乱顺序则仅相邻同期聚合）
-  const rawGroups: Array<{ indices: number[]; minYear: number; maxYear: number }> = [];
+  const rawGroups: Array<{ indices: number[]; attached: number[]; minYear: number; maxYear: number }> = [];
+  const groupOf: number[] = new Array(items.length).fill(-1);
   items.forEach((_, idx) => {
+    if (hostOf(idx) >= 0 && groupOf[hostOf(idx)] >= 0) {
+      groupOf[idx] = groupOf[hostOf(idx)];
+      rawGroups[groupOf[idx]].attached.push(idx);
+      return;
+    }
     const yr = parsedYears[idx]!;
     const prev = rawGroups[rawGroups.length - 1];
     if (prev && Math.abs(yr - prev.maxYear) <= 0.22 && prev.indices.length < 5) {
@@ -231,8 +283,9 @@ export function buildVideoTimelineSchedule(params: {
       prev.minYear = Math.min(prev.minYear, yr);
       prev.maxYear = Math.max(prev.maxYear, yr);
     } else {
-      rawGroups.push({ indices: [idx], minYear: yr, maxYear: yr });
+      rawGroups.push({ indices: [idx], attached: [], minYear: yr, maxYear: yr });
     }
+    groupOf[idx] = rawGroups.length - 1;
   });
 
   const staggerStep = Math.max(4, Math.round((fps * 0.26) / safeSpeed));
@@ -281,19 +334,26 @@ export function buildVideoTimelineSchedule(params: {
     });
 
     const spanYears = Math.max(0.15, grp.maxYear - grp.minYear);
-    waves.push({
+    const wave: ScheduledWaveWindow = {
       waveIndex: wIdx,
-      segmentIndices: grp.indices,
+      segmentIndices: [...grp.indices],
       startFrame: waveStart,
       endFrame: waveGrowEnd,
       holdEndFrame: waveHoldEnd,
       yearStart: grp.minYear,
       yearEnd: grp.minYear + spanYears
+    };
+    waves.push(wave);
+    // 自动补全的缺段：跟宿主同批，宿主若因同批多线被压缩过时长，补全段同比压缩
+    grp.attached.forEach((segIdx) => {
+      const it = items[segIdx];
+      const dur = grp.indices.length > 1 ? Math.max(1, Math.round(it.durationFrames * 0.86)) : it.durationFrames;
+      placeAttached(segIdx, segWindows, wave, dur, Math.round(it.holdFrames * 0.85));
     });
 
     yearAnchors.push({ frame: waveStart, year: grp.minYear });
-    yearAnchors.push({ frame: waveHoldEnd, year: Math.max(grp.maxYear, grp.minYear + 0.08) });
-    cursor = waveHoldEnd;
+    yearAnchors.push({ frame: wave.holdEndFrame, year: Math.max(grp.maxYear, grp.minYear + 0.08) });
+    cursor = wave.holdEndFrame;
   });
 
   const bodyFrames = Math.max(1, cursor - titleFrames);
@@ -481,13 +541,30 @@ export function generateAutoVideoSegments(
   return result;
 }
 
+export interface ResolvedVideoRoute {
+  segment: VideoSegmentInput;
+  line: Line;
+  stationIds: string[];
+  edges: Array<{ section: Section; reversed: boolean }>;
+  /**
+   * 自动补齐的缺段（用户区间没覆盖到的环线另一半、支线、漏填区间）。
+   * attachTo 指向输出数组里它所挂靠的上一条路线，attachStationId 是两者相接的车站：
+   * 视频里它在挂靠路线生长到这座车站时同批长出，不单独占一个开通批次。
+   */
+  fill?: { attachTo: number; attachStationId: string };
+}
+
 export function resolveVideoRoute(
   segment: VideoSegmentInput,
   lines: Line[],
   stations: Station[],
   sections: Section[],
-  options?: { dateMode?: VideoDateMode }
-) {
+  options?: {
+    dateMode?: VideoDateMode;
+    /** 已被前面区间画过的区段：环线起讫点有两条弧可走时，优先走还没画过的那一边 */
+    coveredSectionIds?: ReadonlySet<string>;
+  }
+): ResolvedVideoRoute {
   const line = lines.find((item) => item.id === segment.lineId);
   const stationById = new Map(stations.map((station) => [station.id, station]));
   const start = stationById.get(segment.startStationId);
@@ -516,15 +593,36 @@ export function resolveVideoRoute(
         (edge.startStationId === a && edge.endStationId === b) ||
         (edge.startStationId === b && edge.endStationId === a)
     );
-  const startIndex = line.stationIds.indexOf(start.id);
-  const endIndex = line.stationIds.indexOf(end.id);
-  let stationIds =
-    startIndex < endIndex
-      ? line.stationIds.slice(startIndex, endIndex + 1)
-      : line.stationIds.slice(endIndex, startIndex + 1).reverse();
-  if (
-    !stationIds.every((id, index) => stationById.has(id) && (index === 0 || !!edgeBetween(stationIds[index - 1], id)))
-  ) {
+  const ids = line.stationIds;
+  const startIndex = ids.indexOf(start.id);
+  const endIndex = ids.indexOf(end.id);
+  const candidates: string[][] = [
+    startIndex < endIndex ? ids.slice(startIndex, endIndex + 1) : ids.slice(endIndex, startIndex + 1).reverse()
+  ];
+  // 环线（首末站之间有区段相连）：起讫点之间还有绕另一侧的弧。
+  // 例如上海 4 号线「宜山路→蓝村路」「蓝村路→宜山路」两期，按站序截取会得到同一半环，另一半永远不出现。
+  if (ids.length > 2 && edgeBetween(ids[0], ids[ids.length - 1])) {
+    candidates.push(
+      startIndex < endIndex
+        ? [...ids.slice(0, startIndex + 1).reverse(), ...ids.slice(endIndex).reverse()]
+        : [...ids.slice(startIndex), ...ids.slice(0, endIndex + 1)]
+    );
+  }
+  const covered = options?.coveredSectionIds;
+  let stationIds: string[] = [];
+  let bestCoveredCount = Infinity;
+  candidates.forEach((path) => {
+    if (!path.every((id, index) => stationById.has(id) && (index === 0 || !!edgeBetween(path[index - 1], id)))) return;
+    // 同样连通时取重复画过区段最少的一条；都没画过则保留按站序截取的那条（旧行为）
+    const coveredCount = covered
+      ? path.slice(1).filter((id, index) => covered.has(edgeBetween(path[index], id)!.id)).length
+      : 0;
+    if (coveredCount < bestCoveredCount) {
+      bestCoveredCount = coveredCount;
+      stationIds = path;
+    }
+  });
+  if (!stationIds.length) {
     const adjacency = new Map<string, string[]>();
     edges.forEach((edge) => {
       adjacency.set(edge.startStationId, [...(adjacency.get(edge.startStationId) || []), edge.endStationId]);
@@ -557,6 +655,184 @@ export function resolveVideoRoute(
       reversed: edgeBetween(stationIds[index], id)!.startStationId !== stationIds[index]
     }))
   };
+}
+
+/**
+ * 解析全部视频区间，并把用户区间没覆盖到的区段自动补成「随挂靠线路同批长出」的补全路线，
+ * 保证片尾是完整线网（环线另一半、支线、漏填的区段都会出现）。
+ * - 用户区间按列表顺序解析，环线优先走还没画过的那一侧弧；
+ * - 剩余区段按线路分连通块，每块挂靠同线最早开通、且与它相接的用户区间（同线都不相接则挂同线最早一段，
+ *   整条线都没填区间则挂在列表最后一段之后）；
+ * - 每块拆成若干条从已画车站出发的最长简单路径。
+ * 返回顺序：每条用户路线后面紧跟挂靠它的补全路线；fill.attachTo 是输出数组下标。
+ */
+export function resolveCompleteVideoRoutes(
+  segments: VideoSegmentInput[],
+  lines: Line[],
+  stations: Station[],
+  sections: Section[],
+  options?: { dateMode?: VideoDateMode; canFillSection?: (section: Section) => boolean }
+): ResolvedVideoRoute[] {
+  const covered = new Set<string>();
+  const userRoutes = segments.map((segment) => {
+    const route = resolveVideoRoute(segment, lines, stations, sections, {
+      dateMode: options?.dateMode,
+      coveredSectionIds: covered
+    });
+    route.edges.forEach((edge) => covered.add(edge.section.id));
+    return route;
+  });
+  if (!userRoutes.length) return userRoutes;
+
+  const stationIdSet = new Set(stations.map((station) => station.id));
+  const routeOrderKey = (index: number) => {
+    const year = options?.dateMode === 'sequence' ? null : parseVideoDecimalYear(userRoutes[index].segment.openDate);
+    return year === null ? index : year * 1e6 + index;
+  };
+  // 每条用户路线后挂的补全路线（anchorUserIndex -> 补全路线，attachTo 先存「用户下标 / 补全局部下标」，最后统一换算）
+  type PendingFill = {
+    route: Omit<ResolvedVideoRoute, 'fill'>;
+    attach: { kind: 'user'; index: number } | { kind: 'fill'; index: number };
+    attachStationId: string;
+  };
+  const fillsByAnchor = new Map<number, PendingFill[]>();
+
+  lines.forEach((line) => {
+    const pending = sections.filter(
+      (section) =>
+        section.lineId === line.id &&
+        !covered.has(section.id) &&
+        section.startStationId !== section.endStationId &&
+        stationIdSet.has(section.startStationId) &&
+        stationIdSet.has(section.endStationId) &&
+        (options?.canFillSection ? options.canFillSection(section) : true)
+    );
+    if (!pending.length) return;
+
+    const stationOrder = new Map(line.stationIds.map((id, index) => [id, index]));
+    const byStationOrder = (a: string, b: string) =>
+      (stationOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (stationOrder.get(b) ?? Number.MAX_SAFE_INTEGER) ||
+      (a < b ? -1 : a > b ? 1 : 0);
+    const adjacency = new Map<string, Array<{ next: string; section: Section }>>();
+    const link = (from: string, to: string, section: Section) => {
+      const list = adjacency.get(from);
+      if (list) list.push({ next: to, section });
+      else adjacency.set(from, [{ next: to, section }]);
+    };
+    pending.forEach((section) => {
+      link(section.startStationId, section.endStationId, section);
+      link(section.endStationId, section.startStationId, section);
+    });
+    adjacency.forEach((list) => list.sort((a, b) => byStationOrder(a.next, b.next)));
+
+    const lineUserIndices = userRoutes.map((route, index) => (route.line.id === line.id ? index : -1)).filter((i) => i >= 0);
+    const usedSections = new Set<string>();
+    const seenNodes = new Set<string>();
+
+    Array.from(adjacency.keys())
+      .sort(byStationOrder)
+      .forEach((seed) => {
+        if (seenNodes.has(seed)) return;
+        const component: string[] = [seed];
+        seenNodes.add(seed);
+        for (let qi = 0; qi < component.length; qi += 1) {
+          (adjacency.get(component[qi]) || []).forEach(({ next }) => {
+            if (!seenNodes.has(next)) {
+              seenNodes.add(next);
+              component.push(next);
+            }
+          });
+        }
+        component.sort(byStationOrder);
+        const componentSet = new Set(component);
+
+        // 挂靠：同线、与本块相接、开通最早的用户区间
+        const touching = lineUserIndices.filter((index) =>
+          userRoutes[index].stationIds.some((id) => componentSet.has(id))
+        );
+        const pickEarliest = (indices: number[]) =>
+          indices.reduce((best, index) => (routeOrderKey(index) < routeOrderKey(best) ? index : best), indices[0]);
+        const anchor = touching.length
+          ? pickEarliest(touching)
+          : lineUserIndices.length
+            ? pickEarliest(lineUserIndices)
+            : userRoutes.length - 1;
+        const anchorPos = new Map(userRoutes[anchor].stationIds.map((id, index) => [id, index]));
+        const fills = fillsByAnchor.get(anchor) || [];
+        fillsByAnchor.set(anchor, fills);
+        const fillStartIndex = fills.length;
+
+        for (;;) {
+          const remainingDegree = (id: string) =>
+            (adjacency.get(id) || []).filter((item) => !usedSections.has(item.section.id)).length;
+          const starts = component.filter((id) => remainingDegree(id) > 0);
+          if (!starts.length) break;
+          // 起点优先级：挂靠路线上最先到达的站 > 前面补全路线画过的站 > 线路端点 > 任意
+          const onAnchor = starts.filter((id) => anchorPos.has(id)).sort((a, b) => anchorPos.get(a)! - anchorPos.get(b)!);
+          const fillHost = (id: string) => {
+            for (let k = fills.length - 1; k >= fillStartIndex; k -= 1) {
+              if (fills[k].route.stationIds.includes(id)) return k;
+            }
+            return -1;
+          };
+          const onFill = starts.find((id) => fillHost(id) >= 0);
+          const start = onAnchor[0] ?? onFill ?? starts.find((id) => remainingDegree(id) === 1) ?? starts[0];
+
+          const parent = new Map<string, { prev: string; section: Section } | null>([[start, null]]);
+          const queue = [start];
+          for (let qi = 0; qi < queue.length; qi += 1) {
+            (adjacency.get(queue[qi]) || []).forEach(({ next, section }) => {
+              if (usedSections.has(section.id) || parent.has(next)) return;
+              parent.set(next, { prev: queue[qi], section });
+              queue.push(next);
+            });
+          }
+          // BFS 最后出队的就是离起点最远的站：取到它的路径，链状缺段一次画完，环形缺段对半分两路
+          const pathIds = [queue[queue.length - 1]];
+          const pathEdges: ResolvedVideoRoute['edges'] = [];
+          for (let step = parent.get(pathIds[0]); step; step = parent.get(step.prev)) {
+            pathEdges.unshift({ section: step.section, reversed: step.section.startStationId !== step.prev });
+            pathIds.unshift(step.prev);
+          }
+          pathEdges.forEach((edge) => usedSections.add(edge.section.id));
+
+          const host = anchorPos.has(start) ? -1 : fillHost(start);
+          fills.push({
+            route: {
+              segment: {
+                ...userRoutes[anchor].segment,
+                id: `${userRoutes[anchor].segment.id}__fill${fills.length}`,
+                lineId: line.id,
+                startStationId: pathIds[0],
+                endStationId: pathIds[pathIds.length - 1]
+              },
+              line,
+              stationIds: pathIds,
+              edges: pathEdges
+            },
+            attach: host >= 0 ? { kind: 'fill', index: host } : { kind: 'user', index: anchor },
+            attachStationId: start
+          });
+        }
+      });
+  });
+
+  const result: ResolvedVideoRoute[] = [];
+  userRoutes.forEach((route, userIndex) => {
+    const anchorOut = result.length;
+    result.push(route);
+    const fills = fillsByAnchor.get(userIndex) || [];
+    fills.forEach((item) => {
+      result.push({
+        ...item.route,
+        fill: {
+          attachTo: item.attach.kind === 'user' ? anchorOut : anchorOut + 1 + item.attach.index,
+          attachStationId: item.attachStationId
+        }
+      });
+    });
+  });
+  return result;
 }
 
 export function getVideoSectionPoints(

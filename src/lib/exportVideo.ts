@@ -34,7 +34,8 @@ import {
   formatVideoDateLabel,
   getVideoSectionPoints,
   mercatorProject,
-  resolveVideoRoute,
+  parseVideoDecimalYear,
+  resolveCompleteVideoRoutes,
   videoArrivalProgress,
   VideoSegmentInput
 } from './videoModel';
@@ -63,6 +64,8 @@ export interface VideoSceneOptions {
   showYearBadge?: boolean;
   showLineLegend?: boolean;
   metersPerUnit?: number;
+  /** 区间里程表（米，按 sectionId），与专业运营同源；提供时 HUD 里程直接按它累加 */
+  sectionMeters?: Readonly<Record<string, number>>;
   amapPlan?: ReturnType<typeof planAmapVideoMap> | null;
   amapImages?: Array<{
     patch: NonNullable<ReturnType<typeof planAmapVideoMap>>['patches'][number];
@@ -110,6 +113,7 @@ export interface ExportVideoOptions {
   showYearBadge?: boolean;
   showLineLegend?: boolean;
   metersPerUnit?: number;
+  sectionMeters?: Readonly<Record<string, number>>;
   signal?: AbortSignal;
   onProgress?: (progress: VideoExportProgress) => void;
   fetchAmapStaticMap: (params: {
@@ -170,6 +174,34 @@ function roundRect(
   ctx.closePath();
 }
 
+// 解析视频路线并自动补齐用户区间没覆盖到的区段（高德底图下只补有经纬度、能投影的区段）
+function resolveSceneRoutes(
+  segments: VideoSegmentInput[],
+  lines: Line[],
+  stations: Station[],
+  sections: Section[],
+  dateMode: VideoDateMode,
+  isAmapVideo: boolean
+) {
+  const stationById = new Map(stations.map((station) => [station.id, station]));
+  return resolveCompleteVideoRoutes(segments, lines, stations, sections, {
+    dateMode,
+    canFillSection: isAmapVideo
+      ? (section) => {
+          const start = stationById.get(section.startStationId);
+          const end = stationById.get(section.endStationId);
+          return Boolean(
+            start &&
+              end &&
+              hasVideoGeoPoint(start) &&
+              hasVideoGeoPoint(end) &&
+              (section.waypoints || []).every(hasVideoGeoPoint)
+          );
+        }
+      : undefined
+  });
+}
+
 function smoothTrackArray(src: Float64Array, radius: number, passes = 3): Float64Array {
   const n = src.length;
   if (n <= 2 || radius <= 0) return src;
@@ -225,6 +257,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     showYearBadge = true,
     showLineLegend = true,
     metersPerUnit,
+    sectionMeters,
     amapImages = [],
     isPreviewPlaceholderMap = false
   } = opts;
@@ -240,16 +273,15 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
   const uiScale = Math.min(width, height) / 1080;
 
   const titleFrames = Math.round(fps * titleDurationSec);
-  const outroFrames = Math.round(fps * 3.2);
+  // 片尾总览留 4.5 秒：完整线网 + 最终计数 + 制作署名，够观众截图和看清
+  const outroFrames = Math.round(fps * 4.5);
 
   const preset = getCityStylePreset(settings);
   const isDarkCanvas = settings.canvasTheme === 'dark';
   const isAmapVideo = settings.baseMap.mode === 'amap';
   const isLightCityVideo = settings.baseMap.mode === 'light-city' && Boolean(settings.baseMap.lightCity);
 
-  const animationSegments = segments.map((segment) =>
-    resolveVideoRoute(segment, inputLines, inputStations, inputSections, { dateMode })
-  );
+  const animationSegments = resolveSceneRoutes(segments, inputLines, inputStations, inputSections, dateMode, isAmapVideo);
   const routeStationIds = new Set(animationSegments.flatMap((route) => route.stationIds));
   const routeSectionIds = new Set(animationSegments.flatMap((route) => route.edges.map((edge) => edge.section.id)));
   const requiredGeoPoints = [
@@ -388,7 +420,6 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
 
   type VideoPoint = { x: number; y: number };
   type RectBox = { x: number; y: number; width: number; height: number };
-  type LabelPlacement = RectBox & { textX: number; textY: number };
 
   const getPathMetrics = (points: VideoPoint[]) => {
     const lengths = points.slice(1).map((point, index) => Math.hypot(point.x - points[index].x, point.y - points[index].y));
@@ -451,89 +482,80 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     return measureCtx.measureText(text).width;
   };
 
-  const keyStationIds = new Set(
-    animationSegments.flatMap((item) => [item.stationIds[0], item.stationIds[item.stationIds.length - 1]])
-  );
+  const lineStationDegree = new Map<string, number>();
+  allSections.forEach((section) => {
+    [section.startStationId, section.endStationId].forEach((id) => {
+      const key = `${section.lineId}|${id}`;
+      lineStationDegree.set(key, (lineStationDegree.get(key) || 0) + 1);
+    });
+  });
+  // 站名优先级：换乘线路数 > 线路尽头 > 用户分期起终点 > 普通站。「精简枢纽」模式只给这三类车站标名
+  const lineTerminalIds = new Set<string>();
+  allSections.forEach((section) => {
+    [section.startStationId, section.endStationId].forEach((id) => {
+      if ((lineStationDegree.get(`${section.lineId}|${id}`) || 0) <= 1) lineTerminalIds.add(id);
+    });
+  });
+  const segmentEndpointIds = new Set<string>();
+  animationSegments.forEach((item) => {
+    // 自动补全路线的端点不算分期起终点（环线两路补全的汇合点不该被抬成重点站）
+    if (item.fill) return;
+    segmentEndpointIds.add(item.stationIds[0]);
+    segmentEndpointIds.add(item.stationIds[item.stationIds.length - 1]);
+  });
+  const keyStationIds = new Set<string>(Array.from(lineTerminalIds).concat(Array.from(segmentEndpointIds)));
   allStations.forEach((station) => {
     if (stationLineCounts[station.id] > 1) keyStationIds.add(station.id);
   });
+  const labelPriority = (station: Station) =>
+    (stationLineCounts[station.id] || 0) * 100 +
+    (lineTerminalIds.has(station.id) ? 60 : 0) +
+    (segmentEndpointIds.has(station.id) ? 25 : 0);
 
   const labelFontSizeBase = Math.round(settings.dotLabelStyle.fontSize * Math.max(0.9, uiScale));
   const labelFontBase = `${settings.dotLabelStyle.fontWeight} ${labelFontSizeBase}px ${SANS_STACK}`;
-
-  const createStationLabelPlacements = (stationIds: string[]) => {
-    const uniqueStations = stationIds
-      .map((id) => stationById.get(id))
-      .filter(Boolean)
-      .filter((station, index, list) => list.findIndex((item) => item!.id === station!.id) === index) as Station[];
-    // 优先保证换乘枢纽与首末站占据最佳阅读方位
-    uniqueStations.sort((a, b) => (keyStationIds.has(b.id) ? 1 : 0) - (keyStationIds.has(a.id) ? 1 : 0));
-
-    const placements = new Map<string, LabelPlacement>();
-    const occupied: RectBox[] = allStations
-      .filter((station) => !isJunctionStation(station))
-      .map((station) => {
-        const point = toFitAllCanvasPoint(station);
-        const radius =
-          ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) * mapScale + 5;
-        return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
-      });
-
-    uniqueStations.forEach((station) => {
-      if (isJunctionStation(station) || station.labelPosition === 'hidden') return;
-      const point = toFitAllCanvasPoint(station);
-      const textWidth = Math.max(24, measureTextWidth(station.name, labelFontBase));
-      const labelWidth = textWidth + 16;
-      const labelHeight = labelFontSizeBase + 10;
-      const stationRadius =
-        ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) * mapScale;
-      const distance = stationRadius + 13;
-      const candidates = [
-        { x: point.x + distance, y: point.y - labelHeight / 2 },
-        { x: point.x - distance - labelWidth, y: point.y - labelHeight / 2 },
-        { x: point.x - labelWidth / 2, y: point.y - distance - labelHeight },
-        { x: point.x - labelWidth / 2, y: point.y + distance },
-        { x: point.x + distance * 0.78, y: point.y - distance * 0.78 - labelHeight },
-        { x: point.x + distance * 0.78, y: point.y + distance * 0.78 },
-        { x: point.x - distance * 0.78 - labelWidth, y: point.y + distance * 0.78 },
-        { x: point.x - distance * 0.78 - labelWidth, y: point.y - distance * 0.78 - labelHeight }
-      ];
-      const posKeys = ['right', 'left', 'top', 'bottom', 'top-right', 'bottom-right', 'bottom-left', 'top-left'];
-      const forcedPosition = posKeys.indexOf(station.labelPosition || 'auto');
-      const best = candidates
-        .filter((_, index) => forcedPosition < 0 || index === forcedPosition)
-        .map((candidate, index) => {
-          const rect = { ...candidate, width: labelWidth, height: labelHeight };
-          let score = index * 1.5;
-          occupied.forEach((other) => {
-            if (rectsOverlap(rect, other)) score += 80;
-          });
-          if (rect.x < 16 || rect.y < 16 || rect.x + rect.width > width - 16 || rect.y + rect.height > height - 130) {
-            score += 36;
-          }
-          return { ...rect, score };
-        })
-        .sort((a, b) => a.score - b.score)[0];
-      if (!best) return;
-      if (settings.labelDensity === 'adaptive' && forcedPosition < 0 && best.score >= 80 && !keyStationIds.has(station.id)) {
-        return;
-      }
-      const placement = {
-        x: best.x,
-        y: best.y,
-        width: best.width,
-        height: best.height,
-        textX: best.x + best.width / 2,
-        textY: best.y + best.height / 2
-      };
-      placements.set(station.id, placement);
-      occupied.push(placement);
-    });
-
-    return placements;
+  const stationTextWidths = new Map<string, number>();
+  const stationTextWidth = (station: Station) => {
+    let measured = stationTextWidths.get(station.id);
+    if (measured === undefined) {
+      measured = Math.max(12, measureTextWidth(station.name, labelFontBase));
+      stationTextWidths.set(station.id, measured);
+    }
+    return measured;
+  };
+  // 站名字号随镜头推近温和放大（线宽是线性放大），封顶 1.5 倍
+  const labelFontScaleAt = (ratio: number) => clamp(Math.pow(Math.max(0.01, ratio), 0.68), 0.88, 1.5);
+  const stationDotRadius = (station: Station) =>
+    ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) * mapScale;
+  const LABEL_POSITION_KEYS = ['right', 'left', 'top', 'bottom', 'top-right', 'bottom-right', 'bottom-left', 'top-left'];
+  // 站名框：以车站当前屏幕坐标为锚点，按当前缩放档的字号现算。
+  // 以前是把「总览下的偏移」整体乘镜头倍率，推近以后站名会飘离车站
+  const stationLabelBox = (station: Station, px: number, py: number, dir: number, ratio: number): RectBox => {
+    const k = labelFontScaleAt(ratio);
+    const w = stationTextWidth(station) * k + 10 * k;
+    const h = labelFontSizeBase * k + 6 * k;
+    const d = stationDotRadius(station) * ratio + 7 * k;
+    const dd = d * 0.78;
+    switch (dir) {
+      case 0:
+        return { x: px + d, y: py - h / 2, width: w, height: h };
+      case 1:
+        return { x: px - d - w, y: py - h / 2, width: w, height: h };
+      case 2:
+        return { x: px - w / 2, y: py - d - h, width: w, height: h };
+      case 3:
+        return { x: px - w / 2, y: py + d, width: w, height: h };
+      case 4:
+        return { x: px + dd, y: py - dd - h, width: w, height: h };
+      case 5:
+        return { x: px + dd, y: py + dd, width: w, height: h };
+      case 6:
+        return { x: px - dd - w, y: py + dd, width: w, height: h };
+      default:
+        return { x: px - dd - w, y: py - dd - h, width: w, height: h };
+    }
   };
 
-  const labelPlacements = createStationLabelPlacements(allStations.map((station) => station.id));
   const safeSpeed = Math.max(0.5, Math.min(3, speedMultiplier || 1));
 
   const basePlans = animationSegments.map((item, idx) => {
@@ -553,8 +575,10 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       edges: item.edges,
       stationById,
       worldLength: metrics.totalLength,
-      isGeoMode: isAmapVideo,
-      metersPerUnit
+      // 车站带经纬度就按真实距离算（不再只限高德底图）；若已传入区间里程表则以它为准
+      isGeoMode: true,
+      metersPerUnit,
+      sectionMeters
     });
 
     let bMinX = Infinity;
@@ -575,11 +599,44 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       stationDistances,
       metrics,
       routeKm,
+      canvasLength,
       bounds: { minX: bMinX, minY: bMinY, maxX: bMaxX, maxY: bMaxY },
       durationFrames,
       holdFrames
     };
   });
+
+  // 自动补全路线：用户区间下标（rootIndex 指向最终挂靠的用户路线），并按宿主线路的生长速度换算时长，
+  // 让环线另一半 / 支线和主线一个节奏长出来，而不是每段都至少 2.9 秒
+  let userCounter = 0;
+  basePlans.forEach((plan) => {
+    if (!plan.fill) {
+      plan.stepIndex = userCounter;
+      userCounter += 1;
+      return;
+    }
+    const host = basePlans[plan.fill.attachTo];
+    plan.stepIndex = host.stepIndex;
+    if (host.line.id === plan.line.id) {
+      const hostSpeed = host.canvasLength / Math.max(1, host.durationFrames);
+      plan.durationFrames = clamp(
+        Math.round(plan.canvasLength / Math.max(1e-6, hostSpeed)),
+        Math.round((fps * 0.8) / Math.sqrt(safeSpeed)),
+        Math.round((fps * 9.5) / safeSpeed)
+      );
+    }
+  });
+  const rootIndexOf = (idx: number): number => {
+    const fill = basePlans[idx].fill;
+    return fill ? rootIndexOf(fill.attachTo) : idx;
+  };
+  const attachAtOf = (idx: number) => {
+    const fill = basePlans[idx].fill;
+    if (!fill) return 0;
+    const host = basePlans[fill.attachTo];
+    const k = host.stationIds.indexOf(fill.attachStationId);
+    return k >= 0 ? videoArrivalProgress(host.stationDistances[k] / Math.max(1e-6, host.metrics.totalLength)) : 0;
+  };
 
   const schedule = buildVideoTimelineSchedule({
     mode: timelineMode,
@@ -588,34 +645,72 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     speedMultiplier: safeSpeed,
     titleFrames,
     outroFrames,
-    items: basePlans.map((p) => ({
+    items: basePlans.map((p, idx) => ({
       openDate: p.segment.openDate,
       durationFrames: p.durationFrames,
-      holdFrames: p.holdFrames
+      holdFrames: p.holdFrames,
+      ...(p.fill ? { attachTo: p.fill.attachTo, attachAt: attachAtOf(idx) } : {})
     }))
+  });
+
+  // 左上角播报条：同线补全段并进挂靠区间那一条（里程、站数合计），只有挂到别的线上的补全段才单独播报
+  const bannerTotals = new Map<number, { km: number; stationIds: Set<string> }>();
+  basePlans.forEach((p, idx) => {
+    const root = rootIndexOf(idx);
+    const owner = basePlans[root].line.id === p.line.id ? root : idx;
+    const total = bannerTotals.get(owner) || { km: 0, stationIds: new Set<string>() };
+    total.km += p.routeKm;
+    p.stationIds.forEach((id) => total.stationIds.add(id));
+    bannerTotals.set(owner, total);
   });
 
   const segmentPlans = basePlans.map((p, idx) => {
     const win = schedule.segments[idx];
+    const banner = bannerTotals.get(idx);
     return {
       ...p,
       startFrame: win.startFrame,
       endFrame: win.endFrame,
       holdEndFrame: win.holdEndFrame,
       waveIndex: win.waveIndex,
-      scheduledDuration: Math.max(1, win.endFrame - win.startFrame)
+      scheduledDuration: Math.max(1, win.endFrame - win.startFrame),
+      banner: banner
+        ? {
+            km: banner.km,
+            stationCount: Array.from(banner.stationIds).filter((id) => {
+              const st = stationById.get(id);
+              return Boolean(st) && !isJunctionStation(st!);
+            }).length
+          }
+        : null
     };
   });
 
   type SegmentPlan = (typeof segmentPlans)[number];
+  const plansByLine = new Map<string, SegmentPlan[]>();
+  segmentPlans.forEach((plan) => {
+    const list = plansByLine.get(plan.line.id);
+    if (list) list.push(plan);
+    else plansByLine.set(plan.line.id, [plan]);
+  });
 
-  const segmentMarkers: VideoSegmentMarker[] = segmentPlans.map((p, idx) => ({
-    index: idx,
-    label: p.line.name,
-    color: p.line.color,
-    startFrame: p.startFrame,
-    endFrame: p.holdEndFrame
-  }));
+  // 时间轴标记只对应用户填写的区间（下标与弹窗列表一致），补全段的时长算进它挂靠的那一条
+  const segmentMarkers: VideoSegmentMarker[] = [];
+  segmentPlans.forEach((p) => {
+    if (p.fill) {
+      // 补全段总是紧跟在它挂靠的用户区间之后
+      const owner = segmentMarkers[segmentMarkers.length - 1];
+      if (owner) owner.endFrame = Math.max(owner.endFrame, p.holdEndFrame);
+      return;
+    }
+    segmentMarkers.push({
+      index: p.stepIndex,
+      label: p.line.name,
+      color: p.line.color,
+      startFrame: p.startFrame,
+      endFrame: p.holdEndFrame
+    });
+  });
 
   const totalFrames = schedule.totalFrames;
 
@@ -687,7 +782,115 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
   const rawLogS = new Float64Array(totalFrames);
   const bodyEndFrame = titleFrames + schedule.bodyFrames;
 
+  // 片头先亮 1 秒完整线网（短视频前两秒决定去留），随后淡回空图，标题之后再从第一条线开始生长
+  const teaserHoldFrames = Math.round(Math.min(fps * 1.0, titleFrames * 0.36));
+  const teaserFadeFrames = Math.max(1, Math.round(Math.min(fps * 0.6, titleFrames * 0.22)));
+
+  // 「由近及远」取景（gentle）：每一批次的目标画面 = 已开通线网 + 本批新线的包围盒。
+  // 包围盒只增不减，所以镜头只会随线网扩大慢慢拉远，不再在各条走廊之间来回摇；
+  // 新线若已落在当前画面的安全区内，目标不变、镜头不动。早年线网小，推得近（最多 3 倍总览）。
+  type CamPose = { x: number; y: number; logS: number };
+  type CamMove = { start: number; dur: number; to: CamPose };
+  type WorldBox = { minX: number; minY: number; maxX: number; maxY: number };
+  const defaultPose: CamPose = { x: defaultCamera.x, y: defaultCamera.y, logS: Math.log(Math.max(0.02, defaultCamera.scale)) };
+  const gentleMoves: CamMove[] = [];
+  if (cameraMode === 'gentle' && schedule.waves.length > 0) {
+    const usableW = Math.max(1, width - padX * 2);
+    const usableH = Math.max(1, height - padTop - padBottom);
+    // 高德底图是固定级别的位图，推太近会糊，只给 1.6 倍
+    const maxZoomRatio = isAmapVideo ? 1.6 : 3.0;
+    const speedK = 1 / Math.sqrt(safeSpeed);
+    // 画面不越出「总览」视框：推近时中心可在总览范围内移动，拉回总览时自然回正
+    const clampPoseToMap = (x: number, y: number, s: number): CamPose => {
+      const rx = Math.max(0, width / 2 / defaultCamera.scale - width / 2 / s);
+      const ry = Math.max(0, height / 2 / defaultCamera.scale - height / 2 / s);
+      return {
+        x: clamp(x, defaultCamera.x - rx, defaultCamera.x + rx),
+        y: clamp(y, defaultCamera.y - ry, defaultCamera.y + ry),
+        logS: Math.log(s)
+      };
+    };
+    const frameBox = (box: WorldBox): CamPose => {
+      const fit = Math.min(usableW / Math.max(1e-6, box.maxX - box.minX), usableH / Math.max(1e-6, box.maxY - box.minY));
+      // 多留 10% 余量，后面的小延伸多半还在画面里，不必每次都动
+      const s = clamp(fit / 1.1, defaultCamera.scale, defaultCamera.scale * maxZoomRatio);
+      // 内容放在顶部留白与底部 HUD 之间的可用区中心
+      return clampPoseToMap((box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2 + (padBottom - padTop) / (2 * s), s);
+    };
+    const boxInSafeArea = (box: WorldBox, pose: CamPose) => {
+      const s = Math.exp(pose.logS);
+      const left = pose.x + (padX - width / 2) / s;
+      const right = pose.x + (width / 2 - padX) / s;
+      const top = pose.y + (padTop - height / 2) / s;
+      const bottom = pose.y + (height / 2 - padBottom) / s;
+      return box.minX >= left && box.maxX <= right && box.minY >= top && box.maxY <= bottom;
+    };
+    // 移镜时长按屏幕上的变化量算：缩放一倍约 +0.8 秒，平移半屏约 +3 秒，封顶 3.4 秒，避免甩镜
+    const moveFrames = (from: CamPose, to: CamPose, minSec = 1.1) => {
+      const panPx = Math.hypot(to.x - from.x, to.y - from.y) * Math.exp(Math.min(from.logS, to.logS));
+      const sec = clamp(0.8 + 1.2 * Math.abs(to.logS - from.logS) + (6 * panPx) / width, minSec, 3.4);
+      return Math.max(1, Math.round(sec * fps * speedK));
+    };
+
+    const cumulative: WorldBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    let target = defaultPose;
+    schedule.waves.forEach((wave, wi) => {
+      wave.segmentIndices.forEach((segIdx) => {
+        const b = segmentPlans[segIdx].bounds;
+        cumulative.minX = Math.min(cumulative.minX, b.minX);
+        cumulative.minY = Math.min(cumulative.minY, b.minY);
+        cumulative.maxX = Math.max(cumulative.maxX, b.maxX);
+        cumulative.maxY = Math.max(cumulative.maxY, b.maxY);
+      });
+      if (wi > 0 && boxInSafeArea(cumulative, target)) return;
+      const next = frameBox(cumulative);
+      if (wi === 0) {
+        // 片头：预告完整线网期间停在总览，淡出后推近到第一批线路
+        const pushStart = teaserHoldFrames + Math.round(teaserFadeFrames * 0.4);
+        gentleMoves.push({ start: pushStart, dur: Math.max(titleFrames - pushStart, Math.round(fps * 1.2)), to: next });
+      } else {
+        // 在上一批长完之后、本批开始前约 0.9 秒起步：新线从已有线网长出去时，镜头正好在往外拉
+        const prevEnd = schedule.waves[wi - 1].endFrame;
+        const start = Math.min(wave.startFrame, Math.max(prevEnd, wave.startFrame - Math.round(fps * 0.9 * speedK)));
+        gentleMoves.push({ start, dur: moveFrames(target, next), to: next });
+      }
+      target = next;
+    });
+    // 片尾：平稳回到完整线网总览
+    const lastWave = schedule.waves[schedule.waves.length - 1];
+    gentleMoves.push({
+      start: Math.min(bodyEndFrame, Math.max(lastWave.endFrame, bodyEndFrame - Math.round(fps * 0.6))),
+      dur: moveFrames(target, defaultPose, 1.4),
+      to: defaultPose
+    });
+  }
+  const inOutSine = (t: number) => (1 - Math.cos(Math.PI * clamp01(t))) / 2;
+  let gentlePose = defaultPose;
+  let gentleFrom = defaultPose;
+  let gentleMoveIdx = -1;
+
   for (let f = 0; f < totalFrames; f += 1) {
+    if (gentleMoves.length > 0) {
+      // 新一段移镜从「当前所在位置」出发，前一段没走完也能平滑衔接
+      while (gentleMoveIdx + 1 < gentleMoves.length && f >= gentleMoves[gentleMoveIdx + 1].start) {
+        gentleFrom = gentlePose;
+        gentleMoveIdx += 1;
+      }
+      if (gentleMoveIdx >= 0) {
+        const move = gentleMoves[gentleMoveIdx];
+        const u = inOutSine((f - move.start) / move.dur);
+        gentlePose = {
+          x: lerp(gentleFrom.x, move.to.x, u),
+          y: lerp(gentleFrom.y, move.to.y, u),
+          logS: lerp(gentleFrom.logS, move.to.logS, u)
+        };
+      }
+      rawCamX[f] = gentlePose.x;
+      rawCamY[f] = gentlePose.y;
+      rawLogS[f] = gentlePose.logS;
+      continue;
+    }
+
     if (cameraMode === 'overview') {
       // 全景纪录片微呼吸推镜（0.985x -> 1.028x -> 1.00x），让画面沉稳而不死板
       const filmU = f / Math.max(1, totalFrames - 1);
@@ -767,6 +970,190 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
   const smoothCamY = smoothTrackArray(rawCamY, smoothRadius, 3);
   const smoothLogS = smoothTrackArray(rawLogS, smoothRadius, 3);
 
+  // —— 站名分级 + 分时避让 ——
+  // 在若干缩放档（1 倍总览 … 本片最大推近倍数）上依次做贪心避让：先放换乘多的大站，再放线路尽头、分期起终点，最后普通站。
+  // 避让按时间算：某站站名从车站开通起显示，直到旁边开通了更重要的车站（或它的站名）才淡出让位。
+  // 所以早年线网稀疏时站名基本都在，越往后越只剩大站；同一时刻画面上的站名互不重叠。
+  // 缩放档：某站要推近到第 k 档才放得下，就只在镜头推近到该档以上时显示，镜头随线网扩大拉远时次要站名淡出。
+  // 不再有「必显站」绕过避让（以前换乘站和每段起终点都强制显示，市中心几乎全是换乘站，越密越糊）；
+  // 只有换乘最多的几个枢纽可以压住邻站圆点，但仍不许和别的站名重叠。「海报固定」保持全部显示。
+  type LabelTier = { dir: number; from: number; until: number[] };
+  const labelLevels: number[] = [1];
+  const labelTiers = (() => {
+    const tiers = new Map<string, LabelTier>();
+    const isPaper = settings.labelDensity !== 'adaptive' && settings.labelDensity !== 'key';
+    let maxRatio = 1;
+    for (let f = 0; f < totalFrames; f += 1) {
+      maxRatio = Math.max(maxRatio, Math.exp(smoothLogS[f]) / Math.max(0.02, defaultCamera.scale));
+    }
+    if (!isPaper && maxRatio > 1.05) {
+      const steps = Math.ceil(Math.log(maxRatio) / Math.log(1.32));
+      for (let k = 1; k <= steps; k += 1) labelLevels.push(Math.pow(maxRatio, k / steps));
+    }
+    const arrivalOf = (id: string) => stationArrivalsMap.get(id)?.[0]?.frame ?? Infinity;
+    const eligible = allStations
+      .filter((st) => !isJunctionStation(st) && st.labelPosition !== 'hidden' && arrivalOf(st.id) < Infinity)
+      .filter((st) => settings.labelDensity !== 'key' || keyStationIds.has(st.id))
+      .map((st, order) => ({ st, order, priority: labelPriority(st) }))
+      .sort((a, b) => b.priority - a.priority || a.order - b.order)
+      .map((entry) => entry.st);
+    const hubIds = new Set(
+      eligible
+        .filter((st) => (stationLineCounts[st.id] || 0) >= 3)
+        .slice(0, 10)
+        .map((st) => st.id)
+    );
+    const fitAll = new Map(allStations.map((st) => [st.id, toFitAllCanvasPoint(st)]));
+    const linePolylines = Array.from(sectionPoints.values()).map((pts) => pts.map((pt) => worldToCanvasFitAll(pt)));
+    const minVisibleFrames = Math.round(fps * 1.2);
+
+    const CELL = 40;
+    const forCells = (r: RectBox, fn: (key: number) => void) => {
+      const x0 = Math.floor(r.x / CELL);
+      const x1 = Math.floor((r.x + r.width) / CELL);
+      const y0 = Math.floor(r.y / CELL);
+      const y1 = Math.floor((r.y + r.height) / CELL);
+      for (let gx = x0; gx <= x1; gx += 1) for (let gy = y0; gy <= y1; gy += 1) fn(gx * 100003 + gy);
+    };
+    // 带时间区间的占位框：[from, until) 内存在
+    type TimedBox = RectBox & { owner: string; from: number; until: number };
+    const makeTimedGrid = () => {
+      const cells = new Map<number, TimedBox[]>();
+      return {
+        add: (r: RectBox, owner: string, from: number, until: number) => {
+          const item: TimedBox = { ...r, owner, from, until };
+          forCells(r, (key) => {
+            const list = cells.get(key);
+            if (list) list.push(item);
+            else cells.set(key, [item]);
+          });
+          return item;
+        },
+        // 从 start 起，第一次与 r 冲突的时刻（没有冲突返回 Infinity），以及 start 时刻已经重叠的个数
+        firstConflict: (r: RectBox, start: number, ignoreOwner: string) => {
+          const seen = new Set<TimedBox>();
+          let at = Infinity;
+          let overlapsNow = 0;
+          forCells(r, (key) => {
+            (cells.get(key) || []).forEach((item) => {
+              if (seen.has(item) || item.owner === ignoreOwner) return;
+              seen.add(item);
+              if (item.until <= start || !rectsOverlap(r, item)) return;
+              at = Math.min(at, Math.max(item.from, start));
+              if (item.from <= start) overlapsNow += 1;
+            });
+          });
+          return { at, overlapsNow };
+        }
+      };
+    };
+    // 线路采样点：站名尽量不压在线上（压线不算冲突，只是不优先）
+    const makeLinePointCounter = (ratio: number) => {
+      const cells = new Map<number, number[]>();
+      const step = 7;
+      linePolylines.forEach((pts) => {
+        for (let i = 1; i < pts.length; i += 1) {
+          const ax = pts[i - 1].x * ratio;
+          const ay = pts[i - 1].y * ratio;
+          const bx = pts[i].x * ratio;
+          const by = pts[i].y * ratio;
+          const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+          for (let j = 0; j < n; j += 1) {
+            const x = ax + ((bx - ax) * j) / n;
+            const y = ay + ((by - ay) * j) / n;
+            const key = Math.floor(x / CELL) * 100003 + Math.floor(y / CELL);
+            const list = cells.get(key);
+            if (list) list.push(x, y);
+            else cells.set(key, [x, y]);
+          }
+        }
+      });
+      return (r: RectBox) => {
+        let hits = 0;
+        forCells(r, (key) => {
+          const list = cells.get(key);
+          if (!list) return;
+          for (let i = 0; i < list.length; i += 2) {
+            if (list[i] >= r.x && list[i] <= r.x + r.width && list[i + 1] >= r.y && list[i + 1] <= r.y + r.height) hits += 1;
+          }
+        });
+        return hits;
+      };
+    };
+
+    const pad = 2;
+    labelLevels.forEach((ratio, levelIdx) => {
+      const boxAt = (st: Station, dir: number): RectBox => {
+        const p = fitAll.get(st.id)!;
+        const b = stationLabelBox(st, p.x * ratio, p.y * ratio, dir, ratio);
+        return { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 };
+      };
+      const labelGrid = makeTimedGrid();
+      const dotGrid = makeTimedGrid();
+      allStations.forEach((st) => {
+        if (isJunctionStation(st)) return;
+        const p = fitAll.get(st.id)!;
+        const r = stationDotRadius(st) * ratio + 3;
+        dotGrid.add({ x: p.x * ratio - r, y: p.y * ratio - r, width: r * 2, height: r * 2 }, st.id, arrivalOf(st.id), Infinity);
+      });
+      const linePointsIn = isPaper ? null : makeLinePointCounter(ratio);
+      // 粗档已放下的站名先按原方向、原时段占位：推近到本档时它们必须照样显示，且不跳位
+      const carried = new Map<string, TimedBox>();
+      if (levelIdx > 0) {
+        tiers.forEach((tier, id) => {
+          const st = stationById.get(id);
+          if (st) carried.set(id, labelGrid.add(boxAt(st, tier.dir), id, tier.from, tier.until[levelIdx - 1]));
+        });
+      }
+      // 按优先级逐站放置
+      eligible.forEach((st) => {
+        const from = arrivalOf(st.id);
+        const existing = tiers.get(st.id);
+        if (existing) {
+          // 已有站名在本档只可能显示得更久：从原时段往后延，直到碰上别的站名或车站
+          const item = carried.get(st.id)!;
+          const box = boxAt(st, existing.dir);
+          const labelHit = labelGrid.firstConflict(box, from, st.id);
+          const dotHit = dotGrid.firstConflict(box, from, st.id);
+          const until = Math.max(
+            existing.until[levelIdx - 1],
+            hubIds.has(st.id) ? labelHit.at : Math.min(labelHit.at, dotHit.at)
+          );
+          existing.until[levelIdx] = until;
+          item.until = until;
+          return;
+        }
+        const forced = LABEL_POSITION_KEYS.indexOf(st.labelPosition || 'auto');
+        const dirs = forced >= 0 ? [forced] : [0, 1, 2, 3, 4, 5, 6, 7];
+        let best: { dir: number; until: number; value: number; box: RectBox } | null = null;
+        for (let order = 0; order < dirs.length; order += 1) {
+          const box = boxAt(st, dirs[order]);
+          const labelHit = labelGrid.firstConflict(box, from, st.id);
+          const dotHit = dotGrid.firstConflict(box, from, st.id);
+          let until = Infinity;
+          let score = order * 1.5;
+          if (isPaper) {
+            score += (labelHit.overlapsNow + dotHit.overlapsNow) * 80;
+          } else {
+            until = hubIds.has(st.id) ? labelHit.at : Math.min(labelHit.at, dotHit.at);
+            if (hubIds.has(st.id)) score += dotHit.overlapsNow * 50;
+            score += Math.min(40, (linePointsIn ? linePointsIn(box) : 0) * 3);
+          }
+          if (until - from < minVisibleFrames) continue;
+          // 显示得越久越好（每秒折合 3 分），其次方位顺序与压线少
+          const value = (Math.min(until, totalFrames) - from) / Math.max(1, fps) * 3 - score;
+          if (!best || value > best.value) best = { dir: dirs[order], until, value, box };
+        }
+        if (!best) return;
+        const tier = { dir: best.dir, from, until: labelLevels.map(() => from) };
+        tier.until[levelIdx] = best.until;
+        tiers.set(st.id, tier);
+        labelGrid.add(best.box, st.id, from, best.until);
+      });
+    });
+    return tiers;
+  })();
+
   // 自动生成的片头副标题（当用户未手填副标题时，展示纪年跨度与规模摘要，避免片头单薄）
   const totalUniqueLines = new Set(segmentPlans.map((p) => p.line.id)).size;
   const totalUniqueStations = new Set(segmentPlans.flatMap((p) => p.stationIds)).size;
@@ -777,12 +1164,39 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       ? `${firstBadge} — ${lastBadge}  ·  ${totalUniqueLines} 条线路  ·  ${totalUniqueStations} 座车站`
       : `${totalUniqueLines} 条线路  ·  ${totalUniqueStations} 座车站`;
   const effectiveSubtitle = userSubtitleText || autoSubtitle;
+  // 片尾「截至 XXXX 年」：取所有区间里最晚的开通年份（线网可能仍在建，不说「竣工」）
+  const finalYearLabel = (() => {
+    if (dateMode !== 'date') return null;
+    let latest: number | null = null;
+    segmentPlans.forEach((p) => {
+      const year = parseVideoDecimalYear(p.segment.openDate);
+      if (year !== null && (latest === null || year > latest)) latest = year;
+    });
+    return latest === null ? null : String(Math.floor(latest + 1e-4));
+  })();
+
+  const introTeaserAlpha = (f: number) =>
+    f <= teaserHoldFrames ? 1 : 1 - inOutCubic(clamp01((f - teaserHoldFrames) / teaserFadeFrames));
+  let teaserLayer: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null = null;
+  const getTeaserLayer = () => {
+    if (!teaserLayer) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const layerCtx = canvas.getContext('2d');
+      if (!layerCtx) return null;
+      teaserLayer = { canvas, ctx: layerCtx };
+    }
+    return teaserLayer;
+  };
 
   const popSpanFrames = Math.max(7, Math.round(fps * 0.38));
   const labelRevealFrames = Math.max(8, Math.round(fps * 0.42));
+  const labelYieldFrames = Math.max(6, Math.round(fps * 0.35));
   const icRippleFrames = Math.max(12, Math.round(fps * 0.68));
 
-  const drawFrame = (ctx: CanvasRenderingContext2D, rawFrame: number) => {
+  // teaserLayer：只把「全部开通后的线网」画到透明图层上（片头预告用，镜头与当前帧一致，不画底图/站名/HUD）
+  const drawFrame = (ctx: CanvasRenderingContext2D, rawFrame: number, teaserLayerPass = false) => {
     const frame = Math.max(0, Math.min(totalFrames - 1, Math.floor(rawFrame)));
     camera.x = smoothCamX[frame];
     camera.y = smoothCamY[frame];
@@ -791,7 +1205,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     const camRatio = camera.scale / Math.max(0.02, defaultCamera.scale);
     const darkOutlineColor = usesDarkVideoSurface ? '#f8fafc' : '#0f172a';
     const isOutro = frame >= bodyEndFrame;
-    const outroProgress = isOutro ? clamp01((frame - bodyEndFrame) / Math.max(1, outroFrames * 0.45)) : 0;
+    const outroProgress = isOutro ? clamp01((frame - bodyEndFrame) / Math.max(1, Math.min(outroFrames * 0.45, fps * 1.4))) : 0;
 
     // 1. 绘制背景与底图
     const drawBackdrop = () => {
@@ -1092,19 +1506,15 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     };
 
     // 整词微上浮平滑渐显站名（废除半截字符蹦字）
-    const drawStationLabelSmooth = (station: Station, placement: LabelPlacement, revealU: number, baseAlpha: number) => {
+    const drawStationLabelSmooth = (station: Station, box: RectBox, revealU: number, baseAlpha: number) => {
       const eased = outCubic(revealU);
       const finalAlpha = baseAlpha * eased;
       if (finalAlpha <= 0.02) return;
 
-      const stationFitAll = toFitAllCanvasPoint(station);
-      const stationNow = toCanvasPoint(station);
-      const deltaX = (placement.textX - stationFitAll.x) * camRatio;
-      const deltaY = (placement.textY - stationFitAll.y) * camRatio;
       const floatOffsetY = (1 - eased) * 5.5 * uiScale;
-      const textX = stationNow.x + deltaX;
-      const textY = stationNow.y + deltaY + floatOffsetY;
-      const scaledFontPx = Math.round(labelFontSizeBase * Math.max(0.88, Math.min(1.38, Math.pow(camRatio, 0.68))));
+      const textX = box.x + box.width / 2;
+      const textY = box.y + box.height / 2 + floatOffsetY;
+      const scaledFontPx = Math.round(labelFontSizeBase * labelFontScaleAt(camRatio));
 
       ctx.save();
       ctx.globalAlpha = finalAlpha;
@@ -1120,8 +1530,16 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       ctx.restore();
     };
 
-    const drawLineEndpointBadges = (activeStationLines: Map<string, Set<string>>, alpha: number) => {
-      if (!settings.showLineNameLabels || alpha <= 0.03) return;
+    // 线路名胶囊：正在生长的线先不挂名（左上角播报条已经在报它），长完 0.45 秒内淡入；
+    // 避开车站圆点、其他胶囊和大站站名，实在放不下就不画，返回本帧画出的胶囊框
+    const drawLineEndpointBadges = (
+      activeStationLines: Map<string, Set<string>>,
+      alpha: number,
+      evalFrame: number,
+      majorLabelBoxes: RectBox[]
+    ): RectBox[] => {
+      const drawn: RectBox[] = [];
+      if (!settings.showLineNameLabels || alpha <= 0.03) return drawn;
       const occupied: RectBox[] = allStations
         .filter((station) => !isJunctionStation(station))
         .map((station) => {
@@ -1133,9 +1551,26 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
             8;
           return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
         });
+      occupied.push(...majorLabelBoxes);
+      // 左下角纪年与计数器所在区域也不放胶囊
+      occupied.push({
+        x: 0,
+        y: height - Math.round((isPortrait ? 230 : 200) * uiScale),
+        width: isPortrait ? width : Math.round(780 * uiScale),
+        height: height
+      });
       const pillFontPx = Math.round(preset.lineLabelFontSize * Math.max(0.86, uiScale) * Math.pow(camRatio, 0.52));
+      const fadeFrames = Math.max(1, fps * 0.45);
 
       allLines.forEach((line) => {
+        const plans = plansByLine.get(line.id) || [];
+        if (plans.some((plan) => evalFrame >= plan.startFrame && evalFrame < plan.endFrame)) return;
+        let lastEnd = -Infinity;
+        plans.forEach((plan) => {
+          if (plan.endFrame <= evalFrame) lastEnd = Math.max(lastEnd, plan.endFrame);
+        });
+        const lineAlpha = alpha * (lastEnd === -Infinity ? 1 : clamp01((evalFrame - lastEnd) / fadeFrames));
+        if (lineAlpha <= 0.03) return;
         const ordered = line.stationIds
           .filter((id) => activeStationLines.get(id)?.has(line.id))
           .map((id) => stationById.get(id))
@@ -1160,16 +1595,19 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
             const outward = { x: dx / len, y: dy / len };
             const normal = { x: -outward.y, y: outward.x };
             const baseDistance = Math.max(24 * uiScale, preset.interchangeRadius * mapScale * camRatio + 16 * uiScale);
-            return [0, labelHeight + 8, -(labelHeight + 8)].map((sideOffset, index) => {
-              const centerX = terminalPoint.x + outward.x * (baseDistance + labelWidth / 2) + normal.x * sideOffset;
-              const centerY = terminalPoint.y + outward.y * (baseDistance + labelHeight / 2) + normal.y * sideOffset;
-              return {
-                x: centerX - labelWidth / 2,
-                y: centerY - labelHeight / 2,
-                width: labelWidth,
-                height: labelHeight,
-                score: preference + index * 2
-              };
+            return [0, 1].flatMap((ring) => {
+              const along = baseDistance + ring * (labelHeight + 6 * uiScale);
+              return [0, labelHeight + 8, -(labelHeight + 8)].map((sideOffset, index) => {
+                const centerX = terminalPoint.x + outward.x * (along + labelWidth / 2) + normal.x * sideOffset;
+                const centerY = terminalPoint.y + outward.y * (along + labelHeight / 2) + normal.y * sideOffset;
+                return {
+                  x: centerX - labelWidth / 2,
+                  y: centerY - labelHeight / 2,
+                  width: labelWidth,
+                  height: labelHeight,
+                  score: preference + index * 2 + ring * 3
+                };
+              });
             });
           })
           .map((candidate) => {
@@ -1183,10 +1621,11 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
             return { ...candidate, score };
           })
           .sort((a, b) => a.score - b.score)[0];
-        if (!best) return;
+        if (!best || best.score >= 90) return;
         occupied.push(best);
+        drawn.push(best);
         ctx.save();
-        ctx.globalAlpha = alpha;
+        ctx.globalAlpha = lineAlpha;
         roundRect(ctx, best.x, best.y, best.width, best.height, best.height / 2);
         ctx.fillStyle = usesDarkVideoSurface ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.94)';
         ctx.strokeStyle = line.color;
@@ -1200,16 +1639,17 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         ctx.fillText(label, best.x + best.width / 2, best.y + best.height / 2);
         ctx.restore();
       });
+      return drawn;
     };
 
     // 绘制指定时间帧的完整线网空间场景，并返回实时累计指标（供左下角滚轮计数器使用）
-    const renderNetworkAtFrame = (evalFrame: number, introPreview = false) => {
-      drawBackdrop();
+    const renderNetworkAtFrame = (evalFrame: number, introPreview = false, overlayOnly = false) => {
+      if (!overlayOnly) drawBackdrop();
       const baseLw = preset.lineWidth * mapScale * camRatio;
       const casingLw = baseLw + Math.max(2.2, 3.2 * uiScale * camRatio);
 
       // 1. 远期规划/在建虚线底轨（简办风）
-      if (unopenedStyle === 'ghost') {
+      if (unopenedStyle === 'ghost' && !overlayOnly) {
         allSections.forEach((section) => {
           drawPolylinePoints(
             sectionPoints.get(section.id) || [],
@@ -1310,27 +1750,58 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         }
       });
 
-      // 6. 线路首末站胶囊徽标
-      drawLineEndpointBadges(activeStationLines, growingPlans.length > 0 ? 0.78 : 0.94);
-
-      // 7. 站名整词上浮平滑标注
-      const canShowLabel = (id: string) =>
-        settings.labelDensity !== 'key' ||
-        (activeStationLines.get(id)?.size || 0) > 1 ||
-        keyStationIds.has(id);
-
-      allStations.forEach((st) => {
-        if (!canShowLabel(st.id)) return;
-        const arrs = stationArrivalsMap.get(st.id);
-        if (!arrs || !arrs.length || evalFrame < arrs[0].frame) return;
-        const placement = labelPlacements.get(st.id);
-        if (!placement) return;
-        const elapsed = evalFrame - arrs[0].frame;
-        const revealU = clamp01(elapsed / labelRevealFrames);
-        const isFresh = elapsed < fps * 1.6;
-        const targetAlpha = isFresh || isOutro ? 1.0 : growingPlans.length > 0 ? 0.84 : 0.94;
-        drawStationLabelSmooth(st, placement, revealU, targetAlpha);
-      });
+      // 6/7. 站名（分级 + 分时避让）+ 线路首末站胶囊徽标
+      // 先算出本帧可见站名的框：线路名胶囊避开总览档也放得下的站名，放不下就不画；
+      // 只在推近时才放得下的次要站名被胶囊压住时，本帧让位
+      if (!overlayOnly) {
+        const visibleLabels: Array<{
+          st: Station;
+          box: RectBox;
+          major: boolean;
+          revealU: number;
+          alpha: number;
+        }> = [];
+        const logCam = Math.log(Math.max(1e-3, camRatio));
+        allStations.forEach((st) => {
+          const tier = labelTiers.get(st.id);
+          if (!tier) return;
+          if (evalFrame < tier.from) return;
+          // 每一档：镜头在该档以下 7% 的缩放范围内淡入/淡出；被新开通的重要车站挤掉前 0.35 秒淡出
+          let visibility = 0;
+          let majorAlpha = 0;
+          labelLevels.forEach((level, levelIdx) => {
+            const until = tier.until[levelIdx];
+            if (evalFrame >= until) return;
+            const zoomA = levelIdx === 0 ? 1 : clamp01((logCam - Math.log(level / 1.07)) / Math.log(1.07));
+            const timeA = until === Infinity ? 1 : clamp01((until - evalFrame) / labelYieldFrames);
+            visibility = Math.max(visibility, zoomA * timeA);
+            if (levelIdx === 0) majorAlpha = timeA;
+          });
+          if (visibility <= 0.02) return;
+          const major = majorAlpha > 0.5;
+          const elapsed = evalFrame - tier.from;
+          const isFresh = elapsed < fps * 1.6;
+          const targetAlpha = isFresh || isOutro ? 1.0 : growingPlans.length > 0 ? 0.84 : 0.94;
+          const p = toCanvasPoint(st);
+          visibleLabels.push({
+            st,
+            box: stationLabelBox(st, p.x, p.y, tier.dir, camRatio),
+            major,
+            revealU: clamp01(elapsed / labelRevealFrames),
+            alpha: targetAlpha * visibility
+          });
+        });
+        const pillBoxes = drawLineEndpointBadges(
+          activeStationLines,
+          growingPlans.length > 0 ? 0.78 : 0.94,
+          evalFrame,
+          visibleLabels.filter((label) => label.major).map((label) => label.box)
+        );
+        visibleLabels.forEach((label) => {
+          if (!label.major && pillBoxes.some((pill) => rectsOverlap(pill, label.box))) return;
+          drawStationLabelSmooth(label.st, label.box, label.revealU, label.alpha);
+        });
+      }
 
       return {
         openedLineCount: openedLineSet.size,
@@ -1346,16 +1817,12 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       const bottomY = height - Math.round((isPortrait ? 44 : 48) * uiScale);
 
       // 左下角柔和径向护眼衬底（无生硬矩形框，保任何底图 100% 清晰可读）
+      // 用压扁的椭圆渐变并完整铺满椭圆外接框：上沿和右沿都淡出到 0，不会再被矩形裁出一道横线
       const shadeW = Math.round((isPortrait ? width * 0.95 : 880 * uiScale));
       const shadeH = Math.round((isPortrait ? 260 : 230) * uiScale);
-      const shadeGrad = ctx.createRadialGradient(
-        marginX + shadeW * 0.16,
-        height,
-        10,
-        marginX + shadeW * 0.18,
-        height,
-        Math.max(shadeW, shadeH) * 0.86
-      );
+      const shadeRx = Math.max(shadeW, shadeH) * 0.86;
+      const shadeRy = shadeH * 1.6;
+      const shadeGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, shadeRx);
       if (usesDarkVideoSurface) {
         shadeGrad.addColorStop(0, 'rgba(3, 6, 15, 0.86)');
         shadeGrad.addColorStop(0.52, 'rgba(3, 6, 15, 0.46)');
@@ -1366,8 +1833,12 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         shadeGrad.addColorStop(1, 'rgba(246, 248, 252, 0)');
       }
       ctx.save();
+      ctx.save();
+      ctx.translate(marginX + shadeW * 0.18, height);
+      ctx.scale(1, shadeRy / shadeRx);
       ctx.fillStyle = shadeGrad;
-      ctx.fillRect(0, height - shadeH, shadeW + marginX, shadeH);
+      ctx.fillRect(-shadeRx, -shadeRx, shadeRx * 2, shadeRx);
+      ctx.restore();
 
       let statsStartX = marginX;
 
@@ -1465,7 +1936,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         ctx.fillStyle = kickerColor;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.fillText('NETWORK COMPLETE · 线网竣工总览', margin, margin);
+        ctx.fillText(finalYearLabel ? `NETWORK · 截至 ${finalYearLabel} 年线网总览` : 'NETWORK · 线网总览', margin, margin);
 
         const hPx = Math.max(18, Math.round(28 * uiScale));
         ctx.font = `800 ${hPx}px ${SANS_STACK}`;
@@ -1475,9 +1946,36 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         ctx.fillStyle = primaryText;
         ctx.fillText(titleText, margin, margin + Math.round(20 * uiScale));
         ctx.restore();
+
+        // 右下角制作署名：片尾稍后淡入，不和总览铭牌抢第一眼
+        const creditU = outCubic(clamp01((frame - bodyEndFrame - fps * 0.6) / Math.max(1, fps * 0.8)));
+        if (creditU > 0.01) {
+          const creditRight = width - margin;
+          const creditBottom = height - Math.round((isPortrait ? 44 : 48) * uiScale) - (isAmapVideo ? Math.round(14 * uiScale) : 0);
+          const brandPx = Math.max(14, Math.round(18 * uiScale));
+          const urlPx = Math.max(10, Math.round(12.5 * uiScale));
+          ctx.save();
+          ctx.globalAlpha = creditU;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'alphabetic';
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = textHalo;
+          ctx.font = `600 ${urlPx}px ${MONO_STACK}`;
+          ctx.lineWidth = Math.max(3, 4 * uiScale);
+          ctx.strokeText('transitcanvas.com', creditRight, creditBottom);
+          ctx.fillStyle = secondaryText;
+          ctx.fillText('transitcanvas.com', creditRight, creditBottom);
+          const brandY = creditBottom - urlPx - Math.round(8 * uiScale);
+          ctx.font = `700 ${brandPx}px ${SANS_STACK}`;
+          ctx.lineWidth = Math.max(3, 5 * uiScale);
+          ctx.strokeText('用 TransitCanvas 制作', creditRight, brandY);
+          ctx.fillStyle = primaryText;
+          ctx.fillText('用 TransitCanvas 制作', creditRight, brandY);
+          ctx.restore();
+        }
       } else if (activeBannerPlans.length > 0) {
         // 最多并排展示当期同时开通的 3 条线路动态字幕条
-        const visibleBanners = activeBannerPlans.slice(-3);
+        const visibleBanners = activeBannerPlans.filter(({ plan }) => plan.banner).slice(-3);
         const rowH = Math.round(38 * uiScale);
         const rowGap = Math.round(8 * uiScale);
 
@@ -1498,7 +1996,9 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           const endSt = realPlanStations[realPlanStations.length - 1] || stationById.get(plan.stationIds[plan.stationIds.length - 1]);
           const dateTag = formatVideoDateLabel(plan.segment, plan.stepIndex, dateMode);
           const routeText = `${startSt?.name || '-'} — ${endSt?.name || '-'}`;
-          const metaText = `+${plan.routeKm.toFixed(1)} km · ${realPlanStations.length || plan.stationIds.length}站`;
+          const metaText = `+${(plan.banner?.km ?? plan.routeKm).toFixed(1)} km · ${
+            plan.banner?.stationCount || realPlanStations.length || plan.stationIds.length
+          }站`;
 
           const badgeFontPx = Math.max(11, Math.round(13.5 * uiScale));
           const routeFontPx = Math.max(13, Math.round(16 * uiScale));
@@ -1574,20 +2074,39 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           const pillH = Math.round(24 * uiScale);
           const fontPx = Math.max(10, Math.round(12 * uiScale));
           const maxSpanW = Math.round(width * 0.42);
-          let rightCursor = width - margin;
-          let rowY = margin;
+          const legendCap = 12;
+          const growingLineIds = new Set(
+            activeBannerPlans.filter((b) => b.u < 1).map((b) => b.plan.line.id)
+          );
+          // 线路多于 12 条时：正在生长的线必显，其余名额给最近开通的线，更早的收进末尾「+N」
+          let shownLines = openedLines;
+          let hiddenCount = 0;
+          if (openedLines.length > legendCap) {
+            const slots = legendCap - 1;
+            const keep = new Set(openedLines.filter((line) => growingLineIds.has(line.id)).slice(-slots).map((line) => line.id));
+            for (let i = openedLines.length - 1; i >= 0 && keep.size < slots; i -= 1) keep.add(openedLines[i].id);
+            shownLines = openedLines.filter((line) => keep.has(line.id));
+            hiddenCount = openedLines.length - shownLines.length;
+          }
 
           ctx.save();
           ctx.font = `600 ${fontPx}px ${SANS_STACK}`;
-          openedLines.slice(0, 12).forEach((line) => {
-            const tw = ctx.measureText(line.name).width;
-            const pw = Math.round(tw + 22 * uiScale);
+          let rightCursor = width - margin;
+          let rowY = margin;
+          const placePill = (pw: number) => {
             if (width - margin - (rightCursor - pw) > maxSpanW && rightCursor < width - margin) {
               rightCursor = width - margin;
               rowY += pillH + Math.round(6 * uiScale);
             }
             const px = rightCursor - pw;
-            const isGrowingNow = activeBannerPlans.some((b) => b.plan.line.id === line.id && b.u < 1);
+            rightCursor = px - Math.round(6 * uiScale);
+            return px;
+          };
+          shownLines.forEach((line) => {
+            const tw = ctx.measureText(line.name).width;
+            const pw = Math.round(tw + 22 * uiScale);
+            const px = placePill(pw);
+            const isGrowingNow = growingLineIds.has(line.id);
             roundRect(ctx, px, rowY, pw, pillH, pillH / 2);
             ctx.fillStyle = isGrowingNow
               ? line.color
@@ -1607,8 +2126,19 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(line.name, px + (isGrowingNow ? pw / 2 : pw / 2 + Math.round(4 * uiScale)), rowY + pillH / 2);
-            rightCursor = px - Math.round(6 * uiScale);
           });
+          if (hiddenCount > 0) {
+            const moreText = `+${hiddenCount}`;
+            const pw = Math.round(ctx.measureText(moreText).width + 18 * uiScale);
+            const px = placePill(pw);
+            roundRect(ctx, px, rowY, pw, pillH, pillH / 2);
+            ctx.fillStyle = usesDarkVideoSurface ? 'rgba(15, 23, 42, 0.6)' : 'rgba(255, 255, 255, 0.66)';
+            ctx.fill();
+            ctx.fillStyle = secondaryText;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(moreText, px + pw / 2, rowY + pillH / 2);
+          }
           ctx.restore();
         }
       }
@@ -1617,6 +2147,22 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     // 4. 绘制 promo-v3 电影级片头（多色彩条分割线 + 呼吸感暗影蒙版）
     const drawCinematicIntro = (introFrame: number) => {
       renderNetworkAtFrame(0, true);
+
+      const teaserU = segmentPlans.length < 2 ? 0 : introTeaserAlpha(introFrame);
+      if (teaserU > 0.004) {
+        const layer = getTeaserLayer();
+        if (layer) {
+          layer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+          layer.ctx.clearRect(0, 0, width, height);
+          drawFrame(layer.ctx, introFrame, true);
+          ctx.save();
+          ctx.globalAlpha = teaserU;
+          ctx.drawImage(layer.canvas, 0, 0);
+          ctx.restore();
+        }
+      }
+      // 预告期间压淡全屏衬底，让完整线网透出来；标题靠描边保证可读
+      const shadeK = 1 - 0.72 * teaserU;
 
       const enterU = outCubic(introFrame / Math.max(1, titleFrames * 0.28));
       const exitU =
@@ -1635,13 +2181,13 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         Math.max(width, height) * 0.65
       );
       if (usesDarkVideoSurface) {
-        shade.addColorStop(0, `rgba(2, 6, 15, ${0.86 * exitU})`);
-        shade.addColorStop(0.65, `rgba(2, 6, 15, ${0.58 * exitU})`);
-        shade.addColorStop(1, `rgba(2, 6, 15, ${0.28 * exitU})`);
+        shade.addColorStop(0, `rgba(2, 6, 15, ${0.86 * exitU * shadeK})`);
+        shade.addColorStop(0.65, `rgba(2, 6, 15, ${0.58 * exitU * shadeK})`);
+        shade.addColorStop(1, `rgba(2, 6, 15, ${0.28 * exitU * shadeK})`);
       } else {
-        shade.addColorStop(0, `rgba(248, 250, 252, ${0.92 * exitU})`);
-        shade.addColorStop(0.68, `rgba(248, 250, 252, ${0.72 * exitU})`);
-        shade.addColorStop(1, `rgba(248, 250, 252, ${0.35 * exitU})`);
+        shade.addColorStop(0, `rgba(248, 250, 252, ${0.92 * exitU * shadeK})`);
+        shade.addColorStop(0.68, `rgba(248, 250, 252, ${0.72 * exitU * shadeK})`);
+        shade.addColorStop(1, `rgba(248, 250, 252, ${0.35 * exitU * shadeK})`);
       }
       ctx.fillStyle = shade;
       ctx.fillRect(0, 0, width, height);
@@ -1654,6 +2200,10 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       // 顶部等宽英文导语（Kicker）
       const kickerPx = Math.max(11, Math.round(14 * uiScale));
       ctx.font = `600 ${kickerPx}px ${MONO_STACK}`;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = textHalo;
+      ctx.lineWidth = Math.max(3, 5 * uiScale);
+      ctx.strokeText('URBAN RAIL TRANSIT CHRONICLE', width / 2, height / 2 - Math.round(74 * uiScale) + liftY);
       ctx.fillStyle = kickerColor;
       ctx.fillText('URBAN RAIL TRANSIT CHRONICLE', width / 2, height / 2 - Math.round(74 * uiScale) + liftY);
 
@@ -1666,6 +2216,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         mainFontSize = Math.max(24, Math.floor((mainFontSize * maxTitleW) / measuredMain));
         ctx.font = `800 ${mainFontSize}px ${SANS_STACK}`;
       }
+      ctx.lineWidth = Math.max(4, 10 * uiScale);
+      ctx.strokeText(titleText, width / 2, height / 2 - Math.round(12 * uiScale) + liftY);
       ctx.fillStyle = primaryText;
       ctx.fillText(titleText, width / 2, height / 2 - Math.round(12 * uiScale) + liftY);
 
@@ -1693,12 +2245,19 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           subFontSize = Math.max(13, Math.floor((subFontSize * maxTitleW) / measuredSub));
           ctx.font = `500 ${subFontSize}px ${SANS_STACK}`;
         }
+        ctx.lineWidth = Math.max(3, 6 * uiScale);
+        ctx.strokeText(effectiveSubtitle, width / 2, height / 2 + Math.round(78 * uiScale) + liftY);
         ctx.fillStyle = secondaryText;
         ctx.fillText(effectiveSubtitle, width / 2, height / 2 + Math.round(78 * uiScale) + liftY);
       }
 
       ctx.restore();
     };
+
+    if (teaserLayerPass) {
+      renderNetworkAtFrame(totalFrames - 1, false, true);
+      return;
+    }
 
     if (frame < titleFrames) {
       drawCinematicIntro(frame);
@@ -1757,6 +2316,7 @@ export async function exportVideoFromStage(opts: ExportVideoOptions): Promise<Bl
     showYearBadge = true,
     showLineLegend = true,
     metersPerUnit,
+    sectionMeters,
     fetchAmapStaticMap,
     signal,
     onProgress
@@ -1774,9 +2334,7 @@ export async function exportVideoFromStage(opts: ExportVideoOptions): Promise<Bl
 
   const isAmapVideo = settings.baseMap.mode === 'amap';
   const amapStyle = settings.baseMap.amap?.style || 'normal';
-  const animationSegments = segments.map((segment) =>
-    resolveVideoRoute(segment, inputLines, inputStations, inputSections, { dateMode })
-  );
+  const animationSegments = resolveSceneRoutes(segments, inputLines, inputStations, inputSections, dateMode, isAmapVideo);
   const routeStationIds = new Set(animationSegments.flatMap((route) => route.stationIds));
   const routeSectionIds = new Set(animationSegments.flatMap((route) => route.edges.map((edge) => edge.section.id)));
   const requiredGeoPoints = [
@@ -1917,6 +2475,7 @@ export async function exportVideoFromStage(opts: ExportVideoOptions): Promise<Bl
     showYearBadge,
     showLineLegend,
     metersPerUnit,
+    sectionMeters,
     amapPlan,
     amapImages
   });

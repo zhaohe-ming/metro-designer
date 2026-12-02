@@ -46,6 +46,8 @@ interface VideoExportModalProps {
   sections: Section[];
   settings?: MapSettings;
   metersPerUnit?: number;
+  /** 区间里程表（米，按 sectionId），与专业运营同源，用于 HUD 里程 */
+  sectionMeters?: Readonly<Record<string, number>>;
   defaultTitle?: string;
   config?: VideoExportConfig;
   onChange: (config: VideoExportConfig) => void;
@@ -118,6 +120,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   sections,
   settings,
   metersPerUnit,
+  sectionMeters,
   defaultTitle,
   config,
   onChange,
@@ -206,6 +209,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   };
 
   const segmentDiagnostics = useMemo(() => {
+    // 按列表顺序累计已画区段：环线第二期会走另一半弧，站数和导出视频一致
+    const coveredSectionIds = new Set<string>();
     return segments.map((seg) => {
       if (!seg.lineId) return { valid: false, message: '未选择线路', stationCount: 0 };
       if (!seg.startStationId || !seg.endStationId) return { valid: false, message: '未选择起终点', stationCount: 0 };
@@ -218,7 +223,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         };
       }
       try {
-        const route = resolveVideoRoute(seg, lines, stations, sections, { dateMode });
+        const route = resolveVideoRoute(seg, lines, stations, sections, { dateMode, coveredSectionIds });
+        route.edges.forEach((edge) => coveredSectionIds.add(edge.section.id));
         return { valid: true, message: '', stationCount: route.stationIds.length };
       } catch (err: any) {
         return { valid: false, message: err?.message || '起终点未连通', stationCount: 0 };
@@ -256,6 +262,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         showYearBadge,
         showLineLegend,
         metersPerUnit,
+        sectionMeters,
         isPreviewPlaceholderMap: settings.baseMap.mode === 'amap'
       });
     } catch {
@@ -279,7 +286,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
     timelineMode,
     showYearBadge,
     showLineLegend,
-    metersPerUnit
+    metersPerUnit,
+    sectionMeters
   ]);
 
   useEffect(() => {
@@ -843,7 +851,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                     onChange={(next) => updateDraft({ cameraMode: next })}
                     options={[
                       { value: 'overview', label: '全景呼吸' },
-                      { value: 'gentle', label: '走廊推镜' },
+                      { value: 'gentle', label: '由近及远' },
                       { value: 'follow', label: '近景特写' }
                     ]}
                   />

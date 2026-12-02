@@ -108,6 +108,8 @@ import {
 } from './lib/projectFile';
 import { compressImageDataUrl } from './utils/imageCompress';
 import type { ProOpsDocument } from './pro-ops/types';
+import { createEmptyProOpsDocument } from './pro-ops/types';
+import { getSectionDistanceTable } from './pro-ops/distance';
 import type { ProCanvasBridge, ProUndoBridge } from './pro-ops/ProWorkspace';
 
 const ProWorkspace = React.lazy(() => import('./pro-ops/ProWorkspace'));
@@ -132,6 +134,12 @@ const isAuthCallbackURL = () => /^\/(verify-email|reset-password)/.test(window.l
   !!new URLSearchParams(window.location.search).get('token');
 const MAX_HISTORY = 50;
 const LAST_MAP_KEY = 'metro_last_map_id';
+
+/** 非地理底图方案加载时：去掉 lng/lat，已有坐标转存为 refLng/refLat（只供测距，不参与绘制） */
+const keepGeoAsReference = ({ lng, lat, ...rest }: Station): Station =>
+  typeof lng === 'number' && Number.isFinite(lng) && typeof lat === 'number' && Number.isFinite(lat) && rest.refLng === undefined
+    ? { ...rest, refLng: lng, refLat: lat }
+    : rest;
 // 全局"上次用过的"标签密度，记忆用户偏好；新建空白方案、加载没有该字段的老方案时用这个兜底
 const LABEL_DENSITY_KEY = 'metro_label_density';
 const readLabelDensity = (): 'paper' | 'adaptive' | 'key' => {
@@ -648,6 +656,19 @@ const App: React.FC = () => {
   const workspaceModeRef = useRef<'studio' | 'pro'>('studio');
   workspaceModeRef.current = workspaceMode;
   const [proOps, setProOps] = useState<ProOpsDocument | null>(null);
+  // 视频 HUD 的「里程」与专业运营共用一张区间里程表（手填 / 整线全长标定 / 车站经纬度 / 画布比例尺）
+  const videoSectionMeters = useMemo(() => {
+    const table = getSectionDistanceTable(
+      { lines, stations, sections },
+      proOps || createEmptyProOpsDocument(),
+      mapSettings.baseMap.mode === 'amap'
+    );
+    const out: Record<string, number> = {};
+    table.forEach((d, id) => {
+      out[id] = d.meters;
+    });
+    return out;
+  }, [lines, stations, sections, proOps, mapSettings.baseMap.mode]);
   const proOpsRef = useRef<ProOpsDocument | null>(null);
   proOpsRef.current = proOps;
   const proOpsDirtyRef = useRef(false);
@@ -1657,9 +1678,8 @@ const App: React.FC = () => {
       mapSettings: normalizeMapSettings(project.mapSettings)
     });
     const isPlainLike = migrated.mapSettings.baseMap.mode !== 'amap';
-    const cleanStations = isPlainLike
-      ? migrated.stations.map(({ lng: _lng, lat: _lat, ...rest }) => rest)
-      : migrated.stations;
+    // 非地理底图：清空 lng/lat（避免画布误判为刚从地理底图切回而舒展站距），但把它们转存为测距用的参考坐标
+    const cleanStations = isPlainLike ? migrated.stations.map(keepGeoAsReference) : migrated.stations;
     const cleanSections = isPlainLike
       ? migrated.sections.map((sec) =>
           sec.waypoints?.length
@@ -2011,9 +2031,8 @@ const App: React.FC = () => {
       mapSettings: baseSettings
     });
     const isPlainLike = migrated.mapSettings.baseMap.mode !== 'amap';
-    const cleanStations = isPlainLike
-      ? migrated.stations.map(({ lng: _lng, lat: _lat, ...rest }) => rest)
-      : migrated.stations;
+    // 非地理底图：清空 lng/lat（避免画布误判为刚从地理底图切回而舒展站距），但把它们转存为测距用的参考坐标
+    const cleanStations = isPlainLike ? migrated.stations.map(keepGeoAsReference) : migrated.stations;
     const cleanSections = isPlainLike
       ? migrated.sections.map((sec) =>
           sec.waypoints?.length
@@ -2222,6 +2241,7 @@ const App: React.FC = () => {
         showYearBadge: config.showYearBadge,
         showLineLegend: config.showLineLegend,
         metersPerUnit: proOps?.scaleConfig?.metersPerUnit,
+        sectionMeters: videoSectionMeters,
         signal: controller.signal,
         onProgress: setVideoProgress,
         fetchAmapStaticMap: api.getAmapStaticMap,
@@ -3565,6 +3585,7 @@ const App: React.FC = () => {
               sections={sections}
               settings={mapSettings}
               metersPerUnit={proOps?.scaleConfig?.metersPerUnit}
+              sectionMeters={videoSectionMeters}
               defaultTitle={currentMap?.name || localProject?.name || (guestDraftId ? mapName : '') || '城市轨道线网历程'}
               config={mapSettings.videoExport}
               onChange={(config) => {
