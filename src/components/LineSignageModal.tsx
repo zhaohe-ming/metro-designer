@@ -108,9 +108,8 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
   };
 
   const makeFilename = (ext: 'png' | 'svg') => {
-    const base = sanitizeProjectFilename(
-      `${activeLine?.name || 'line'}-${layout === 'strip' ? 'strip' : 'poster'}`
-    );
+    const modeTag = layout === 'strip' ? 'strip' : model?.isLoop ? 'loop-poster' : 'poster';
+    const base = sanitizeProjectFilename(`${activeLine?.name || 'line'}-${modeTag}`);
     return `${base}.${ext}`;
   };
 
@@ -173,7 +172,16 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
             onChange={setLayout}
             options={[
               { value: 'strip', label: isEn ? 'Carriage strip' : '车厢横条' },
-              { value: 'poster', label: isEn ? 'Wrapped poster' : '折行海报' }
+              {
+                value: 'poster',
+                label: model?.isLoop
+                  ? isEn
+                    ? 'Loop poster'
+                    : '环形海报'
+                  : isEn
+                    ? 'Wrapped poster'
+                    : '折行海报'
+              }
             ]}
           />
 

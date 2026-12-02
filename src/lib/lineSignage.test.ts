@@ -85,7 +85,7 @@ describe('lineSignage', () => {
     expect(stripSvg).not.toContain('分岔点');
   });
 
-  test('detects Y-branch spurs and renders both strip and serpentine poster layouts cleanly', () => {
+  test('detects Y-branch spurs and renders clean fork without cluttering caption text', () => {
     const { stations, lines, sections, ginza } = makeSampleNetwork();
     const branchedLine: Line = {
       ...ginza,
@@ -111,62 +111,178 @@ describe('lineSignage', () => {
     expect(model.branches[0].stops.map((s) => s.name)).toEqual(['支线一', '支线终']);
 
     const stripSvg = buildLineSignageSvg(model, { layout: 'strip', theme: 'dark' });
-    expect(stripSvg).toContain('支线（自神田分岔）');
+    expect(stripSvg).not.toContain('支线（自神田分岔）');
+    expect(stripSvg).toContain('支线一');
     expect(stripSvg).toContain('支线终');
 
     const posterSvg = buildLineSignageSvg(model, { layout: 'poster', theme: 'light' });
-    expect(posterSvg).toContain('支线 · 自「神田」分岔');
+    expect(posterSvg).not.toContain('支线 · 自「神田」分岔');
+    expect(posterSvg).toContain('支线一');
     expect(posterSvg).toContain('支线终');
+    // Visual anchor node renders dashed halo circle in poster branch section
+    expect(posterSvg).toContain('stroke-dasharray="3.5 2.5"');
   });
 
-  test('handles loop lines and long 28-station lines in serpentine poster mode', () => {
-    const loopStations: Station[] = Array.from({ length: 28 }, (_, i) => ({
-      id: `ls${i}`,
-      name: `环站${i + 1}`,
-      x: i * 50,
+  test('renders closed stadium ring for <=16 stop loop and closed 4-sided ring for 30-stop loop', () => {
+    const buildLoop = (n: number) => {
+      const loopStations: Station[] = Array.from({ length: n }, (_, i) => ({
+        id: `ls${i}`,
+        name: `环站${i + 1}`,
+        x: i * 50,
+        y: 0
+      }));
+      const loopLine: Line = {
+        id: 'l_loop',
+        name: n > 16 ? 'JR山手线' : '2号线',
+        color: '#80C241',
+        stationIds: loopStations.map((s) => s.id),
+        sectionIds: loopStations.map((_, i) => `le${i}`)
+      };
+      const xferA: Line = {
+        id: 'l_xa',
+        name: '都营大江户线',
+        color: '#B6007A',
+        stationIds: loopStations.map((s) => s.id),
+        sectionIds: []
+      };
+      const xferB: Line = {
+        id: 'l_xb',
+        name: 'JR京滨东北',
+        color: '#00B2E5',
+        stationIds: loopStations.map((s) => s.id),
+        sectionIds: []
+      };
+      const loopSections: Section[] = loopStations.map((s, i) => ({
+        id: `le${i}`,
+        lineId: 'l_loop',
+        startStationId: s.id,
+        endStationId: loopStations[(i + 1) % loopStations.length].id
+      }));
+      return buildLineSignageModel({
+        line: loopLine,
+        lines: [loopLine, xferA, xferB],
+        stations: loopStations,
+        sections: loopSections
+      });
+    };
+
+    const assertNoPillOverlap = (svg: string, minGap: number) => {
+      // Transfer pills are <rect ... height="18" rx="9.0" .../>
+      const pillRegex = /<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="18" rx="9\.0"/g;
+      const byRow = new Map<string, Array<{ x1: number; x2: number }>>();
+      for (const m of Array.from(svg.matchAll(pillRegex))) {
+        const x1 = Number(m[1]);
+        const y = m[2];
+        const x2 = x1 + Number(m[3]);
+        const list = byRow.get(y);
+        if (list) list.push({ x1, x2 });
+        else byRow.set(y, [{ x1, x2 }]);
+      }
+      expect(byRow.size).toBeGreaterThan(0);
+      byRow.forEach((rects) => {
+        rects.sort((a, b) => a.x1 - b.x1);
+        for (let i = 1; i < rects.length; i += 1) {
+          expect(rects[i].x1 - rects[i - 1].x2).toBeGreaterThanOrEqual(minGap);
+        }
+      });
+    };
+
+    // 1) Compact 12-stop loop -> closed 2-row stadium ring
+    const loop12 = buildLoop(12);
+    expect(loop12.isLoop).toBe(true);
+    const stadiumSvg = buildLineSignageSvg(loop12, { layout: 'poster', theme: 'light' });
+    const stadiumRail = stadiumSvg.match(/<path d="(M [^"]+Z)"[^>]*stroke-width="10"/);
+    expect(stadiumRail).not.toBeNull();
+    expect(stadiumSvg).toContain('内环');
+    assertNoPillOverlap(stadiumSvg, 10);
+
+    // 2) Full 30-stop loop (Yamanote scale) -> closed 4-sided rounded-rectangle ring + zero overlap
+    const loop30 = buildLoop(30);
+    expect(loop30.isLoop).toBe(true);
+    expect(loop30.totalStations).toBe(30);
+    const stripSvg = buildLineSignageSvg(loop30, { layout: 'strip', theme: 'light' });
+    expect(stripSvg).toContain('环线首尾闭环');
+    assertNoPillOverlap(stripSvg, 10);
+
+    const ring30Svg = buildLineSignageSvg(loop30, { layout: 'poster', theme: 'dark' });
+    expect(ring30Svg).toContain('↺ 环线');
+    const widthMatch = ring30Svg.match(/width="(\d+)"/);
+    expect(widthMatch).not.toBeNull();
+    const svgWidth = Number(widthMatch![1]);
+    const railMatch = ring30Svg.match(/<path d="(M [^"]+Z)"[^>]*stroke-width="10"/);
+    expect(railMatch).not.toBeNull();
+    const arcMatches = Array.from(railMatch![1].matchAll(/A [\d.]+ [\d.]+ 0 0 1 ([\d.]+) [\d.]+/g));
+    expect(arcMatches).toHaveLength(4); // 4 rounded corners closing the loop
+    arcMatches.forEach((m) => {
+      const x = Number(m[1]);
+      expect(x).toBeGreaterThanOrEqual(100);
+      expect(x).toBeLessThanOrEqual(svgWidth - 100);
+    });
+    // Side inline pills use 5px hGap; horizontal rows use >= 12px gap
+    assertNoPillOverlap(ring30Svg, 4.5);
+  });
+
+  test('guarantees zero horizontal transfer pill overlap on dense non-loop serpentine posters', () => {
+    const stations: Station[] = Array.from({ length: 24 }, (_, i) => ({
+      id: `ns${i}`,
+      name: `枢纽站${i + 1}`,
+      x: i * 40,
       y: 0
     }));
-    const loopLine: Line = {
-      id: 'l_loop',
-      name: '2号线',
-      color: '#004B87',
-      stationIds: loopStations.map((s) => s.id),
-      sectionIds: loopStations.map((_, i) => `le${i}`)
+    const mainLine: Line = {
+      id: 'l_main',
+      name: '1号线',
+      color: '#E60012',
+      stationIds: stations.map((s) => s.id),
+      sectionIds: stations.slice(0, -1).map((_, i) => `me${i}`)
     };
-    const loopSections: Section[] = loopStations.map((s, i) => ({
-      id: `le${i}`,
-      lineId: 'l_loop',
+    const otherLines: Line[] = [
+      { id: 'ox1', name: '都营大江户线', color: '#B6007A', stationIds: stations.map((s) => s.id), sectionIds: [] },
+      { id: 'ox2', name: 'JR中央线快速', color: '#F15A22', stationIds: stations.map((s) => s.id), sectionIds: [] },
+      { id: 'ox3', name: '东武晴空塔线', color: '#0F6DB6', stationIds: stations.map((s) => s.id), sectionIds: [] }
+    ];
+    const sections: Section[] = stations.slice(0, -1).map((s, i) => ({
+      id: `me${i}`,
+      lineId: 'l_main',
       startStationId: s.id,
-      endStationId: loopStations[(i + 1) % loopStations.length].id
+      endStationId: stations[i + 1].id
     }));
 
     const model = buildLineSignageModel({
-      line: loopLine,
-      lines: [loopLine],
-      stations: loopStations,
-      sections: loopSections
+      line: mainLine,
+      lines: [mainLine, ...otherLines],
+      stations,
+      sections
     });
-
-    expect(model.isLoop).toBe(true);
-    expect(model.totalStations).toBe(28);
-
-    const stripSvg = buildLineSignageSvg(model, { layout: 'strip', theme: 'light' });
-    expect(stripSvg).toContain('环线首尾闭环');
-
-    const posterSvg = buildLineSignageSvg(model, { layout: 'poster', theme: 'dark' });
-    expect(posterSvg).toContain('↺ 环线');
-    // Multi-row serpentine uses rounded U-turn arcs safely inset from both left & right borders
+    const posterSvg = buildLineSignageSvg(model, { layout: 'poster', theme: 'light' });
     const widthMatch = posterSvg.match(/width="(\d+)"/);
-    expect(widthMatch).not.toBeNull();
     const svgWidth = Number(widthMatch![1]);
     const railMatch = posterSvg.match(/<path d="(M [^"]+)"[^>]*stroke-width="10"/);
     expect(railMatch).not.toBeNull();
     const arcMatches = Array.from(railMatch![1].matchAll(/A [\d.]+ [\d.]+ 0 0 [01] ([\d.]+) [\d.]+/g));
-    expect(arcMatches.length).toBeGreaterThanOrEqual(4); // right U-turn + left U-turn on 3-row poster
+    expect(arcMatches.length).toBeGreaterThanOrEqual(4);
     arcMatches.forEach((m) => {
       const x = Number(m[1]);
       expect(x).toBeGreaterThanOrEqual(45);
       expect(x).toBeLessThanOrEqual(svgWidth - 45);
+    });
+
+    const pillRegex = /<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="18" rx="9\.0"/g;
+    const byRow = new Map<string, Array<{ x1: number; x2: number }>>();
+    for (const m of Array.from(posterSvg.matchAll(pillRegex))) {
+      const x1 = Number(m[1]);
+      const y = m[2];
+      const x2 = x1 + Number(m[3]);
+      const list = byRow.get(y);
+      if (list) list.push({ x1, x2 });
+      else byRow.set(y, [{ x1, x2 }]);
+    }
+    expect(byRow.size).toBeGreaterThan(0);
+    byRow.forEach((rects) => {
+      rects.sort((a, b) => a.x1 - b.x1);
+      for (let i = 1; i < rects.length; i += 1) {
+        expect(rects[i].x1 - rects[i - 1].x2).toBeGreaterThanOrEqual(10);
+      }
     });
   });
 });

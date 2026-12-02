@@ -306,6 +306,134 @@ export function buildLineSignageModel(params: {
   };
 }
 
+const PILL_FONT_SIZE = 9.5;
+const PILL_H = 18;
+const PILL_GAP = 4;
+const PILL_MIN_W = 34;
+const PILL_MAX_W = 78;
+const PILL_MIN_HORIZONTAL_GAP = 12;
+
+function measurePillWidth(shortLabel: string, fontSize: number): number {
+  const labelW = estimateLabelWidth(shortLabel, fontSize);
+  return Math.max(PILL_MIN_W, Math.min(PILL_MAX_W, labelW + 10));
+}
+
+function maxStopPillWidth(stop: SignageStop, maxShown: number, fontSize: number): number {
+  if (stop.transfers.length === 0) return 0;
+  const shown = stop.transfers.slice(0, maxShown);
+  let maxW = 0;
+  for (const badge of shown) {
+    maxW = Math.max(maxW, measurePillWidth(badge.shortLabel, fontSize));
+  }
+  if (stop.transfers.length > shown.length) {
+    maxW = Math.max(maxW, 32);
+  }
+  return maxW;
+}
+
+function measureInlinePillsRowWidth(
+  transfers: SignageTransferBadge[],
+  maxShown: number,
+  fontSize: number,
+  hGap = 5
+): number {
+  if (transfers.length === 0) return 0;
+  const shown = transfers.slice(0, maxShown);
+  let total = 0;
+  shown.forEach((badge, idx) => {
+    if (idx > 0) total += hGap;
+    total += measurePillWidth(badge.shortLabel, fontSize);
+  });
+  if (transfers.length > shown.length) {
+    total += hGap + 32;
+  }
+  return total;
+}
+
+/**
+ * Compute elastic X positions along a horizontal rail so adjacent transfer pills never touch or overlap.
+ */
+function computeElasticStopXs(
+  stops: SignageStop[],
+  startX: number,
+  baseStep: number,
+  maxShown: number,
+  fontSize: number,
+  minGap = PILL_MIN_HORIZONTAL_GAP
+): number[] {
+  if (stops.length === 0) return [];
+  const widths = stops.map((s) => maxStopPillWidth(s, maxShown, fontSize));
+  const xs: number[] = [startX];
+  let lastXferIdx = widths[0] > 0 ? 0 : -1;
+  for (let i = 1; i < stops.length; i += 1) {
+    let nextX = xs[i - 1] + baseStep;
+    if (widths[i] > 0 && lastXferIdx >= 0) {
+      const minFromLastXfer =
+        xs[lastXferIdx] + Math.ceil((widths[lastXferIdx] + widths[i]) / 2 + minGap);
+      if (minFromLastXfer > nextX) {
+        nextX = minFromLastXfer;
+      }
+    }
+    xs.push(nextX);
+    if (widths[i] > 0) lastXferIdx = i;
+  }
+  return xs;
+}
+
+/**
+ * Compute a uniform horizontal stepX large enough that no two transfer pill stacks on any row touch or overlap.
+ */
+function computeSafeUniformStepX(
+  rowList: SignageStop[][],
+  baseStep: number,
+  maxShown: number,
+  fontSize: number,
+  minGap = PILL_MIN_HORIZONTAL_GAP
+): number {
+  let step = baseStep;
+  for (const row of rowList) {
+    const widths = row.map((s) => maxStopPillWidth(s, maxShown, fontSize));
+    let lastXferIdx = -1;
+    for (let i = 0; i < row.length; i += 1) {
+      if (widths[i] > 0) {
+        if (lastXferIdx >= 0) {
+          const spans = i - lastXferIdx;
+          const neededPerSpan = Math.ceil(((widths[lastXferIdx] + widths[i]) / 2 + minGap) / spans);
+          if (neededPerSpan > step) step = neededPerSpan;
+        }
+        lastXferIdx = i;
+      }
+    }
+  }
+  return step;
+}
+
+function renderSinglePillSvg(params: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label: string;
+  fontSize: number;
+  bg: string;
+  ink: string;
+  centerX?: boolean;
+}): string[] {
+  const { x, y, width, height, label, fontSize, bg, ink, centerX = true } = params;
+  const rx = centerX ? x - width / 2 : x;
+  const tx = rx + width / 2;
+  const rawLabelW = estimateLabelWidth(label, fontSize);
+  const maxTextW = Math.max(12, width - 8);
+  const fitAttrs =
+    rawLabelW > maxTextW
+      ? ` textLength="${maxTextW.toFixed(1)}" lengthAdjust="spacingAndGlyphs"`
+      : '';
+  return [
+    `<rect x="${rx.toFixed(1)}" y="${y.toFixed(1)}" width="${width.toFixed(1)}" height="${height}" rx="${(height / 2).toFixed(1)}" fill="${escapeXml(bg)}"/>`,
+    `<text x="${tx.toFixed(1)}" y="${(y + height / 2 + 0.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${fontSize}" font-weight="700" fill="${ink}"${fitAttrs}>${escapeXml(label)}</text>`
+  ];
+}
+
 function renderTransferPillsSvg(params: {
   x: number;
   railY: number;
@@ -318,38 +446,188 @@ function renderTransferPillsSvg(params: {
   tickColor: string;
   moreBg: string;
   moreInk: string;
+  direction?: 'down' | 'up';
 }): string[] {
-  const { x, railY, transfers, maxShown, pillFontSize, pillH, pillGap, tickLen, tickColor, moreBg, moreInk } = params;
+  const {
+    x,
+    railY,
+    transfers,
+    maxShown,
+    pillFontSize,
+    pillH,
+    pillGap,
+    tickLen,
+    tickColor,
+    moreBg,
+    moreInk,
+    direction = 'down'
+  } = params;
   if (transfers.length === 0) return [];
   const parts: string[] = [];
   const shown = transfers.slice(0, maxShown);
   const overflow = transfers.length - shown.length;
-  const startY = railY + tickLen;
 
+  if (direction === 'up') {
+    const endY = railY - tickLen;
+    parts.push(
+      `<line x1="${x.toFixed(1)}" y1="${(railY - 9).toFixed(1)}" x2="${x.toFixed(1)}" y2="${endY.toFixed(1)}" stroke="${tickColor}" stroke-width="1.5" stroke-linecap="round"/>`
+    );
+    shown.forEach((badge, i) => {
+      const py = endY - (i + 1) * pillH - i * pillGap;
+      const pillW = measurePillWidth(badge.shortLabel, pillFontSize);
+      parts.push(
+        ...renderSinglePillSvg({
+          x,
+          y: py,
+          width: pillW,
+          height: pillH,
+          label: badge.shortLabel,
+          fontSize: pillFontSize,
+          bg: badge.color,
+          ink: contrastInkForHex(badge.color)
+        })
+      );
+    });
+    if (overflow > 0) {
+      const py = endY - (shown.length + 1) * pillH - shown.length * pillGap;
+      parts.push(
+        ...renderSinglePillSvg({
+          x,
+          y: py,
+          width: 32,
+          height: pillH,
+          label: `+${overflow}`,
+          fontSize: pillFontSize,
+          bg: moreBg,
+          ink: moreInk
+        })
+      );
+    }
+    return parts;
+  }
+
+  const startY = railY + tickLen;
   parts.push(
     `<line x1="${x.toFixed(1)}" y1="${(railY + 9).toFixed(1)}" x2="${x.toFixed(1)}" y2="${startY.toFixed(1)}" stroke="${tickColor}" stroke-width="1.5" stroke-linecap="round"/>`
   );
 
   shown.forEach((badge, i) => {
     const py = startY + i * (pillH + pillGap);
-    const labelW = estimateLabelWidth(badge.shortLabel, pillFontSize);
-    const pillW = Math.max(36, Math.min(82, labelW + 12));
-    const ink = contrastInkForHex(badge.color);
+    const pillW = measurePillWidth(badge.shortLabel, pillFontSize);
     parts.push(
-      `<rect x="${(x - pillW / 2).toFixed(1)}" y="${py.toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="${(pillH / 2).toFixed(1)}" fill="${escapeXml(badge.color)}"/>`,
-      `<text x="${x.toFixed(1)}" y="${(py + pillH / 2 + 0.6).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${pillFontSize}" font-weight="700" fill="${ink}">${escapeXml(badge.shortLabel)}</text>`
+      ...renderSinglePillSvg({
+        x,
+        y: py,
+        width: pillW,
+        height: pillH,
+        label: badge.shortLabel,
+        fontSize: pillFontSize,
+        bg: badge.color,
+        ink: contrastInkForHex(badge.color)
+      })
     );
   });
 
   if (overflow > 0) {
     const py = startY + shown.length * (pillH + pillGap);
-    const pillW = 34;
     parts.push(
-      `<rect x="${(x - pillW / 2).toFixed(1)}" y="${py.toFixed(1)}" width="${pillW}" height="${pillH}" rx="${(pillH / 2).toFixed(1)}" fill="${moreBg}"/>`,
-      `<text x="${x.toFixed(1)}" y="${(py + pillH / 2 + 0.6).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${pillFontSize}" font-weight="700" fill="${moreInk}">+${overflow}</text>`
+      ...renderSinglePillSvg({
+        x,
+        y: py,
+        width: 32,
+        height: pillH,
+        label: `+${overflow}`,
+        fontSize: pillFontSize,
+        bg: moreBg,
+        ink: moreInk
+      })
     );
   }
 
+  return parts;
+}
+
+/**
+ * Render horizontal transfer pills beside a vertical side stop on a 4-sided loop poster.
+ */
+function renderInlineTransferPillsSvg(params: {
+  anchorX: number;
+  y: number;
+  side: 'left' | 'right';
+  transfers: SignageTransferBadge[];
+  maxShown: number;
+  pillFontSize: number;
+  pillH: number;
+  hGap?: number;
+  moreBg: string;
+  moreInk: string;
+}): string[] {
+  const {
+    anchorX,
+    y,
+    side,
+    transfers,
+    maxShown,
+    pillFontSize,
+    pillH,
+    hGap = 5,
+    moreBg,
+    moreInk
+  } = params;
+  if (transfers.length === 0) return [];
+  const shown = transfers.slice(0, maxShown);
+  const overflow = transfers.length - shown.length;
+  const items: Array<{ label: string; width: number; bg: string; ink: string }> = shown.map(
+    (badge) => ({
+      label: badge.shortLabel,
+      width: measurePillWidth(badge.shortLabel, pillFontSize),
+      bg: badge.color,
+      ink: contrastInkForHex(badge.color)
+    })
+  );
+  if (overflow > 0) {
+    items.push({ label: `+${overflow}`, width: 32, bg: moreBg, ink: moreInk });
+  }
+
+  const parts: string[] = [];
+  if (side === 'right') {
+    let cursorX = anchorX;
+    items.forEach((item) => {
+      parts.push(
+        ...renderSinglePillSvg({
+          x: cursorX,
+          y,
+          width: item.width,
+          height: pillH,
+          label: item.label,
+          fontSize: pillFontSize,
+          bg: item.bg,
+          ink: item.ink,
+          centerX: false
+        })
+      );
+      cursorX += item.width + hGap;
+    });
+  } else {
+    let rightEdge = anchorX;
+    items.forEach((item) => {
+      const leftX = rightEdge - item.width;
+      parts.push(
+        ...renderSinglePillSvg({
+          x: leftX,
+          y,
+          width: item.width,
+          height: pillH,
+          label: item.label,
+          fontSize: pillFontSize,
+          bg: item.bg,
+          ink: item.ink,
+          centerX: false
+        })
+      );
+      rightEdge = leftX - hGap;
+    });
+  }
   return parts;
 }
 
@@ -364,12 +642,32 @@ function renderStopNodeSvg(params: {
   nameFontSize: number;
   nameAngleDeg: number;
   nameOffsetY: number;
+  labelPlacement?: 'above' | 'below' | 'left' | 'right';
+  isAnchorPreview?: boolean;
 }): string[] {
-  const { x, y, stop, lineColor, bg, ringInk, textMain, nameFontSize, nameAngleDeg, nameOffsetY } = params;
+  const {
+    x,
+    y,
+    stop,
+    lineColor,
+    bg,
+    ringInk,
+    textMain,
+    nameFontSize,
+    nameAngleDeg,
+    nameOffsetY,
+    labelPlacement = 'above',
+    isAnchorPreview = false
+  } = params;
   const isTransfer = stop.transfers.length > 0;
   const parts: string[] = [];
 
-  if (stop.isTerminal) {
+  if (isAnchorPreview) {
+    parts.push(
+      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="9.5" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="2.4" stroke-dasharray="3.5 2.5"/>`,
+      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="${escapeXml(lineColor)}"/>`
+    );
+  } else if (stop.isTerminal) {
     parts.push(
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="${escapeXml(lineColor)}" stroke="${bg}" stroke-width="2.5"/>`,
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="${bg}"/>`
@@ -385,11 +683,22 @@ function renderStopNodeSvg(params: {
     );
   }
 
-  const weight = stop.isTerminal || isTransfer ? 800 : 600;
+  const weight = stop.isTerminal || isTransfer || isAnchorPreview ? 800 : 600;
+  if (labelPlacement === 'left' || labelPlacement === 'right') {
+    const tx = labelPlacement === 'left' ? x - 18 : x + 18;
+    const ty = isTransfer ? y - 9 : y;
+    const anchor = labelPlacement === 'left' ? 'end' : 'start';
+    parts.push(
+      `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
+    );
+    return parts;
+  }
+
   const tx = x;
-  const ty = y - nameOffsetY;
+  const ty = labelPlacement === 'below' ? y + nameOffsetY : y - nameOffsetY;
+  const angle = labelPlacement === 'below' ? Math.abs(nameAngleDeg) : nameAngleDeg;
   parts.push(
-    `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" transform="rotate(${nameAngleDeg} ${tx.toFixed(1)} ${ty.toFixed(1)})" text-anchor="start" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
+    `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" transform="rotate(${angle} ${tx.toFixed(1)} ${ty.toFixed(1)})" text-anchor="start" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
   );
 
   return parts;
@@ -439,21 +748,25 @@ export function buildLineSignageSvg(
 
   const headerH = 92;
   const footerH = 38;
-  const maxTransferCount = Math.max(
-    0,
-    ...model.trunk.map((s) => Math.min(4, s.transfers.length)),
-    ...model.branches.flatMap((b) => b.stops.map((s) => Math.min(3, s.transfers.length)))
-  );
+  const pillH = PILL_H;
+  const pillGap = PILL_GAP;
+  const pillFontSize = PILL_FONT_SIZE;
+  const transferRowCount = (stop: SignageStop, maxShown: number): number => {
+    if (stop.transfers.length === 0) return 0;
+    return stop.transfers.length > maxShown ? maxShown + 1 : stop.transfers.length;
+  };
+  const maxTrunkXferRows = Math.max(0, ...model.trunk.map((s) => transferRowCount(s, 4)));
+  const maxPosterXferRows = Math.max(0, ...model.trunk.map((s) => transferRowCount(s, 3)));
   const maxNameLen = Math.max(
     4,
     ...model.trunk.map((s) => s.name.length),
     ...model.branches.flatMap((b) => b.stops.map((s) => s.name.length))
   );
   const labelHeadroom = Math.min(138, Math.max(82, Math.round(maxNameLen * 11.5 + 32)));
-  const pillH = 20;
-  const pillGap = 5;
-  const pillFontSize = 10.5;
-  const transferFootroom = maxTransferCount > 0 ? 22 + maxTransferCount * (pillH + pillGap) + 12 : 34;
+  const stripTransferFootroom =
+    maxTrunkXferRows > 0 ? 22 + maxTrunkXferRows * (pillH + pillGap) + 14 : 34;
+  const posterTransferFootroom =
+    maxPosterXferRows > 0 ? 20 + maxPosterXferRows * (pillH + pillGap) + 14 : 34;
 
   const lineBadgeW = Math.max(66, Math.min(180, estimateLabelWidth(model.line.name, 16) + 28));
 
@@ -510,87 +823,121 @@ export function buildLineSignageSvg(
   // ==================== LAYOUT A: STRIP (Carriage horizontal strip map) ====================
   if (layout === 'strip') {
     const count = model.trunk.length;
-    const stepX = count <= 10 ? 96 : count <= 18 ? 78 : count <= 30 ? 66 : 58;
-    const padLeft = 72;
-    const padRight = Math.max(120, Math.round(maxNameLen * 11 + 48));
-    const trunkSpan = Math.max(1, count - 1) * stepX;
+    const baseStepX = count <= 10 ? 92 : count <= 18 ? 76 : count <= 30 ? 64 : 58;
+    const firstStopHalfPill = Math.ceil(maxStopPillWidth(model.trunk[0], 4, pillFontSize) / 2);
+    const padLeft = Math.max(72, firstStopHalfPill + 36);
+    const trunkXs = computeElasticStopXs(
+      model.trunk,
+      padLeft,
+      baseStepX,
+      4,
+      pillFontSize,
+      PILL_MIN_HORIZONTAL_GAP
+    );
+    const x0 = trunkXs[0];
+    const x1 = trunkXs[trunkXs.length - 1];
+    const lastStopHalfPill = Math.ceil(
+      maxStopPillWidth(model.trunk[count - 1], 4, pillFontSize) / 2
+    );
+    const lastStopNameW = estimateLabelWidth(model.trunk[count - 1].name, count > 26 ? 12.5 : 13.5);
+    const padRight = Math.max(120, Math.round(lastStopNameW * 0.8 + 48), lastStopHalfPill + 44);
 
-    // Also make sure any branch extending right fits inside width
-    let maxBranchEndX = padLeft + trunkSpan;
+    // Compute branch layouts with elastic spacing and guaranteed headroom below trunk transfers
+    let maxRightExtent = x1 + padRight;
     const branchLayouts: Array<{
       branch: SignageBranch;
       anchorX: number;
+      bendX: number;
       startY: number;
-      stepX: number;
+      stopXs: number[];
     }> = [];
 
     const mainRailY = headerH + labelHeadroom + 26;
     const loopExtraH = model.isLoop ? 38 : 0;
-    let cursorBranchY = mainRailY + transferFootroom + loopExtraH + 34;
+    let cursorBottomY = mainRailY + stripTransferFootroom + loopExtraH;
 
     model.branches.forEach((branch) => {
       const anchorIdx = model.trunk.findIndex((s) => s.stationId === branch.anchorStationId);
-      const anchorX = padLeft + Math.max(0, anchorIdx) * stepX;
-      const bStep = Math.min(stepX, 74);
-      const endX = anchorX + branch.stops.length * bStep + 40;
-      if (endX > maxBranchEndX) maxBranchEndX = endX;
-      branchLayouts.push({ branch, anchorX, startY: cursorBranchY, stepX: bStep });
-      const bMaxXfer = Math.max(0, ...branch.stops.map((s) => Math.min(3, s.transfers.length)));
-      cursorBranchY += 84 + (bMaxXfer > 0 ? 18 + bMaxXfer * (pillH + pillGap) : 28);
+      const anchorX = trunkXs[Math.max(0, anchorIdx)];
+      const bendX = anchorX + 36;
+      const bBaseStep = Math.min(baseStepX, 72);
+      const bMaxNameLen = Math.max(3, ...branch.stops.map((s) => s.name.length));
+      const bHeadroom = Math.min(96, Math.max(60, Math.round(bMaxNameLen * 9.5 + 22)));
+      const bMaxXferRows = Math.max(0, ...branch.stops.map((s) => transferRowCount(s, 3)));
+      const bFootroom = bMaxXferRows > 0 ? 18 + bMaxXferRows * (pillH + pillGap) + 14 : 28;
+      const startY = cursorBottomY + bHeadroom + 10;
+      const stopXs = computeElasticStopXs(
+        branch.stops,
+        bendX + 34,
+        bBaseStep,
+        3,
+        pillFontSize,
+        PILL_MIN_HORIZONTAL_GAP
+      );
+      const lastBranchStop = branch.stops[branch.stops.length - 1];
+      const lastBranchX = stopXs[stopXs.length - 1] ?? bendX + 34;
+      const lastBranchRight =
+        lastBranchX +
+        Math.max(
+          96,
+          Math.round(estimateLabelWidth(lastBranchStop?.name || '', 12.5) * 0.85 + 42),
+          Math.ceil(maxStopPillWidth(lastBranchStop, 3, pillFontSize) / 2 + 36)
+        );
+      if (lastBranchRight > maxRightExtent) maxRightExtent = lastBranchRight;
+      branchLayouts.push({ branch, anchorX, bendX, startY, stopXs });
+      cursorBottomY = startY + bFootroom;
     });
 
-    const width = Math.max(880, Math.round(maxBranchEndX + padRight));
+    const width = Math.max(880, Math.round(maxRightExtent));
     const contentBottom =
-      branchLayouts.length > 0 ? cursorBranchY - 12 : mainRailY + transferFootroom + loopExtraH + 14;
+      branchLayouts.length > 0 ? cursorBottomY + 10 : mainRailY + stripTransferFootroom + loopExtraH + 14;
     const height = Math.max(360, Math.round(contentBottom + footerH));
 
     const { head, foot } = renderHeaderAndFooter(width, height);
     const body: string[] = [];
 
     // Main horizontal rail
-    const x0 = padLeft;
-    const x1 = padLeft + trunkSpan;
-
     if (isDark) {
       body.push(
-        `<line x1="${x0}" y1="${mainRailY}" x2="${x1}" y2="${mainRailY}" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round"/>`
+        `<line x1="${x0.toFixed(1)}" y1="${mainRailY}" x2="${x1.toFixed(1)}" y2="${mainRailY}" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round"/>`
       );
     }
     body.push(
-      `<line x1="${x0}" y1="${mainRailY}" x2="${x1}" y2="${mainRailY}" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round"/>`
+      `<line x1="${x0.toFixed(1)}" y1="${mainRailY}" x2="${x1.toFixed(1)}" y2="${mainRailY}" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round"/>`
     );
 
     // Loop return bar underneath transfers
     if (model.isLoop && count >= 3) {
-      const loopY = mainRailY + transferFootroom + 14;
+      const loopY = mainRailY + stripTransferFootroom + 14;
       const r = 18;
       body.push(
-        `<path d="M ${x1} ${mainRailY} L ${x1 + 26} ${mainRailY} Q ${x1 + 26 + r} ${mainRailY} ${x1 + 26 + r} ${mainRailY + r} L ${x1 + 26 + r} ${loopY - r} Q ${x1 + 26 + r} ${loopY} ${x1 + 26} ${loopY} L ${x0 - 26} ${loopY} Q ${x0 - 26 - r} ${loopY} ${x0 - 26 - r} ${loopY - r} L ${x0 - 26 - r} ${mainRailY + r} Q ${x0 - 26 - r} ${mainRailY} ${x0 - 26} ${mainRailY} L ${x0} ${mainRailY}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="3.5" stroke-dasharray="8 6" opacity="0.65"/>`,
+        `<path d="M ${x1.toFixed(1)} ${mainRailY} L ${(x1 + 26).toFixed(1)} ${mainRailY} Q ${(x1 + 26 + r).toFixed(1)} ${mainRailY} ${(x1 + 26 + r).toFixed(1)} ${mainRailY + r} L ${(x1 + 26 + r).toFixed(1)} ${loopY - r} Q ${(x1 + 26 + r).toFixed(1)} ${loopY} ${(x1 + 26).toFixed(1)} ${loopY} L ${(x0 - 26).toFixed(1)} ${loopY} Q ${(x0 - 26 - r).toFixed(1)} ${loopY} ${(x0 - 26 - r).toFixed(1)} ${loopY - r} L ${(x0 - 26 - r).toFixed(1)} ${mainRailY + r} Q ${(x0 - 26 - r).toFixed(1)} ${mainRailY} ${(x0 - 26).toFixed(1)} ${mainRailY} L ${x0.toFixed(1)} ${mainRailY}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="3.5" stroke-dasharray="8 6" opacity="0.65"/>`,
         `<rect x="${((x0 + x1) / 2 - 58).toFixed(1)}" y="${(loopY - 11).toFixed(1)}" width="116" height="22" rx="11" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="1.2"/>`,
         `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${(loopY + 0.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="10.5" font-weight="700" fill="${textSub}">↺ ${isEn ? 'Loop return' : '环线首尾闭环'}</text>`
       );
     }
 
-    // Branches
-    branchLayouts.forEach(({ branch, anchorX, startY, stepX: bStep }) => {
-      const bendX = anchorX + 36;
-      const endX = bendX + Math.max(0, branch.stops.length - 1) * bStep + 34;
+    // Branches (clean visual fork without cluttering caption text)
+    branchLayouts.forEach(({ branch, anchorX, bendX, startY, stopXs }) => {
+      const endX = stopXs[stopXs.length - 1] ?? bendX + 34;
+      const elbowPreX = bendX - 8;
+      const elbowPreY = startY - 14;
+      const elbowPostX = Math.min(endX, bendX + 14);
       body.push(
-        `<path d="M ${anchorX} ${mainRailY} L ${bendX} ${startY} L ${endX} ${startY}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`,
-        `<text x="${bendX + 6}" y="${startY - 46}" font-size="11" font-weight="700" fill="${textSub}">${isEn ? `Branch from ${branch.anchorStationName}` : `支线（自${branch.anchorStationName}分岔）`}</text>`
+        `<path d="M ${anchorX.toFixed(1)} ${mainRailY.toFixed(1)} L ${elbowPreX.toFixed(1)} ${elbowPreY.toFixed(1)} Q ${bendX.toFixed(1)} ${startY.toFixed(1)} ${elbowPostX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${startY.toFixed(1)}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`
       );
       branch.stops.forEach((stop, sIdx) => {
-        const sx = bendX + 34 + sIdx * bStep;
+        const sx = stopXs[sIdx];
         body.push(
           ...renderTransferPillsSvg({
             x: sx,
             railY: startY,
             transfers: stop.transfers,
             maxShown: 3,
-            pillFontSize: 10,
-            pillH: 18,
-            pillGap: 4,
-            tickLen: 16,
+            pillFontSize,
+            pillH,
+            pillGap,
+            tickLen: 15,
             tickColor,
             moreBg: chipBg,
             moreInk: chipInk
@@ -613,7 +960,7 @@ export function buildLineSignageSvg(
 
     // Trunk stops & transfers
     model.trunk.forEach((stop, idx) => {
-      const sx = padLeft + idx * stepX;
+      const sx = trunkXs[idx];
       body.push(
         ...renderTransferPillsSvg({
           x: sx,
@@ -623,7 +970,7 @@ export function buildLineSignageSvg(
           pillFontSize,
           pillH,
           pillGap,
-          tickLen: 18,
+          tickLen: 17,
           tickColor,
           moreBg: chipBg,
           moreInk: chipInk
@@ -652,38 +999,682 @@ export function buildLineSignageSvg(
     ].join('\n');
   }
 
-  // ==================== LAYOUT B: POSTER (Multi-row serpentine station poster) ====================
+  // ==================== LAYOUT B1: CLOSED LOOP POSTER (Adaptive stadium / 4-sided ring) ====================
   const count = model.trunk.length;
-  const perRow = count <= 10 ? count : count <= 22 ? Math.ceil(count / 2) : count <= 36 ? Math.ceil(count / 3) : 13;
-  const rows: SignageStop[][] = [];
-  for (let i = 0; i < count; i += perRow) {
-    rows.push(model.trunk.slice(i, i + perRow));
+  if (model.isLoop && count >= 4) {
+    const renderCenterEmblem = (cx: number, cy: number, maxCardW: number): string[] => {
+      const emblemBadgeW = Math.max(76, Math.min(200, estimateLabelWidth(model.line.name, 15) + 32));
+      const innerCardW = Math.min(310, Math.max(emblemBadgeW + 44, maxCardW));
+      const cardH = 104;
+      const cardX = cx - innerCardW / 2;
+      const cardY = cy - cardH / 2;
+      const dirLabel = isEn
+        ? '↻ Clockwise  ·  ↺ Counter-CW'
+        : '↻ 内环 (顺时针)  ·  ↺ 外环 (逆时针)';
+      const compactDirLabel = isEn ? '↻ CW · ↺ CCW' : '↻ 内环 · ↺ 外环';
+      const chosenDir =
+        estimateLabelWidth(dirLabel, 11.5) <= innerCardW - 24 ? dirLabel : compactDirLabel;
+      const metaLine = isEn
+        ? `${model.totalStations} Stops Loop · ${model.transferStationCount} Transfers`
+        : `${model.totalStations} 站闭环运行 · ${model.transferStationCount} 换乘站`;
+
+      const parts: string[] = [];
+      if (innerCardW >= 190) {
+        parts.push(
+          `<rect x="${cardX.toFixed(1)}" y="${cardY.toFixed(1)}" width="${innerCardW.toFixed(1)}" height="${cardH}" rx="16" fill="${headerBg}" stroke="${border}" stroke-width="1.2"/>`
+        );
+      }
+      parts.push(
+        `<rect x="${(cx - emblemBadgeW / 2).toFixed(1)}" y="${(cy - 36).toFixed(1)}" width="${emblemBadgeW.toFixed(1)}" height="30" rx="8" fill="${escapeXml(lineColor)}"/>`,
+        `<text x="${cx.toFixed(1)}" y="${(cy - 20.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="14.5" font-weight="800" fill="${badgeInk}">${escapeXml(model.line.name)}</text>`,
+        `<text x="${cx.toFixed(1)}" y="${(cy + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="700" fill="${textMain}">${escapeXml(chosenDir)}</text>`,
+        `<text x="${cx.toFixed(1)}" y="${(cy + 32).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="500" fill="${textSub}">${escapeXml(metaLine)}</text>`
+      );
+      return parts;
+    };
+
+    const renderChevron = (
+      mx: number,
+      my: number,
+      dir: 'right' | 'left' | 'down' | 'up'
+    ): string => {
+      if (dir === 'right') {
+        return `<path d="M ${(mx - 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${my.toFixed(1)} L ${(mx - 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+      }
+      if (dir === 'left') {
+        return `<path d="M ${(mx + 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx - 4).toFixed(1)} ${my.toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+      }
+      if (dir === 'down') {
+        return `<path d="M ${(mx - 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${mx.toFixed(1)} ${(my + 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my - 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+      }
+      return `<path d="M ${(mx - 4).toFixed(1)} ${(my + 4).toFixed(1)} L ${mx.toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+    };
+
+    if (count <= 16) {
+      // ---- 2B: Closed 2-Row Stadium Ring (<= 16 stops) ----
+      const topCount = Math.ceil(count / 2);
+      const topStops = model.trunk.slice(0, topCount);
+      const bottomStops = model.trunk.slice(topCount);
+      const bottomCount = bottomStops.length;
+
+      const baseStepX = topCount <= 6 ? 116 : 96;
+      const stepX = computeSafeUniformStepX(
+        [topStops, bottomStops],
+        baseStepX,
+        3,
+        pillFontSize,
+        PILL_MIN_HORIZONTAL_GAP
+      );
+      const innerSpanX = Math.max(1, topCount - 1) * stepX;
+
+      const topMaxXferRows = Math.max(0, ...topStops.map((s) => transferRowCount(s, 3)));
+      const bottomMaxXferRows = Math.max(0, ...bottomStops.map((s) => transferRowCount(s, 3)));
+      const topInnerDepth = topMaxXferRows > 0 ? 16 + topMaxXferRows * (pillH + pillGap) + 14 : 24;
+      const bottomInnerDepth =
+        bottomMaxXferRows > 0 ? 16 + bottomMaxXferRows * (pillH + pillGap) + 14 : 24;
+      const centerClearH = 132;
+      const ringH = Math.max(216, topInnerDepth + bottomInnerDepth + centerClearH);
+
+      const edgePillMax = Math.max(
+        maxStopPillWidth(topStops[0], 3, pillFontSize),
+        maxStopPillWidth(topStops[topCount - 1], 3, pillFontSize),
+        maxStopPillWidth(bottomStops[0], 3, pillFontSize),
+        maxStopPillWidth(bottomStops[bottomCount - 1], 3, pillFontSize)
+      );
+      const turnRadius = Math.min(ringH / 2, 74);
+      const turnLead = Math.max(24, Math.ceil(edgePillMax / 2 + 12));
+      const outerSafeMargin = 56;
+      const padLeft = Math.ceil(turnLead + turnRadius + outerSafeMargin);
+      const rightEdgeNameW = Math.max(
+        estimateLabelWidth(topStops[topCount - 1].name, 13.5),
+        estimateLabelWidth(bottomStops[0].name, 13.5)
+      );
+      const padRight = Math.max(padLeft, Math.ceil(rightEdgeNameW * 0.82 + 48));
+
+      const rawWidth = padLeft + innerSpanX + padRight;
+      const width = Math.max(960, Math.round(rawWidth));
+      const extraW = width - rawWidth;
+      const rowLeftX = padLeft + extraW / 2;
+      const rowRightX = rowLeftX + innerSpanX;
+
+      const topMaxNameLen = Math.max(3, ...topStops.map((s) => s.name.length));
+      const bottomMaxNameLen = Math.max(3, ...bottomStops.map((s) => s.name.length));
+      const topHeadroom = Math.min(132, Math.max(78, Math.round(topMaxNameLen * 11 + 28)));
+      const bottomFootroom = Math.min(132, Math.max(78, Math.round(bottomMaxNameLen * 11 + 28)));
+
+      const topY = headerH + topHeadroom + 20;
+      const bottomY = topY + ringH;
+      const height = Math.round(bottomY + bottomFootroom + footerH + 18);
+
+      const cornerLeftX = rowLeftX - turnLead;
+      const outerLeftX = cornerLeftX - turnRadius;
+      const cornerRightX = rowRightX + turnLead;
+      const outerRightX = cornerRightX + turnRadius;
+
+      const ringPath = [
+        `M ${cornerLeftX.toFixed(1)} ${topY.toFixed(1)}`,
+        `L ${cornerRightX.toFixed(1)} ${topY.toFixed(1)}`,
+        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${outerRightX.toFixed(1)} ${(topY + turnRadius).toFixed(1)}`,
+        `L ${outerRightX.toFixed(1)} ${(bottomY - turnRadius).toFixed(1)}`,
+        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${cornerRightX.toFixed(1)} ${bottomY.toFixed(1)}`,
+        `L ${cornerLeftX.toFixed(1)} ${bottomY.toFixed(1)}`,
+        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${outerLeftX.toFixed(1)} ${(bottomY - turnRadius).toFixed(1)}`,
+        `L ${outerLeftX.toFixed(1)} ${(topY + turnRadius).toFixed(1)}`,
+        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${cornerLeftX.toFixed(1)} ${topY.toFixed(1)}`,
+        `Z`
+      ].join(' ');
+
+      const { head, foot } = renderHeaderAndFooter(width, height);
+      const body: string[] = [];
+
+      if (isDark) {
+        body.push(
+          `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>`
+        );
+      }
+      body.push(
+        `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`
+      );
+
+      // Center emblem
+      const emblemCx = (outerLeftX + outerRightX) / 2;
+      const emblemCy = (topY + topInnerDepth + (bottomY - bottomInnerDepth)) / 2;
+      body.push(...renderCenterEmblem(emblemCx, emblemCy, outerRightX - outerLeftX - 96));
+
+      // Top stops (left -> right)
+      const topCoords = topStops.map((stop, idx) => ({
+        stop,
+        x: topCount === 1 ? (rowLeftX + rowRightX) / 2 : rowLeftX + idx * stepX,
+        y: topY
+      }));
+      // Bottom stops (clockwise: right -> left)
+      const bottomStep = bottomCount > 1 ? innerSpanX / (bottomCount - 1) : 0;
+      const bottomCoords = bottomStops.map((stop, idx) => ({
+        stop,
+        x: bottomCount === 1 ? (rowLeftX + rowRightX) / 2 : rowRightX - idx * bottomStep,
+        y: bottomY
+      }));
+
+      // Directional chevrons on top & bottom rails
+      if (topCoords.length >= 2) {
+        const mid = Math.floor(topCoords.length / 2);
+        body.push(renderChevron((topCoords[mid - 1].x + topCoords[mid].x) / 2, topY, 'right'));
+      }
+      if (bottomCoords.length >= 2) {
+        const mid = Math.floor(bottomCoords.length / 2);
+        body.push(
+          renderChevron((bottomCoords[mid - 1].x + bottomCoords[mid].x) / 2, bottomY, 'left')
+        );
+      }
+
+      topCoords.forEach(({ stop, x, y }) => {
+        body.push(
+          ...renderTransferPillsSvg({
+            x,
+            railY: y,
+            transfers: stop.transfers,
+            maxShown: 3,
+            pillFontSize,
+            pillH,
+            pillGap,
+            tickLen: 16,
+            tickColor,
+            moreBg: chipBg,
+            moreInk: chipInk,
+            direction: 'down'
+          }),
+          ...renderStopNodeSvg({
+            x,
+            y,
+            stop,
+            lineColor,
+            bg,
+            ringInk,
+            textMain,
+            nameFontSize: 13.5,
+            nameAngleDeg: -38,
+            nameOffsetY: 16,
+            labelPlacement: 'above'
+          })
+        );
+      });
+
+      bottomCoords.forEach(({ stop, x, y }) => {
+        body.push(
+          ...renderTransferPillsSvg({
+            x,
+            railY: y,
+            transfers: stop.transfers,
+            maxShown: 3,
+            pillFontSize,
+            pillH,
+            pillGap,
+            tickLen: 16,
+            tickColor,
+            moreBg: chipBg,
+            moreInk: chipInk,
+            direction: 'up'
+          }),
+          ...renderStopNodeSvg({
+            x,
+            y,
+            stop,
+            lineColor,
+            bg,
+            ringInk,
+            textMain,
+            nameFontSize: 13.5,
+            nameAngleDeg: 38,
+            nameOffsetY: 16,
+            labelPlacement: 'below'
+          })
+        );
+      });
+
+      return [
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family='${fontStack}'>`,
+        ...head,
+        ...body,
+        ...foot,
+        `</svg>`
+      ].join('\n');
+    }
+
+    // ---- 2A: Classic 4-Sided Rounded Rectangle Ring (> 16 stops, e.g. Yamanote 30 stops) ----
+    const sideEach = Math.max(2, Math.min(10, Math.round(count * 0.17)));
+    const horizTotal = count - sideEach * 2;
+    const topCount = Math.ceil(horizTotal / 2);
+    const bottomCount = horizTotal - topCount;
+
+    const topStops = model.trunk.slice(0, topCount);
+    const rightStops = model.trunk.slice(topCount, topCount + sideEach);
+    const bottomStops = model.trunk.slice(topCount + sideEach, topCount + sideEach + bottomCount);
+    const leftStops = model.trunk.slice(topCount + sideEach + bottomCount);
+
+    const baseStepX = topCount <= 8 ? 104 : topCount <= 11 ? 92 : 84;
+    const stepX = computeSafeUniformStepX(
+      [topStops, bottomStops],
+      baseStepX,
+      3,
+      pillFontSize,
+      PILL_MIN_HORIZONTAL_GAP
+    );
+    const innerSpanX = Math.max(1, topCount - 1) * stepX;
+
+    const edgeHorizPillMax = Math.max(
+      maxStopPillWidth(topStops[0], 3, pillFontSize),
+      maxStopPillWidth(topStops[topCount - 1], 3, pillFontSize),
+      maxStopPillWidth(bottomStops[0], 3, pillFontSize),
+      maxStopPillWidth(bottomStops[bottomCount - 1], 3, pillFontSize)
+    );
+    const cornerR = 44;
+    const cornerPadX = Math.max(cornerR + 24, Math.ceil(edgeHorizPillMax / 2 + 24));
+    const ringW = innerSpanX + 2 * cornerPadX;
+
+    const measureSideOuterW = (stops: SignageStop[]): number => {
+      let maxW = 92;
+      for (const s of stops) {
+        const nameW = estimateLabelWidth(s.name, 13.5);
+        const pillsW = measureInlinePillsRowWidth(s.transfers, 3, pillFontSize, 5);
+        maxW = Math.max(maxW, nameW, pillsW);
+      }
+      return Math.ceil(maxW + 18 + 38);
+    };
+    const rawLeftOuterW = Math.max(144, measureSideOuterW(leftStops));
+    const rightCornerLabelOverhang = Math.max(
+      0,
+      Math.ceil(
+        Math.max(
+          estimateLabelWidth(topStops[topCount - 1].name, 13.5),
+          estimateLabelWidth(bottomStops[0].name, 13.5)
+        ) *
+          0.82 -
+          cornerPadX +
+          42
+      )
+    );
+    const rawRightOuterW = Math.max(144, measureSideOuterW(rightStops), rightCornerLabelOverhang);
+    const symmetrizeSides = Math.abs(rawLeftOuterW - rawRightOuterW) <= 56;
+    const leftOuterW = symmetrizeSides ? Math.max(rawLeftOuterW, rawRightOuterW) : rawLeftOuterW;
+    const rightOuterW = symmetrizeSides ? Math.max(rawLeftOuterW, rawRightOuterW) : rawRightOuterW;
+
+    const rawWidth = leftOuterW + ringW + rightOuterW;
+    const width = Math.max(1060, Math.round(rawWidth));
+    const extraW = width - rawWidth;
+    const leftX = leftOuterW + extraW / 2;
+    const rightX = leftX + ringW;
+    const innerLeftX = leftX + cornerPadX;
+    const innerRightX = rightX - cornerPadX;
+
+    const topMaxXferRows = Math.max(0, ...topStops.map((s) => transferRowCount(s, 3)));
+    const bottomMaxXferRows = Math.max(0, ...bottomStops.map((s) => transferRowCount(s, 3)));
+    const topInnerDepth = topMaxXferRows > 0 ? 16 + topMaxXferRows * (pillH + pillGap) + 14 : 24;
+    const bottomInnerDepth =
+      bottomMaxXferRows > 0 ? 16 + bottomMaxXferRows * (pillH + pillGap) + 14 : 24;
+    const centerClearH = 140;
+    const cornerPadY = Math.max(cornerR + 26, 70);
+    const minSideStepY = 66;
+    const sideRequiredH = 2 * cornerPadY + Math.max(1, sideEach - 1) * minSideStepY;
+    const interiorRequiredH = topInnerDepth + bottomInnerDepth + centerClearH;
+    const ringH = Math.max(sideRequiredH, interiorRequiredH);
+
+    const topMaxNameLen = Math.max(3, ...topStops.map((s) => s.name.length));
+    const bottomMaxNameLen = Math.max(3, ...bottomStops.map((s) => s.name.length));
+    const topHeadroom = Math.min(132, Math.max(78, Math.round(topMaxNameLen * 11 + 28)));
+    const bottomFootroom = Math.min(132, Math.max(78, Math.round(bottomMaxNameLen * 11 + 28)));
+
+    const topY = headerH + topHeadroom + 20;
+    const bottomY = topY + ringH;
+    const height = Math.round(bottomY + bottomFootroom + footerH + 18);
+
+    const ringPath = [
+      `M ${(leftX + cornerR).toFixed(1)} ${topY.toFixed(1)}`,
+      `L ${(rightX - cornerR).toFixed(1)} ${topY.toFixed(1)}`,
+      `A ${cornerR} ${cornerR} 0 0 1 ${rightX.toFixed(1)} ${(topY + cornerR).toFixed(1)}`,
+      `L ${rightX.toFixed(1)} ${(bottomY - cornerR).toFixed(1)}`,
+      `A ${cornerR} ${cornerR} 0 0 1 ${(rightX - cornerR).toFixed(1)} ${bottomY.toFixed(1)}`,
+      `L ${(leftX + cornerR).toFixed(1)} ${bottomY.toFixed(1)}`,
+      `A ${cornerR} ${cornerR} 0 0 1 ${leftX.toFixed(1)} ${(bottomY - cornerR).toFixed(1)}`,
+      `L ${leftX.toFixed(1)} ${(topY + cornerR).toFixed(1)}`,
+      `A ${cornerR} ${cornerR} 0 0 1 ${(leftX + cornerR).toFixed(1)} ${topY.toFixed(1)}`,
+      `Z`
+    ].join(' ');
+
+    const { head, foot } = renderHeaderAndFooter(width, height);
+    const body: string[] = [];
+
+    if (isDark) {
+      body.push(
+        `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>`
+      );
+    }
+    body.push(
+      `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`
+    );
+
+    // Center emblem positioned cleanly in the open interior hall
+    const emblemCx = (leftX + rightX) / 2;
+    const emblemCy = (topY + topInnerDepth + (bottomY - bottomInnerDepth)) / 2;
+    body.push(...renderCenterEmblem(emblemCx, emblemCy, ringW - 112));
+
+    // Coordinates along all 4 sides in clockwise order
+    const topCoords = topStops.map((stop, idx) => ({
+      stop,
+      x: topCount === 1 ? (innerLeftX + innerRightX) / 2 : innerLeftX + idx * stepX,
+      y: topY
+    }));
+    const bottomStep = bottomCount > 1 ? innerSpanX / (bottomCount - 1) : 0;
+    const bottomCoords = bottomStops.map((stop, idx) => ({
+      stop,
+      x: bottomCount === 1 ? (innerLeftX + innerRightX) / 2 : innerRightX - idx * bottomStep,
+      y: bottomY
+    }));
+
+    const sideSpanY = ringH - 2 * cornerPadY;
+    const rightStepY = rightStops.length > 1 ? sideSpanY / (rightStops.length - 1) : 0;
+    const rightCoords = rightStops.map((stop, idx) => ({
+      stop,
+      x: rightX,
+      y:
+        rightStops.length === 1
+          ? (topY + bottomY) / 2
+          : topY + cornerPadY + idx * rightStepY
+    }));
+    const leftStepY = leftStops.length > 1 ? sideSpanY / (leftStops.length - 1) : 0;
+    const leftCoords = leftStops.map((stop, idx) => ({
+      stop,
+      x: leftX,
+      y:
+        leftStops.length === 1
+          ? (topY + bottomY) / 2
+          : bottomY - cornerPadY - idx * leftStepY
+    }));
+
+    // Subtle clockwise flow chevrons on all 4 rails
+    if (topCoords.length >= 2) {
+      const mid = Math.floor(topCoords.length / 2);
+      body.push(renderChevron((topCoords[mid - 1].x + topCoords[mid].x) / 2, topY, 'right'));
+    }
+    if (rightCoords.length >= 2) {
+      const mid = Math.floor(rightCoords.length / 2);
+      body.push(renderChevron(rightX, (rightCoords[mid - 1].y + rightCoords[mid].y) / 2, 'down'));
+    }
+    if (bottomCoords.length >= 2) {
+      const mid = Math.floor(bottomCoords.length / 2);
+      body.push(
+        renderChevron((bottomCoords[mid - 1].x + bottomCoords[mid].x) / 2, bottomY, 'left')
+      );
+    }
+    if (leftCoords.length >= 2) {
+      const mid = Math.floor(leftCoords.length / 2);
+      body.push(renderChevron(leftX, (leftCoords[mid - 1].y + leftCoords[mid].y) / 2, 'up'));
+    }
+
+    // Render top edge stops (names above outward, transfers downward inward)
+    topCoords.forEach(({ stop, x, y }) => {
+      body.push(
+        ...renderTransferPillsSvg({
+          x,
+          railY: y,
+          transfers: stop.transfers,
+          maxShown: 3,
+          pillFontSize,
+          pillH,
+          pillGap,
+          tickLen: 16,
+          tickColor,
+          moreBg: chipBg,
+          moreInk: chipInk,
+          direction: 'down'
+        }),
+        ...renderStopNodeSvg({
+          x,
+          y,
+          stop,
+          lineColor,
+          bg,
+          ringInk,
+          textMain,
+          nameFontSize: 13.5,
+          nameAngleDeg: -38,
+          nameOffsetY: 16,
+          labelPlacement: 'above'
+        })
+      );
+    });
+
+    // Render bottom edge stops (names below outward, transfers upward inward)
+    bottomCoords.forEach(({ stop, x, y }) => {
+      body.push(
+        ...renderTransferPillsSvg({
+          x,
+          railY: y,
+          transfers: stop.transfers,
+          maxShown: 3,
+          pillFontSize,
+          pillH,
+          pillGap,
+          tickLen: 16,
+          tickColor,
+          moreBg: chipBg,
+          moreInk: chipInk,
+          direction: 'up'
+        }),
+        ...renderStopNodeSvg({
+          x,
+          y,
+          stop,
+          lineColor,
+          bg,
+          ringInk,
+          textMain,
+          nameFontSize: 13.5,
+          nameAngleDeg: 38,
+          nameOffsetY: 16,
+          labelPlacement: 'below'
+        })
+      );
+    });
+
+    // Render right vertical edge stops (name + inline pills outward to the right)
+    rightCoords.forEach(({ stop, x, y }) => {
+      body.push(
+        ...renderInlineTransferPillsSvg({
+          anchorX: x + 18,
+          y: y + 2,
+          side: 'right',
+          transfers: stop.transfers,
+          maxShown: 3,
+          pillFontSize,
+          pillH,
+          hGap: 5,
+          moreBg: chipBg,
+          moreInk: chipInk
+        }),
+        ...renderStopNodeSvg({
+          x,
+          y,
+          stop,
+          lineColor,
+          bg,
+          ringInk,
+          textMain,
+          nameFontSize: 13.5,
+          nameAngleDeg: 0,
+          nameOffsetY: 0,
+          labelPlacement: 'right'
+        })
+      );
+    });
+
+    // Render left vertical edge stops (name + inline pills outward to the left)
+    leftCoords.forEach(({ stop, x, y }) => {
+      body.push(
+        ...renderInlineTransferPillsSvg({
+          anchorX: x - 18,
+          y: y + 2,
+          side: 'left',
+          transfers: stop.transfers,
+          maxShown: 3,
+          pillFontSize,
+          pillH,
+          hGap: 5,
+          moreBg: chipBg,
+          moreInk: chipInk
+        }),
+        ...renderStopNodeSvg({
+          x,
+          y,
+          stop,
+          lineColor,
+          bg,
+          ringInk,
+          textMain,
+          nameFontSize: 13.5,
+          nameAngleDeg: 0,
+          nameOffsetY: 0,
+          labelPlacement: 'left'
+        })
+      );
+    });
+
+    return [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family='${fontStack}'>`,
+      ...head,
+      ...body,
+      ...foot,
+      `</svg>`
+    ].join('\n');
   }
 
-  const maxCols = Math.max(2, ...rows.map((r) => r.length));
-  const stepX = maxCols <= 8 ? 112 : maxCols <= 11 ? 94 : 82;
-  const rowBlockH = Math.max(176, labelHeadroom + transferFootroom + 26);
+  // ==================== LAYOUT B2: SERPENTINE POSTER (Non-loop multi-row station poster) ====================
+  const chunkRows = (items: SignageStop[], cols: number): SignageStop[][] => {
+    const out: SignageStop[][] = [];
+    for (let i = 0; i < items.length; i += cols) {
+      out.push(items.slice(i, i + cols));
+    }
+    return out;
+  };
+
+  let perRow =
+    count <= 10
+      ? count
+      : count <= 22
+        ? Math.ceil(count / 2)
+        : count <= 36
+          ? Math.ceil(count / 3)
+          : Math.ceil(count / Math.ceil(count / 12));
+  let rows = chunkRows(model.trunk, perRow);
+  let maxCols = Math.max(2, ...rows.map((r) => r.length));
+  let baseStepX = maxCols <= 8 ? 108 : maxCols <= 11 ? 92 : 82;
+  let stepX = computeSafeUniformStepX(rows, baseStepX, 3, pillFontSize, PILL_MIN_HORIZONTAL_GAP);
+
+  // If dense adjacent transfers push a row overly wide, wrap onto one extra row for crisp proportions
+  while ((maxCols - 1) * stepX > 1060 && perRow > 7) {
+    const nextRowCount = rows.length + 1;
+    perRow = Math.ceil(count / nextRowCount);
+    rows = chunkRows(model.trunk, perRow);
+    maxCols = Math.max(2, ...rows.map((r) => r.length));
+    baseStepX = maxCols <= 8 ? 108 : maxCols <= 11 ? 92 : 82;
+    stepX = computeSafeUniformStepX(rows, baseStepX, 3, pillFontSize, PILL_MIN_HORIZONTAL_GAP);
+  }
+
+  const rowBlockH = Math.max(176, labelHeadroom + posterTransferFootroom + 26);
   const turnRadius = Math.min(rowBlockH / 2, 68);
   const turnLead = 18;
   const outerSafeMargin = 52;
   const hasRightTurn = rows.length >= 2;
   const hasLeftTurn = rows.length >= 3;
-  const padLeft = hasLeftTurn ? Math.ceil(turnLead + turnRadius + outerSafeMargin) : 92;
+
+  const leftColStops = rows.map((row, rIdx) => (rIdx % 2 === 1 ? row[row.length - 1] : row[0]));
+  const rightColStops = rows.map((row, rIdx) => (rIdx % 2 === 1 ? row[0] : row[row.length - 1]));
+  const maxLeftColPillHalf = Math.max(
+    0,
+    ...leftColStops.map((s) => Math.ceil(maxStopPillWidth(s, 3, pillFontSize) / 2))
+  );
+  const maxRightColPillHalf = Math.max(
+    0,
+    ...rightColStops.map((s) => Math.ceil(maxStopPillWidth(s, 3, pillFontSize) / 2))
+  );
+  const maxRightColNameOverhang = Math.max(
+    0,
+    ...rightColStops.map((s) => Math.round(estimateLabelWidth(s.name, 13.5) * 0.82 + 36))
+  );
+
+  const padLeft = hasLeftTurn
+    ? Math.max(Math.ceil(turnLead + turnRadius + outerSafeMargin), maxLeftColPillHalf + 44)
+    : Math.max(92, maxLeftColPillHalf + 44);
   const padRight = hasRightTurn
-    ? Math.ceil(turnLead + turnRadius + outerSafeMargin)
-    : Math.max(92, Math.round(maxNameLen * 11 + 36));
+    ? Math.max(
+        Math.ceil(turnLead + turnRadius + outerSafeMargin),
+        maxRightColNameOverhang,
+        maxRightColPillHalf + 44
+      )
+    : Math.max(92, maxRightColNameOverhang, maxRightColPillHalf + 44);
+
   const contentSpan = (maxCols - 1) * stepX;
   const rawWidth = padLeft + contentSpan + padRight;
-  const width = Math.max(980, Math.round(rawWidth));
+
+  // Precompute poster branch metrics so both width and height fit every branch stop & pill cleanly
+  const posterBranches: Array<{
+    branch: SignageBranch;
+    anchorPreview: SignageStop;
+    headroom: number;
+    footroom: number;
+    relXs: number[];
+    rightExtent: number;
+  }> = model.branches.map((branch) => {
+    const anchorPreview: SignageStop = {
+      stationId: branch.anchorStationId,
+      name: branch.anchorStationName,
+      seq: 0,
+      isTerminal: false,
+      transfers: []
+    };
+    const chain = [anchorPreview, ...branch.stops];
+    const bBaseStep = Math.min(stepX, 82);
+    const relXs = computeElasticStopXs(
+      chain,
+      0,
+      bBaseStep,
+      3,
+      pillFontSize,
+      PILL_MIN_HORIZONTAL_GAP
+    );
+    const bMaxNameLen = Math.max(3, ...chain.map((s) => s.name.length));
+    const headroom = Math.min(104, Math.max(66, Math.round(bMaxNameLen * 10 + 24)));
+    const bMaxXferRows = Math.max(0, ...branch.stops.map((s) => transferRowCount(s, 3)));
+    const footroom = bMaxXferRows > 0 ? 18 + bMaxXferRows * (pillH + pillGap) + 14 : 28;
+    const lastStop = branch.stops[branch.stops.length - 1] || anchorPreview;
+    const rightExtent =
+      (relXs[relXs.length - 1] ?? 0) +
+      Math.max(
+        96,
+        Math.round(estimateLabelWidth(lastStop.name, 12.5) * 0.85 + 42),
+        Math.ceil(maxStopPillWidth(lastStop, 3, pillFontSize) / 2 + 38)
+      );
+    return { branch, anchorPreview, headroom, footroom, relXs, rightExtent };
+  });
+
+  const maxBranchNeededWidth =
+    posterBranches.length > 0
+      ? Math.max(...posterBranches.map((b) => padLeft + 18 + b.rightExtent))
+      : 0;
+  const width = Math.max(980, Math.round(Math.max(rawWidth, maxBranchNeededWidth)));
   const extraW = width - rawWidth;
   const rowLeftX = padLeft + extraW / 2;
   const rowRightX = rowLeftX + contentSpan;
 
   const firstRailY = headerH + labelHeadroom + 22;
-
-  const branchBlockH = model.branches.length > 0 ? model.branches.length * 145 + 32 : 0;
   const lastRailY = firstRailY + (rows.length - 1) * rowBlockH;
-  const height = Math.round(lastRailY + transferFootroom + branchBlockH + footerH + 16);
+
+  let totalBranchSectionH = 0;
+  posterBranches.forEach((pb, idx) => {
+    totalBranchSectionH += (idx === 0 ? 28 : 20) + pb.headroom + pb.footroom;
+  });
+  const height = Math.round(
+    lastRailY + posterTransferFootroom + totalBranchSectionH + footerH + 18
+  );
 
   const { head, foot } = renderHeaderAndFooter(width, height);
   const body: string[] = [];
@@ -760,8 +1751,8 @@ export function buildLineSignageSvg(
           transfers: stop.transfers,
           maxShown: 3,
           pillFontSize,
-          pillH: 19,
-          pillGap: 4,
+          pillH,
+          pillGap,
           tickLen: 16,
           tickColor,
           moreBg: chipBg,
@@ -783,29 +1774,43 @@ export function buildLineSignageSvg(
     });
   });
 
-  // Render branches section cleanly at the bottom of poster if any
-  if (model.branches.length > 0) {
-    let by = lastRailY + transferFootroom + 42;
-    model.branches.forEach((branch) => {
-      const bStep = Math.min(stepX, Math.max(66, (rowRightX - rowLeftX) / Math.max(1, branch.stops.length)));
+  // Render branches cleanly at the bottom of poster with visual anchor node (no redundant text caption)
+  if (posterBranches.length > 0) {
+    let cursorY = lastRailY + posterTransferFootroom;
+    posterBranches.forEach((pb, bIdx) => {
+      const dividerY = cursorY + (bIdx === 0 ? 12 : 8);
+      const by = dividerY + pb.headroom + 10;
       const bx0 = rowLeftX + 18;
-      const bx1 = bx0 + Math.max(0, branch.stops.length - 1) * bStep;
+      const bx1 = bx0 + (pb.relXs[pb.relXs.length - 1] ?? 0);
       body.push(
-        `<line x1="36" y1="${by - 62}" x2="${width - 36}" y2="${by - 62}" stroke="${border}" stroke-dasharray="4 4"/>`,
-        `<text x="36" y="${by - 40}" font-size="12" font-weight="700" fill="${textSub}">${isEn ? `Branch from ${branch.anchorStationName}` : `支线 · 自「${branch.anchorStationName}」分岔`}</text>`,
-        `<line x1="${bx0}" y1="${by}" x2="${bx1}" y2="${by}" stroke="${escapeXml(lineColor)}" stroke-width="8" stroke-linecap="round"/>`
+        `<line x1="36" y1="${dividerY.toFixed(1)}" x2="${width - 36}" y2="${dividerY.toFixed(1)}" stroke="${border}" stroke-dasharray="4 4"/>`,
+        `<path d="M ${(bx0 - 20).toFixed(1)} ${(by - 20).toFixed(1)} L ${bx0.toFixed(1)} ${by.toFixed(1)}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="4" stroke-dasharray="4 4" stroke-linecap="round" opacity="0.55"/>`,
+        `<line x1="${bx0.toFixed(1)}" y1="${by.toFixed(1)}" x2="${bx1.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${escapeXml(lineColor)}" stroke-width="8" stroke-linecap="round"/>`,
+        ...renderStopNodeSvg({
+          x: bx0,
+          y: by,
+          stop: pb.anchorPreview,
+          lineColor,
+          bg,
+          ringInk,
+          textMain,
+          nameFontSize: 12.5,
+          nameAngleDeg: -36,
+          nameOffsetY: 16,
+          isAnchorPreview: true
+        })
       );
-      branch.stops.forEach((stop, idx) => {
-        const sx = bx0 + idx * bStep;
+      pb.branch.stops.forEach((stop, idx) => {
+        const sx = bx0 + pb.relXs[idx + 1];
         body.push(
           ...renderTransferPillsSvg({
             x: sx,
             railY: by,
             transfers: stop.transfers,
             maxShown: 3,
-            pillFontSize: 10,
-            pillH: 18,
-            pillGap: 4,
+            pillFontSize,
+            pillH,
+            pillGap,
             tickLen: 15,
             tickColor,
             moreBg: chipBg,
@@ -825,7 +1830,7 @@ export function buildLineSignageSvg(
           })
         );
       });
-      by += 145;
+      cursorY = by + pb.footroom;
     });
   }
 
