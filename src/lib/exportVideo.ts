@@ -234,6 +234,132 @@ function smoothTrackArray(src: Float64Array, radius: number, passes = 3): Float6
   return curr;
 }
 
+export interface VideoVisualMetricsInput {
+  plainMapScale: number;
+  uiScale: number;
+  isAmapVideo: boolean;
+  isPortrait: boolean;
+  width: number;
+  height: number;
+  realStationCount: number;
+  interchangeCount: number;
+  /** 1× 总览下换乘站（或全站）最近邻屏幕距离的 P25（已按 uiScale 归一至 1080p 基准） */
+  screenSpacingP25: number;
+  baseFontSize: number;
+  baseFontWeight: number;
+  preset: {
+    lineWidth: number;
+    normalStationRadius: number;
+    normalStationStrokeWidth: number;
+    interchangeRadius: number;
+    interchangeInnerRadius: number;
+    interchangeStrokeWidth: number;
+    lineLabelFontSize: number;
+  };
+}
+
+export interface VideoVisualMetrics {
+  /** 线网密度归一化系数：0（≤24站小城）→ 1（千站超大都市圈） */
+  densityT: number;
+  /** 1× 总览基础线宽系数（已含 uiScale） */
+  lineBaseScale: number;
+  /** 1× 总览基础站点/换乘节点系数（已含 uiScale） */
+  nodeBaseScale: number;
+  /** 1× 总览基准站名字号（px，已含 uiScale） */
+  labelFontSizeBase: number;
+  /** 站名字重（密集都市圈收至 600，减少墨黑压迫感） */
+  labelFontWeight: number;
+  /** 站名碰撞避让水平/垂直呼吸边距（px，已含 uiScale） */
+  labelPadX: number;
+  labelPadY: number;
+  /** 1× 总览线路端点胶囊基准字号（px，已含 uiScale） */
+  pillFontSizeBase: number;
+  lineScaleAt: (camRatio: number) => number;
+  nodeScaleAt: (camRatio: number) => number;
+  labelFontScaleAt: (camRatio: number) => number;
+  pillFontScaleAt: (camRatio: number) => number;
+}
+
+/**
+ * 视频渲染三通道密度自适应缩放定律：
+ * - 线宽、车站/换乘节点、站名字号各自独立控制，避免大线网「细线配巨环」或镜头推近时换乘环线性膨胀至 40–80px；
+ * - 结合换乘站实际屏幕最近邻间距 P25 动态封顶节点尺寸，显著消除都市圈总览下的换乘撞环；
+ * - 站名字号与避让留白随线网规模自适应降噪，让彩色线网骨架始终保持通透呼吸感。
+ */
+export function computeVideoVisualMetrics(input: VideoVisualMetricsInput): VideoVisualMetrics {
+  const {
+    plainMapScale,
+    uiScale,
+    isAmapVideo,
+    isPortrait,
+    width,
+    height,
+    realStationCount,
+    interchangeCount,
+    screenSpacingP25,
+    baseFontSize,
+    baseFontWeight,
+    preset
+  } = input;
+
+  const safeUi = Math.max(0.5, uiScale);
+  const densityT =
+    realStationCount <= 24 ? 0 : clamp(Math.log10(realStationCount / 24) / Math.log10(1100 / 24), 0, 1);
+  const portraitDamp = isPortrait && densityT > 0.35 ? 0.92 : 1;
+  const normMapScale = plainMapScale / safeUi;
+
+  // 1. 线路描边：总览保持清晰骨架，推近温和增长（给平行共线留出呼吸隙）
+  const rawLineScale = isAmapVideo
+    ? clamp(Math.min(width, height) / 960, 0.52, 0.96)
+    : clamp(normMapScale, 0.44, 0.96);
+  const lineBaseScale = clamp(rawLineScale * (1 - densityT * 0.1) * portraitDamp, 0.42, 0.96) * uiScale;
+
+  // 2. 站点与换乘圆环：受规模阻尼 + 换乘最近邻物理间距双重约束，推近采用次线性阻尼（^0.34）
+  const rawNodeScale = isAmapVideo
+    ? clamp(Math.min(width, height) / 980, 0.46, 0.82)
+    : clamp(normMapScale, 0.38, 0.8);
+  const nodeCountDamp = 1 - densityT * 0.22;
+  const baseIcOuterDia = Math.max(12, preset.interchangeRadius * 2 + preset.interchangeStrokeWidth);
+  const spacingCapScale =
+    interchangeCount >= 6 && Number.isFinite(screenSpacingP25) && screenSpacingP25 > 0
+      ? clamp(screenSpacingP25 * 0.74, 5.6, 17.5) / baseIcOuterDia
+      : 0.8;
+  const nodeBaseScale =
+    clamp(Math.min(rawNodeScale * nodeCountDamp, spacingCapScale) * portraitDamp, 0.25, 0.8) * uiScale;
+
+  // 3. 站名字号与呼吸避让边距：都市圈总览收小字号与字重、加大留白，推近后温和放大并渐进解锁次级站
+  const fontDensityFactor = 1 - densityT * 0.25;
+  const portraitFontFactor = isPortrait && densityT > 0.3 ? 0.94 : 1;
+  const labelFontSizeBase = Math.max(
+    Math.round(9 * uiScale),
+    Math.round(baseFontSize * fontDensityFactor * portraitFontFactor * Math.max(0.75, uiScale))
+  );
+  const labelFontWeight = densityT >= 0.35 ? Math.min(baseFontWeight, 600) : baseFontWeight;
+  const labelPadX = Math.round((4.5 + densityT * 10.5) * uiScale);
+  const labelPadY = Math.round((4 + densityT * 7.5) * uiScale);
+
+  // 4. 线路首末站胶囊：略低于站名视觉抢戏度，保持克制
+  const pillFontSizeBase = Math.max(
+    Math.round(8.5 * uiScale),
+    Math.round(preset.lineLabelFontSize * (0.9 - densityT * 0.14) * Math.max(0.75, uiScale))
+  );
+
+  return {
+    densityT,
+    lineBaseScale,
+    nodeBaseScale,
+    labelFontSizeBase,
+    labelFontWeight,
+    labelPadX,
+    labelPadY,
+    pillFontSizeBase,
+    lineScaleAt: (camRatio: number) => lineBaseScale * clamp(Math.pow(Math.max(0.01, camRatio), 0.58), 0.85, 1.85),
+    nodeScaleAt: (camRatio: number) => nodeBaseScale * clamp(Math.pow(Math.max(0.01, camRatio), 0.34), 0.86, 1.48),
+    labelFontScaleAt: (camRatio: number) => clamp(Math.pow(Math.max(0.01, camRatio), 0.28), 0.9, 1.24),
+    pillFontScaleAt: (camRatio: number) => clamp(Math.pow(Math.max(0.01, camRatio), 0.26), 0.9, 1.24)
+  };
+}
+
 export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRenderer {
   const {
     segments,
@@ -353,9 +479,6 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     (height - padTop - padBottom) / mapHeight,
     2.2 * uiScale
   );
-  const mapScale = isAmapVideo
-    ? Math.max(0.68, Math.min(1.35, Math.min(width, height) / 760))
-    : Math.max(0.55, Math.min(1.35, plainMapScale));
 
   const verticalBiasWorld = isAmapVideo ? 0 : ((padBottom - padTop) * 0.34) / Math.max(0.05, plainMapScale);
   const defaultCamera = isAmapVideo && amapPlan
@@ -377,10 +500,50 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
   const toCanvasPoint = (station: Station) => worldToCanvas(stationWorld(station));
   const toFitAllCanvasPoint = (station: Station) => worldToCanvasFitAll(stationWorld(station));
 
+  // 计算 1× 总览视图下换乘站（不足 6 座时回退全站）最近邻屏幕间距 P25，驱动节点与站名密度自适应
+  const realStations = allStations.filter((st) => !isJunctionStation(st));
+  const interchangeStations = realStations.filter((st) => (stationLineCounts[st.id] || 0) > 1);
+  const spacingPool = interchangeStations.length >= 6 ? interchangeStations : realStations.slice(0, 240);
+  let screenSpacingP25 = Infinity;
+  if (spacingPool.length >= 2) {
+    const pts = spacingPool.map((st) => toFitAllCanvasPoint(st));
+    const normDiv = Math.max(0.5, uiScale);
+    const nnDists: number[] = [];
+    for (let i = 0; i < pts.length; i += 1) {
+      let best = Infinity;
+      const a = pts[i];
+      for (let j = 0; j < pts.length; j += 1) {
+        if (i === j) continue;
+        const d = Math.hypot(a.x - pts[j].x, a.y - pts[j].y);
+        if (d < best) best = d;
+      }
+      if (Number.isFinite(best)) nnDists.push(best / normDiv);
+    }
+    if (nnDists.length > 0) {
+      nnDists.sort((a, b) => a - b);
+      screenSpacingP25 = nnDists[Math.floor(nnDists.length * 0.25)];
+    }
+  }
+
+  const visualMetrics = computeVideoVisualMetrics({
+    plainMapScale,
+    uiScale,
+    isAmapVideo,
+    isPortrait,
+    width,
+    height,
+    realStationCount: realStations.length,
+    interchangeCount: interchangeStations.length,
+    screenSpacingP25,
+    baseFontSize: settings.dotLabelStyle.fontSize,
+    baseFontWeight: settings.dotLabelStyle.fontWeight,
+    preset
+  });
+
   const lineOrderMap = new Map<string, number>();
   allLines.forEach((line, index) => lineOrderMap.set(line.id, index));
   const videoParallelGapWorld =
-    (Math.max(8.8, preset.lineWidth + 4) * mapScale) / Math.max(0.15, defaultCamera.scale);
+    (Math.max(6.2, preset.lineWidth + 2.6) * visualMetrics.lineBaseScale) / Math.max(0.08, defaultCamera.scale);
   const videoParallelLayout = computeNetworkParallelLayout({
     sections: allSections
       .filter((sec) => stationById.has(sec.startStationId) && stationById.has(sec.endStationId))
@@ -512,8 +675,9 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     (lineTerminalIds.has(station.id) ? 60 : 0) +
     (segmentEndpointIds.has(station.id) ? 25 : 0);
 
-  const labelFontSizeBase = Math.round(settings.dotLabelStyle.fontSize * Math.max(0.9, uiScale));
-  const labelFontBase = `${settings.dotLabelStyle.fontWeight} ${labelFontSizeBase}px ${SANS_STACK}`;
+  const labelFontSizeBase = visualMetrics.labelFontSizeBase;
+  const labelFontWeight = visualMetrics.labelFontWeight;
+  const labelFontBase = `${labelFontWeight} ${labelFontSizeBase}px ${SANS_STACK}`;
   const stationTextWidths = new Map<string, number>();
   const stationTextWidth = (station: Station) => {
     let measured = stationTextWidths.get(station.id);
@@ -523,18 +687,19 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     }
     return measured;
   };
-  // 站名字号随镜头推近温和放大（线宽是线性放大），封顶 1.5 倍
-  const labelFontScaleAt = (ratio: number) => clamp(Math.pow(Math.max(0.01, ratio), 0.68), 0.88, 1.5);
-  const stationDotRadius = (station: Station) =>
-    ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) * mapScale;
+  const labelFontScaleAt = visualMetrics.labelFontScaleAt;
+  const stationDotRadiusAt = (station: Station, ratio: number) => {
+    const isIc = (stationLineCounts[station.id] || 0) > 1;
+    const rawR = (isIc ? preset.interchangeRadius : preset.normalStationRadius) * visualMetrics.nodeScaleAt(ratio);
+    return Math.max((isIc ? 2.5 : 1.35) * uiScale, rawR);
+  };
   const LABEL_POSITION_KEYS = ['right', 'left', 'top', 'bottom', 'top-right', 'bottom-right', 'bottom-left', 'top-left'];
-  // 站名框：以车站当前屏幕坐标为锚点，按当前缩放档的字号现算。
-  // 以前是把「总览下的偏移」整体乘镜头倍率，推近以后站名会飘离车站
+  // 站名框：以车站当前屏幕坐标为锚点，按当前缩放档的字号与节点半径现算
   const stationLabelBox = (station: Station, px: number, py: number, dir: number, ratio: number): RectBox => {
     const k = labelFontScaleAt(ratio);
-    const w = stationTextWidth(station) * k + 10 * k;
-    const h = labelFontSizeBase * k + 6 * k;
-    const d = stationDotRadius(station) * ratio + 7 * k;
+    const w = stationTextWidth(station) * k + 8 * k * Math.max(0.75, uiScale);
+    const h = labelFontSizeBase * k + 5 * k * Math.max(0.75, uiScale);
+    const d = stationDotRadiusAt(station, ratio) + (4.5 + 1.5 * k) * Math.max(0.75, uiScale);
     const dd = d * 0.78;
     switch (dir) {
       case 0:
@@ -981,7 +1146,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
   const labelLevels: number[] = [1];
   const labelTiers = (() => {
     const tiers = new Map<string, LabelTier>();
-    const isPaper = settings.labelDensity !== 'adaptive' && settings.labelDensity !== 'key';
+    // 仅在小型方案（≤24 站）下「海报固定」才全显；中大型线网即使未切 adaptive 也强制启用避让防叠字
+    const isPaper = settings.labelDensity !== 'adaptive' && settings.labelDensity !== 'key' && realStations.length <= 24;
     let maxRatio = 1;
     for (let f = 0; f < totalFrames; f += 1) {
       maxRatio = Math.max(maxRatio, Math.exp(smoothLogS[f]) / Math.max(0.02, defaultCamera.scale));
@@ -997,12 +1163,6 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       .map((st, order) => ({ st, order, priority: labelPriority(st) }))
       .sort((a, b) => b.priority - a.priority || a.order - b.order)
       .map((entry) => entry.st);
-    const hubIds = new Set(
-      eligible
-        .filter((st) => (stationLineCounts[st.id] || 0) >= 3)
-        .slice(0, 10)
-        .map((st) => st.id)
-    );
     const fitAll = new Map(allStations.map((st) => [st.id, toFitAllCanvasPoint(st)]));
     const linePolylines = Array.from(sectionPoints.values()).map((pts) => pts.map((pt) => worldToCanvasFitAll(pt)));
     const minVisibleFrames = Math.round(fps * 1.2);
@@ -1081,22 +1241,28 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       };
     };
 
-    const pad = 2;
+    const padLabelX = visualMetrics.labelPadX;
+    const padLabelY = visualMetrics.labelPadY;
     labelLevels.forEach((ratio, levelIdx) => {
       const boxAt = (st: Station, dir: number): RectBox => {
         const p = fitAll.get(st.id)!;
         const b = stationLabelBox(st, p.x * ratio, p.y * ratio, dir, ratio);
-        return { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 };
+        return {
+          x: b.x - padLabelX,
+          y: b.y - padLabelY,
+          width: b.width + padLabelX * 2,
+          height: b.height + padLabelY * 2
+        };
       };
       const labelGrid = makeTimedGrid();
       const dotGrid = makeTimedGrid();
       allStations.forEach((st) => {
         if (isJunctionStation(st)) return;
         const p = fitAll.get(st.id)!;
-        const r = stationDotRadius(st) * ratio + 3;
+        const r = stationDotRadiusAt(st, ratio) + 3.2 * Math.max(0.75, uiScale);
         dotGrid.add({ x: p.x * ratio - r, y: p.y * ratio - r, width: r * 2, height: r * 2 }, st.id, arrivalOf(st.id), Infinity);
       });
-      const linePointsIn = isPaper ? null : makeLinePointCounter(ratio);
+      const linePointsIn = makeLinePointCounter(ratio);
       // 粗档已放下的站名先按原方向、原时段占位：推近到本档时它们必须照样显示，且不跳位
       const carried = new Map<string, TimedBox>();
       if (levelIdx > 0) {
@@ -1115,10 +1281,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           const box = boxAt(st, existing.dir);
           const labelHit = labelGrid.firstConflict(box, from, st.id);
           const dotHit = dotGrid.firstConflict(box, from, st.id);
-          const until = Math.max(
-            existing.until[levelIdx - 1],
-            hubIds.has(st.id) ? labelHit.at : Math.min(labelHit.at, dotHit.at)
-          );
+          const until = Math.max(existing.until[levelIdx - 1], Math.min(labelHit.at, dotHit.at));
           existing.until[levelIdx] = until;
           item.until = until;
           return;
@@ -1134,10 +1297,10 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           let score = order * 1.5;
           if (isPaper) {
             score += (labelHit.overlapsNow + dotHit.overlapsNow) * 80;
+            score += Math.min(40, linePointsIn(box) * 3);
           } else {
-            until = hubIds.has(st.id) ? labelHit.at : Math.min(labelHit.at, dotHit.at);
-            if (hubIds.has(st.id)) score += dotHit.overlapsNow * 50;
-            score += Math.min(40, (linePointsIn ? linePointsIn(box) : 0) * 3);
+            until = Math.min(labelHit.at, dotHit.at);
+            score += Math.min(40, linePointsIn(box) * 3);
           }
           if (until - from < minVisibleFrames) continue;
           // 显示得越久越好（每秒折合 3 分），其次方位顺序与压线少
@@ -1326,7 +1489,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     const drawCometFront = (metrics: ReturnType<typeof getPathMetrics>, currentDist: number, color: string) => {
       const tipWorld = getPointAtDistance(metrics, currentDist);
       const tip = worldToCanvas(tipWorld);
-      const baseLw = preset.lineWidth * mapScale * camRatio;
+      const baseLw = Math.max(1.5 * uiScale, preset.lineWidth * visualMetrics.lineScaleAt(camRatio));
       const tailLenWorld = Math.min(currentDist, (44 * uiScale) / Math.max(0.12, camera.scale));
 
       if (tailLenWorld > 0.5) {
@@ -1400,7 +1563,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
 
       const firstArr = activeArrivals[0];
       const popScale = isActive ? outBack((evalFrame - firstArr.frame) / popSpanFrames) : 0.88;
-      const stationScale = mapScale * camRatio * Math.max(0.05, popScale);
+      const nodeScale = visualMetrics.nodeScaleAt(camRatio);
+      const stationScale = nodeScale * Math.max(0.05, popScale);
       const fallbackColor = colors[0] || mutedStationStroke;
 
       ctx.save();
@@ -1410,11 +1574,11 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         if (firstElapsed >= 0 && firstElapsed <= popSpanFrames * 1.25) {
           const u = firstElapsed / (popSpanFrames * 1.25);
           ctx.save();
-          ctx.globalAlpha = 0.36 * (1 - u);
+          ctx.globalAlpha = 0.34 * (1 - u);
           ctx.strokeStyle = firstArr.color;
-          ctx.lineWidth = Math.max(1.5, 2.6 * mapScale * camRatio);
+          ctx.lineWidth = Math.max(1.2 * uiScale, 2.2 * nodeScale);
           ctx.beginPath();
-          ctx.arc(point.x, point.y, (preset.normalStationRadius + 3 + outCubic(u) * 15) * mapScale * camRatio, 0, Math.PI * 2);
+          ctx.arc(point.x, point.y, (preset.normalStationRadius + 2.5 + outCubic(u) * 12) * nodeScale, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -1426,11 +1590,11 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         if (icElapsed >= 0 && icElapsed <= icRippleFrames) {
           const u = icElapsed / icRippleFrames;
           ctx.save();
-          ctx.globalAlpha = 0.52 * (1 - u);
+          ctx.globalAlpha = 0.48 * (1 - u);
           ctx.strokeStyle = activeArrivals[1].color;
-          ctx.lineWidth = Math.max(2, 3.4 * mapScale * camRatio * (1 - u * 0.4));
+          ctx.lineWidth = Math.max(1.5 * uiScale, 2.8 * nodeScale * (1 - u * 0.4));
           ctx.beginPath();
-          ctx.arc(point.x, point.y, (preset.interchangeRadius + 4 + outCubic(u) * 24) * mapScale * camRatio, 0, Math.PI * 2);
+          ctx.arc(point.x, point.y, (preset.interchangeRadius + 3.5 + outCubic(u) * 18) * nodeScale, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -1439,8 +1603,11 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       if (isInterchange) {
         const icMorph = outBack((evalFrame - activeArrivals[1].frame) / popSpanFrames);
         const plan = planInterchange(preset.interchangeShape, preset.interchangeOuterStroke, colors);
-        const r = lerp(preset.normalStationRadius, preset.interchangeRadius, clamp(icMorph, 0, 1.16)) * mapScale * camRatio;
-        const ringW = preset.interchangeStrokeWidth * mapScale * camRatio;
+        const r = Math.max(
+          2.5 * uiScale,
+          lerp(preset.normalStationRadius, preset.interchangeRadius, clamp(icMorph, 0, 1.16)) * nodeScale
+        );
+        const ringW = Math.max(0.85 * uiScale, preset.interchangeStrokeWidth * nodeScale);
 
         if (plan.shape === 'curvedArrows') {
           const innerR = r * 0.42;
@@ -1473,17 +1640,23 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
-          ctx.lineWidth = ringW * 0.5;
+          ctx.lineWidth = Math.max(0.55 * uiScale, ringW * 0.5);
           ctx.beginPath();
-          ctx.arc(point.x, point.y, preset.interchangeInnerRadius * mapScale * camRatio, 0, Math.PI * 2);
+          ctx.arc(
+            point.x,
+            point.y,
+            Math.max(1.1 * uiScale, preset.interchangeInnerRadius * nodeScale),
+            0,
+            Math.PI * 2
+          );
           ctx.stroke();
         }
         ctx.restore();
         return;
       }
 
-      const r = preset.normalStationRadius * stationScale;
-      const sw = preset.normalStationStrokeWidth * stationScale;
+      const r = Math.max(1.35 * uiScale, preset.normalStationRadius * stationScale);
+      const sw = Math.max(0.7 * uiScale, preset.normalStationStrokeWidth * stationScale);
       if (!isActive) {
         ctx.globalAlpha = 0.52;
         ctx.fillStyle = mutedStationFill;
@@ -1499,7 +1672,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         ctx.lineWidth = sw;
       }
       ctx.beginPath();
-      ctx.arc(point.x, point.y, Math.max(1.2, r), 0, Math.PI * 2);
+      ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -1518,10 +1691,10 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
 
       ctx.save();
       ctx.globalAlpha = finalAlpha;
-      ctx.font = `${settings.dotLabelStyle.fontWeight} ${scaledFontPx}px ${SANS_STACK}`;
+      ctx.font = `${labelFontWeight} ${scaledFontPx}px ${SANS_STACK}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = (usesDarkVideoSurface ? 4.2 : 4.8) * Math.max(0.9, uiScale);
+      ctx.lineWidth = clamp(scaledFontPx * (usesDarkVideoSurface ? 0.28 : 0.3), 2.4 * uiScale, 3.8 * uiScale);
       ctx.lineJoin = 'round';
       ctx.strokeStyle = textHalo;
       ctx.strokeText(station.name, textX, textY);
@@ -1544,11 +1717,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         .filter((station) => !isJunctionStation(station))
         .map((station) => {
           const point = toCanvasPoint(station);
-          const radius =
-            ((stationLineCounts[station.id] || 0) > 1 ? preset.interchangeRadius : preset.normalStationRadius) *
-              mapScale *
-              camRatio +
-            8;
+          const radius = stationDotRadiusAt(station, camRatio) + 6 * uiScale;
           return { x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2 };
         });
       occupied.push(...majorLabelBoxes);
@@ -1559,7 +1728,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         width: isPortrait ? width : Math.round(780 * uiScale),
         height: height
       });
-      const pillFontPx = Math.round(preset.lineLabelFontSize * Math.max(0.86, uiScale) * Math.pow(camRatio, 0.52));
+      const pillFontPx = Math.round(visualMetrics.pillFontSizeBase * visualMetrics.pillFontScaleAt(camRatio));
       const fadeFrames = Math.max(1, fps * 0.45);
 
       allLines.forEach((line) => {
@@ -1578,8 +1747,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         if (ordered.length < 2) return;
         const label = line.name;
         ctx.font = `700 ${pillFontPx}px ${SANS_STACK}`;
-        const labelWidth = Math.max(52 * uiScale, ctx.measureText(label).width + 18 * uiScale);
-        const labelHeight = pillFontPx + 11 * uiScale;
+        const labelWidth = Math.max(42 * uiScale, ctx.measureText(label).width + 13 * uiScale);
+        const labelHeight = pillFontPx + 8 * uiScale;
         const terminalPairs = [
           { terminal: ordered[0], neighbor: ordered[1], preference: 0 },
           { terminal: ordered[ordered.length - 1], neighbor: ordered[ordered.length - 2], preference: 4 }
@@ -1594,10 +1763,10 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
             const len = Math.hypot(dx, dy) || 1;
             const outward = { x: dx / len, y: dy / len };
             const normal = { x: -outward.y, y: outward.x };
-            const baseDistance = Math.max(24 * uiScale, preset.interchangeRadius * mapScale * camRatio + 16 * uiScale);
+            const baseDistance = Math.max(16 * uiScale, stationDotRadiusAt(terminal, camRatio) + 12 * uiScale);
             return [0, 1].flatMap((ring) => {
-              const along = baseDistance + ring * (labelHeight + 6 * uiScale);
-              return [0, labelHeight + 8, -(labelHeight + 8)].map((sideOffset, index) => {
+              const along = baseDistance + ring * (labelHeight + 5 * uiScale);
+              return [0, labelHeight + 6, -(labelHeight + 6)].map((sideOffset, index) => {
                 const centerX = terminalPoint.x + outward.x * (along + labelWidth / 2) + normal.x * sideOffset;
                 const centerY = terminalPoint.y + outward.y * (along + labelHeight / 2) + normal.y * sideOffset;
                 return {
@@ -1629,7 +1798,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         roundRect(ctx, best.x, best.y, best.width, best.height, best.height / 2);
         ctx.fillStyle = usesDarkVideoSurface ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.94)';
         ctx.strokeStyle = line.color;
-        ctx.lineWidth = Math.max(1.6, 2 * uiScale);
+        ctx.lineWidth = Math.max(1.3 * uiScale, 1.6 * uiScale);
         ctx.fill();
         ctx.stroke();
         ctx.font = `700 ${pillFontPx}px ${SANS_STACK}`;
@@ -1645,8 +1814,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     // 绘制指定时间帧的完整线网空间场景，并返回实时累计指标（供左下角滚轮计数器使用）
     const renderNetworkAtFrame = (evalFrame: number, introPreview = false, overlayOnly = false) => {
       if (!overlayOnly) drawBackdrop();
-      const baseLw = preset.lineWidth * mapScale * camRatio;
-      const casingLw = baseLw + Math.max(2.2, 3.2 * uiScale * camRatio);
+      const baseLw = Math.max(1.5 * uiScale, preset.lineWidth * visualMetrics.lineScaleAt(camRatio));
+      const casingLw = baseLw + Math.max(1.8 * uiScale, 2.4 * uiScale * clamp(Math.pow(camRatio, 0.45), 0.85, 1.5));
 
       // 1. 远期规划/在建虚线底轨（简办风）
       if (unopenedStyle === 'ghost' && !overlayOnly) {
