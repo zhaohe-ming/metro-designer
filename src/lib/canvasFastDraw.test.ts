@@ -185,7 +185,7 @@ describe('canvasFastDraw', () => {
     expect(panned.calls.some((c) => c.op === 'fillText' && c.args[0] === '远方站')).toBe(true);
   });
 
-  test('zooming out reveals full network in one frame and suppresses unreadable micro-labels', () => {
+  test('zooming out reveals full network in one frame and keeps labels visible at overview scales', () => {
     const scene = makeBaseScene();
     const zoomedOut = createMockCanvas2DContext();
     const stats = drawFastNetworkToCanvas2D(zoomedOut.ctx, scene, {
@@ -209,7 +209,7 @@ describe('canvasFastDraw', () => {
     expect(blueStroke).toBeDefined();
     expect(Number(blueStroke!.args[1])).toBeCloseTo(Number(redStroke!.args[1]) * 1.18, 4);
 
-    // Extreme paper-mode zoom-out where screen font size < 3.5px skips station labels cleanly
+    // Even at 10% overview zoom (e.g. GBA / Tokyo fitView) in paper mode, labels must stay visible just like Konva
     const paperScene: FastNetworkScene = {
       ...scene,
       style: { ...scene.style, labelDensity: 'paper', stationShape: 'solid' }
@@ -224,7 +224,7 @@ describe('canvasFastDraw', () => {
     });
     expect(tinyStats.drawnSegments).toBe(3);
     expect(tinyStats.drawnStations).toBe(5);
-    expect(tinyStats.drawnLabels).toBe(0);
+    expect(tinyStats.drawnLabels).toBe(3);
   });
 
   test('handles invalid viewport gracefully without drawing', () => {

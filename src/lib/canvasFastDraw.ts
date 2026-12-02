@@ -237,7 +237,7 @@ export function drawFastNetworkToCanvas2D(
   if (scene.lineBadges.length > 0) {
     const badgeFontSize = style.lineBadgeFontSize * pillRatio;
     const badgeStrokeW = style.lineBadgeStrokeWidth * pillRatio;
-    const drawBadgeText = badgeFontSize * viewport.scale >= 3;
+    const drawBadgeText = badgeFontSize > 0;
     if (drawBadgeText) {
       ctx.font = `${style.lineBadgeFontWeight} ${badgeFontSize}px Arial`;
       ctx.textAlign = 'center';
@@ -395,7 +395,7 @@ export function drawFastNetworkToCanvas2D(
 
   // ==================== Pass 4: Station labels ====================
   const effectiveFontSize = style.fontSize * labelRatio;
-  if (effectiveFontSize * viewport.scale >= 3.5) {
+  if (effectiveFontSize > 0) {
     ctx.font = `${style.fontWeight} ${effectiveFontSize}px Arial`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
