@@ -1926,7 +1926,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             }
                             title="开启后同时铺画上下行（环线同时铺画顺时针内环与逆时针外环）；关闭则为单向环行或单向车"
                           >
-                            {activePattern.bidirectional ? '⇄ 双向对开' : '→ 单向开行'}
+                            {activePattern.bidirectional ? '双向对开' : '单向开行'}
                           </button>
                           <button
                             type="button"
@@ -1949,7 +1949,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             }
                             title="开启后，该交路列车在设有越行配线的车站被后方快车追近时会自动延长停站让行"
                           >
-                            {autoOvertakeOn ? '✓ 自动让行' : '不让行'}
+                            {autoOvertakeOn ? '自动让行' : '不让行'}
                           </button>
                         </div>
 
