@@ -20,9 +20,10 @@ import {
 import { ServiceKinematicsResult, solveServiceKinematics } from './kinematics';
 import {
   buildOrderedLineSteps,
-  createAllSubCorridorPatternsForLine,
   createLineAllStopPattern,
   createLineExpressPattern,
+  createMissingLocalPatternsForNetwork,
+  findLinesMissingLocalPattern,
   listLineRouteVariants,
   reconcileProOps
 } from './reconcile';
@@ -646,24 +647,45 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     ]
   );
 
+  const missingLocalLines = useMemo(
+    () => findLinesMissingLocalPattern(graph, reconciledState.proOps.servicePatterns),
+    [graph, reconciledState.proOps.servicePatterns]
+  );
+
   // ==================== 业务操作动作 ====================
 
   const handleBootstrapAllLinesLocal = () => {
-    const created: ProServicePattern[] = [];
-    lines.forEach((line) => {
-      created.push(...createAllSubCorridorPatternsForLine(graph, line.id));
-    });
+    const hadExisting = reconciledState.proOps.servicePatterns.length > 0;
+    const { patterns: created, coveredLineCount } = createMissingLocalPatternsForNetwork(
+      graph,
+      reconciledState.proOps.servicePatterns
+    );
     if (created.length === 0) {
-      message.warning('当前线网还没有已连接的区间，请先在「线网绘制」中连接至少两个站点');
+      if (hadExisting) {
+        message.info('当前所有已连通线路均已配置普通车交路');
+      } else {
+        message.warning('当前线网还没有已连接的区间，请先在「线网绘制」中连接至少两个站点');
+      }
       return;
     }
+    const firstSectionStep = created[0].routeSteps.find((s) => s.kind === 'section');
+    const firstLineId =
+      firstSectionStep && firstSectionStep.kind === 'section'
+        ? firstSectionStep.lineId
+        : lines[0]?.id || '';
     commitDoc((prev) => ({
       ...prev,
       servicePatterns: [...prev.servicePatterns, ...created]
     }));
-    setSelectedPatternId(created[0].id);
-    setCorridorLineId(lines[0]?.id || '');
-    message.success(`已为全网各主支线及区段生成 ${created.length} 条普通车交路`);
+    if (!hadExisting) {
+      setSelectedPatternId(created[0].id);
+      setCorridorLineId(firstLineId);
+      message.success(`已为全网各主支线及区段生成 ${created.length} 条普通车交路`);
+    } else {
+      setSelectedPatternId((prev) => prev || created[0].id);
+      setCorridorLineId((prev) => prev || firstLineId);
+      message.success(`已为其余 ${coveredLineCount} 条线路补齐 ${created.length} 条普通车交路`);
+    }
   };
 
   const handleAddLocalPattern = () => {
@@ -1728,6 +1750,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                         + 多段直通
                       </button>
                     </div>
+                    {reconciledState.proOps.servicePatterns.length > 0 && missingLocalLines.length > 0 && (
+                      <button
+                        type="button"
+                        className="pro-btn"
+                        style={{ width: '100%' }}
+                        onClick={handleBootstrapAllLinesLocal}
+                        title="为尚未配置普通车交路的物理线路批量补齐普通车，已配置普通车的线路会自动跳过"
+                      >
+                        一键补齐其余 {missingLocalLines.length} 线普通车
+                      </button>
+                    )}
                   </div>
 
                   {reconciledState.proOps.servicePatterns.length > 0 && (

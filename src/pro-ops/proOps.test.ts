@@ -13,7 +13,9 @@ import {
   createAllSubCorridorPatternsForLine,
   createLineAllStopPattern,
   createLineExpressPattern,
+  createMissingLocalPatternsForNetwork,
   decomposeLineIntoSubCorridors,
+  findLinesMissingLocalPattern,
   reconcileProOps
 } from './reconcile';
 import { buildCorridorDiagramModel, buildServiceDiagramSvg } from './corridorDiagram';
@@ -1402,5 +1404,61 @@ describe('第二阶段：站型模板、方向别复复线、多段直通', () =
       ['B1', false],
       ['B2', true]
     ]);
+  });
+
+  test('一键补齐其余线路普通车：跳过已有普通车的线路与未连线草稿线路，不重复生成', () => {
+    const graph: MapGraph = {
+      stations: [
+        { id: 'S1', name: '甲一', x: 0, y: 0 },
+        { id: 'S2', name: '甲二', x: 100, y: 0 },
+        { id: 'S3', name: '甲三', x: 200, y: 0 },
+        { id: 'T1', name: '乙一', x: 0, y: 100 },
+        { id: 'T2', name: '乙二', x: 100, y: 100 },
+        { id: 'T3', name: '乙三', x: 200, y: 100 },
+        { id: 'U1', name: '丙一', x: 0, y: 200 },
+        { id: 'U2', name: '丙二', x: 100, y: 200 }
+      ],
+      lines: [
+        { id: 'L1', name: '1号线', color: '#e11d48', stationIds: ['S1', 'S2', 'S3'], sectionIds: ['sec_l1_1', 'sec_l1_2'] },
+        { id: 'L2', name: '2号线', color: '#2563eb', stationIds: ['T1', 'T2', 'T3'], sectionIds: ['sec_l2_1', 'sec_l2_2'] },
+        { id: 'L3', name: '3号线', color: '#16a34a', stationIds: ['U1', 'U2'], sectionIds: ['sec_l3_1'] },
+        { id: 'L4', name: '4号线草稿', color: '#9333ea', stationIds: [], sectionIds: [] }
+      ],
+      sections: [
+        { id: 'sec_l1_1', lineId: 'L1', startStationId: 'S1', endStationId: 'S2' },
+        { id: 'sec_l1_2', lineId: 'L1', startStationId: 'S2', endStationId: 'S3' },
+        { id: 'sec_l2_1', lineId: 'L2', startStationId: 'T1', endStationId: 'T2' },
+        { id: 'sec_l2_2', lineId: 'L2', startStationId: 'T2', endStationId: 'T3' },
+        { id: 'sec_l3_1', lineId: 'L3', startStationId: 'U1', endStationId: 'U2' }
+      ]
+    };
+
+    // 初始空交路：3 条已连通线路均缺普通车，未连线草稿 L4 被跳过
+    expect(findLinesMissingLocalPattern(graph, []).map((l) => l.id)).toEqual(['L1', 'L2', 'L3']);
+
+    // L1 已有普通车，L2 只有大站快车，L3 无任何交路
+    const existing = [
+      createLineAllStopPattern(graph, 'L1')!,
+      createLineExpressPattern(graph, 'L2')!
+    ];
+    expect(findLinesMissingLocalPattern(graph, existing).map((l) => l.id)).toEqual(['L2', 'L3']);
+
+    const filled = createMissingLocalPatternsForNetwork(graph, existing);
+    expect(filled.coveredLineCount).toBe(2);
+    expect(filled.patterns).toHaveLength(2);
+    expect(
+      filled.patterns.map((p) => {
+        const first = p.routeSteps.find((st) => st.kind === 'section');
+        return first && first.kind === 'section' ? first.lineId : undefined;
+      })
+    ).toEqual(['L2', 'L3']);
+
+    // 补齐后再次检查：不再缺少任何线路，也不会重复生成
+    const merged = [...existing, ...filled.patterns];
+    expect(findLinesMissingLocalPattern(graph, merged)).toEqual([]);
+    expect(createMissingLocalPatternsForNetwork(graph, merged)).toEqual({
+      patterns: [],
+      coveredLineCount: 0
+    });
   });
 });

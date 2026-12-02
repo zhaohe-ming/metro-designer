@@ -983,6 +983,59 @@ export function createAllSubCorridorPatternsForLine(graph: MapGraph, lineId: str
 }
 
 /**
+ * 找出当前线网中已连通、但尚未配置普通车（category === 'local'）交路的物理线路。
+ */
+export function findLinesMissingLocalPattern(
+  graph: MapGraph,
+  existingPatterns: ProServicePattern[]
+): Line[] {
+  const stationIds = new Set(graph.stations.map((s) => s.id));
+  const connectedLineIds = new Set<string>();
+  graph.sections.forEach((sec) => {
+    if (stationIds.has(sec.startStationId) && stationIds.has(sec.endStationId)) {
+      connectedLineIds.add(sec.lineId);
+    }
+  });
+
+  const coveredLineIds = new Set<string>();
+  existingPatterns.forEach((p) => {
+    if (p.category !== 'local') return;
+    p.routeSteps.forEach((st) => {
+      if (st.kind === 'section') {
+        coveredLineIds.add(st.lineId);
+      }
+    });
+    p.segments?.forEach((sg) => {
+      coveredLineIds.add(sg.lineId);
+    });
+  });
+
+  return graph.lines.filter(
+    (line) => connectedLineIds.has(line.id) && !coveredLineIds.has(line.id)
+  );
+}
+
+/**
+ * 为尚未配置普通车的已连通线路批量补齐普通车交路（已配置普通车的线路自动跳过，不重复生成）。
+ */
+export function createMissingLocalPatternsForNetwork(
+  graph: MapGraph,
+  existingPatterns: ProServicePattern[]
+): { patterns: ProServicePattern[]; coveredLineCount: number } {
+  const missingLines = findLinesMissingLocalPattern(graph, existingPatterns);
+  const patterns: ProServicePattern[] = [];
+  let coveredLineCount = 0;
+  missingLines.forEach((line) => {
+    const created = createAllSubCorridorPatternsForLine(graph, line.id);
+    if (created.length > 0) {
+      coveredLineCount += 1;
+      patterns.push(...created);
+    }
+  });
+  return { patterns, coveredLineCount };
+}
+
+/**
  * 为指定物理线路（或指定主支线/区段变体）生成「大站快车」交路。
  */
 export function createLineExpressPattern(
