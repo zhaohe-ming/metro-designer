@@ -19,6 +19,13 @@ export interface Station {
   y: number;
   lng?: number;
   lat?: number;
+  /**
+   * 真实世界参考坐标（WGS-84）。只用于专业运营测距与视频里程，不参与绘制、也不触发底图切换逻辑。
+   * 轻城市 / 纯画布方案加载时，原有 lng/lat 会转存到这里（画布用「纯画布上仍带 lng/lat」判断刚从地理底图切回，
+   * 需要舒展站距，所以那两个字段在非地理底图下必须为空）。
+   */
+  refLng?: number;
+  refLat?: number;
   note?: string;
   labelPosition?: StationLabelPosition;
   /** 节点类型：'station' 普通车站（默认），'junction' 无站名隐形分岔/合流道岔点（在线路/途经点上引出支线时生成） */

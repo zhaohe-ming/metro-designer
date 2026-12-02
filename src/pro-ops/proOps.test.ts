@@ -1,7 +1,12 @@
 import { DEFAULT_MAP_SETTINGS } from '../types';
 import { insertStationOnSection, MapGraph, reconcileGraph } from '../lib/graphOps';
 import { parseMetroProjectJson, serializeMetroProject } from '../lib/projectFile';
-import { calibrateMetersPerUnitBetweenPoints, computeNetworkMileageSummary, haversineMeters } from './distance';
+import {
+  calibrateMetersPerUnitBetweenPoints,
+  computeNetworkMileageSummary,
+  getSectionDistanceTable,
+  haversineMeters
+} from './distance';
 import { solveServiceKinematics } from './kinematics';
 import {
   buildOrderedLineSteps,
@@ -13,7 +18,13 @@ import {
 } from './reconcile';
 import { buildCorridorDiagramModel, buildServiceDiagramSvg } from './corridorDiagram';
 import {
+  detectTerminalThroughCandidates,
+  reverseServiceSegments,
+  toggleSegmentStopAtStep
+} from './throughService';
+import {
   autoResolveCorridorConflicts,
+  buildReversedServicePattern,
   buildMareyDiagramModel,
   buildMareyDiagramSvg,
   computeLiveTrainSnapshots,
@@ -21,11 +32,17 @@ import {
   solveNetworkTimetable
 } from './timetable';
 import {
+  applyStationType,
+  applyTurnbackMode,
+  cloneProOpsDocument,
   createEmptyProOpsDocument,
   makeCanonicalLinePairKey,
   normalizeProOpsDocument,
   ProOpsDocument,
-  ProServicePattern
+  ProServicePattern,
+  ProServiceSegment,
+  resolveStationCapability,
+  stationCanOvertake
 } from './types';
 
 function createFourStationLinearGraph(): MapGraph {
@@ -840,5 +857,550 @@ describe('Pro Operations Mode Phase 1 Engine & Isolation', () => {
       isGeoMode: false
     });
     expect(autoFixed.remainingConflicts).toBe(0);
+  });
+});
+
+/** 12 站直线：S0 … S11，每站间 60 单位（默认比例尺 1.5km）；第 2 站 S2 与一条短支线换乘，其余均非换乘站 */
+function createLongLineGraph(): MapGraph {
+  const stations = Array.from({ length: 12 }, (_, i) => ({ id: `S${i}`, name: `站${i}`, x: i * 60, y: 0 }));
+  stations.push({ id: 'B1', name: '支线站', x: 120, y: 60 });
+  const sections = Array.from({ length: 11 }, (_, i) => ({ id: `e${i}`, lineId: 'L1', startStationId: `S${i}`, endStationId: `S${i + 1}` }));
+  sections.push({ id: 'b0', lineId: 'L2', startStationId: 'S2', endStationId: 'B1' });
+  return reconcileGraph({
+    stations,
+    sections,
+    lines: [
+      { id: 'L1', name: '1号线', color: '#2563eb', stationIds: stations.slice(0, 12).map((st) => st.id), sectionIds: sections.slice(0, 11).map((e) => e.id) },
+      { id: 'L2', name: '2号线', color: '#16a34a', stationIds: ['S2', 'B1'], sectionIds: ['b0'] }
+    ]
+  });
+}
+
+function solveDoc(graph: MapGraph, doc: ProOpsDocument) {
+  const state = reconcileProOps(graph, doc);
+  const kin = Object.fromEntries(
+    state.proOps.servicePatterns.map((p) => [p.id, solveServiceKinematics(graph, state.proOps, p, state.validations[p.id], false)])
+  );
+  const tt = solveNetworkTimetable({ graph, proOps: state.proOps, validations: state.validations, kinematicsMap: kin, isGeoMode: false });
+  return { state, kin, tt };
+}
+
+describe('里程来源分级与逐列插车求解器', () => {
+  test('车站有经纬度时与底图无关地按真实距离计算；整线全长标定按相对长度分摊，手填区间保持不变', () => {
+    const graph = createFourStationLinearGraph();
+    // 只给 A、B 两站坐标：A-B 按经纬度，其余按画布比例尺
+    const geoGraph: MapGraph = {
+      ...graph,
+      stations: graph.stations.map((st) =>
+        st.id === 's_a' ? { ...st, lng: 121.4, lat: 31.2 } : st.id === 's_b' ? { ...st, lng: 121.41, lat: 31.2 } : st
+      )
+    };
+    const doc = createEmptyProOpsDocument();
+    const t1 = getSectionDistanceTable(geoGraph, doc, false);
+    expect(t1.get('sec_ab')!.source).toBe('geo');
+    expect(t1.get('sec_ab')!.meters).toBeCloseTo(haversineMeters(121.4, 31.2, 121.41, 31.2), -1);
+    expect(t1.get('sec_bc')!.source).toBe('canvas_scale');
+    expect(t1.get('sec_bc')!.meters).toBe(1500);
+
+    // 轻城市 / 纯画布方案加载后坐标转存为参考坐标 refLng/refLat，同样按真实距离计算
+    const refGraph: MapGraph = {
+      ...graph,
+      stations: graph.stations.map((st) =>
+        st.id === 's_c' ? { ...st, refLng: 121.42, refLat: 31.2 } : st.id === 's_d' ? { ...st, refLng: 121.43, refLat: 31.2 } : st
+      )
+    };
+    expect(getSectionDistanceTable(refGraph, createEmptyProOpsDocument(), false).get('sec_cd')!.source).toBe('geo');
+
+    // 关闭「优先用经纬度」后回到画布比例尺
+    const noGeo = { ...createEmptyProOpsDocument(), scaleConfig: { metersPerUnit: 25, useGeoDistanceWhenAvailable: false } };
+    expect(getSectionDistanceTable(geoGraph, noGeo, true).get('sec_ab')!.source).toBe('canvas_scale');
+
+    // 标定 1 号线全长 6km，且 C-D 手填 1000m：其余 5000m 按 A-B / B-C 的相对长度分摊
+    const calibrated = createEmptyProOpsDocument();
+    calibrated.lineSpecs.L1 = {
+      rollingStock: '6B', carCapacity: 1460, maxSpeedKmh: 80, accelMps2: 1, decelMps2: 1.1, turnbackSec: 150, lengthMetersOverride: 6000
+    };
+    calibrated.sectionOverrides.sec_cd = { distanceMetersOverride: 1000 };
+    const t2 = getSectionDistanceTable(geoGraph, calibrated, false);
+    expect(t2.get('sec_cd')!).toEqual({ meters: 1000, source: 'override' });
+    expect(t2.get('sec_ab')!.source).toBe('line_total');
+    expect(t2.get('sec_ab')!.meters + t2.get('sec_bc')!.meters).toBeGreaterThanOrEqual(4999);
+    expect(t2.get('sec_ab')!.meters + t2.get('sec_bc')!.meters).toBeLessThanOrEqual(5001);
+    const summary = computeNetworkMileageSummary(geoGraph, calibrated, false);
+    expect(summary.lines[0].lengthKm).toBeCloseTo(6, 1);
+    expect(summary.lines[0].source).toBe('line_total');
+    expect(summary.lines[0].hasEstimated).toBe(false);
+  });
+
+  test('旧版 lineSpecs.passingLoopStationIds 迁移为车站待避站型，已明确设置的车站不被覆盖', () => {
+    const migrated = normalizeProOpsDocument({
+      lineSpecs: { L1: { rollingStock: '6A', passingLoopStationIds: ['S3', 'S5', 'S7'] } },
+      stationProfiles: { S5: { hasPassingTrack: false }, S7: { dwellSec: 45 } }
+    })!;
+    expect(migrated.stationProfiles.S3?.stationType).toBe('side_2p4t');
+    expect(stationCanOvertake(migrated.stationProfiles.S3)).toBe(true);
+    expect(migrated.stationProfiles.S5?.stationType).toBe('island_1p2t');
+    expect(stationCanOvertake(migrated.stationProfiles.S5)).toBe(false);
+    expect(migrated.stationProfiles.S7).toEqual({ dwellSec: 45, stationType: 'side_2p4t' });
+    expect((migrated.lineSpecs.L1 as any).passingLoopStationIds).toBeUndefined();
+  });
+
+  test('默认大站快车连续越站不超过 3 座，发车间隔为普通车默认间隔的 3 倍', () => {
+    const graph = createLongLineGraph();
+    const express = createLineExpressPattern(graph, 'L1')!;
+    const local = createLineAllStopPattern(graph, 'L1')!;
+    expect(express.headwaySec).toBe(local.headwaySec * 3);
+    let run = 0;
+    let maxRun = 0;
+    express.routeSteps.forEach((st) => {
+      run = st.stopAtEnd ? 0 : run + 1;
+      maxRun = Math.max(maxRun, run);
+    });
+    expect(maxRun).toBeLessThanOrEqual(3);
+    expect(express.routeSteps.find((st) => st.toStationId === 'S2')!.stopAtEnd).toBe(true);
+  });
+
+  test('逐列插车：普通车在越行站给快车让行、同交路后车顺延，始发时刻不被改动；一键消解可达零冲突', () => {
+    const graph = createLongLineGraph();
+    const doc = createEmptyProOpsDocument();
+    const local = createLineAllStopPattern(graph, 'L1')!;
+    const express = createLineExpressPattern(graph, 'L1')!;
+    doc.servicePatterns = [local, express];
+
+    // 没有越行站：快车追上普通车，必须报冲突（不能靠悄悄推迟始发来"消解"）
+    const before = solveDoc(graph, doc);
+    expect(before.tt.conflicts.length).toBeGreaterThan(0);
+    expect(before.tt.bottlenecks.some((b) => b.kind === 'missing_passing_track')).toBe(true);
+
+    const fixed = autoResolveCorridorConflicts({
+      graph,
+      proOps: before.state.proOps,
+      validations: before.state.validations,
+      kinematicsMap: before.kin,
+      targetLineId: 'L1',
+      isGeoMode: false
+    });
+    expect(fixed.addedPassingStationNames.length).toBeGreaterThan(0);
+    expect(fixed.remainingConflicts).toBe(0);
+
+    const after = solveDoc(graph, fixed.nextProOps);
+    expect(after.tt.conflicts).toHaveLength(0);
+    expect(after.tt.overtakes.length).toBeGreaterThan(0);
+    // 让行事件只发生在越行站；所有列车的始发站都没有被追加停站（始发间隔与相位保持用户设定）
+    expect(after.tt.overtakes.every((o) => stationCanOvertake(fixed.nextProOps.stationProfiles[o.stationId]))).toBe(true);
+    after.tt.trains.forEach((train) => expect(train.visits[0].overtakeHoldSec).toBe(0));
+    // 快车从不为普通车让行
+    after.tt.trains
+      .filter((train) => train.patternId === express.id)
+      .forEach((train) => train.visits.forEach((v) => expect(v.overtakeHoldSec).toBe(0)));
+  });
+});
+
+
+describe('第二阶段：站型模板、方向别复复线、多段直通', () => {
+  test('站型迁移：旧越行开关 → 2 面 4 线，旧折返开关 → 站后折返站；未归一化的旧数据按同一口径换算', () => {
+    const migrated = normalizeProOpsDocument({
+      stationProfiles: {
+        P: { hasPassingTrack: true },
+        PT: { hasPassingTrack: true, hasTurnback: true },
+        T: { hasTurnback: true, dwellSec: 40 },
+        OFF: { hasPassingTrack: false },
+        NEW: { stationType: 'through_track', turnbackMode: 'none', hasPassingTrack: false },
+        BAD: { stationType: 'nope', turnbackMode: 'sideways' }
+      }
+    })!;
+    expect(migrated.stationProfiles.P).toEqual({ stationType: 'side_2p4t' });
+    expect(migrated.stationProfiles.PT).toEqual({ stationType: 'side_2p4t', turnbackMode: 'rear' });
+    expect(migrated.stationProfiles.T).toEqual({ stationType: 'terminal_rear', dwellSec: 40 });
+    expect(migrated.stationProfiles.OFF).toEqual({ stationType: 'island_1p2t' });
+    // stationType 优先于旧开关；与模板相同的折返覆盖被去掉
+    expect(migrated.stationProfiles.NEW).toEqual({ stationType: 'through_track' });
+    expect(migrated.stationProfiles.BAD).toBeUndefined();
+    Object.values(migrated.stationProfiles).forEach((prof) => {
+      expect(prof.hasPassingTrack).toBeUndefined();
+      expect(prof.hasTurnback).toBeUndefined();
+    });
+
+    // 能力换算：未归一化的旧对象与迁移后的结果一致
+    const legacyCap = resolveStationCapability({ hasPassingTrack: true, hasTurnback: true });
+    const newCap = resolveStationCapability(migrated.stationProfiles.PT);
+    expect(legacyCap).toEqual(newCap);
+    expect(newCap).toMatchObject({ canOvertake: true, stopTracksPerDirection: 2, turnback: 'rear' });
+    expect(newCap.displayLabel).toBe('2 面 4 线（待避站） · 站后折返');
+    expect(resolveStationCapability(undefined)).toMatchObject({ stationType: 'island_1p2t', canOvertake: false, turnback: 'none' });
+    expect(resolveStationCapability({ stationType: 'through_track' })).toMatchObject({
+      stopTracksPerDirection: 1,
+      hasThroughTrack: true,
+      canOvertake: true
+    });
+    expect(resolveStationCapability({ stationType: 'island_2p4t' }).crossPlatformTransfer).toBe(true);
+
+    // 切换站型保留折返能力；折返方式与模板一致时不写覆盖字段
+    expect(applyStationType({ stationType: 'terminal_rear', dwellSec: 50 }, 'side_2p4t')).toEqual({
+      stationType: 'side_2p4t',
+      turnbackMode: 'rear',
+      dwellSec: 50
+    });
+    expect(applyTurnbackMode({ stationType: 'terminal_front' }, 'front')).toEqual({ stationType: 'terminal_front' });
+    expect(applyTurnbackMode({ stationType: 'side_2p4t' }, 'front')).toEqual({ stationType: 'side_2p4t', turnbackMode: 'front' });
+
+    // 往返序列化不丢站型
+    expect(normalizeProOpsDocument(JSON.parse(JSON.stringify(migrated)))!.stationProfiles).toEqual(migrated.stationProfiles);
+  });
+
+  test('带中间通过线的车站：不停站的快车可越行，快车也停站时慢车无法在此待避', () => {
+    const graph = createLongLineGraph();
+    const local = { ...createLineAllStopPattern(graph, 'L1')!, bidirectional: false };
+    const express = { ...createLineExpressPattern(graph, 'L1')!, bidirectional: false };
+    const base = createEmptyProOpsDocument();
+    base.servicePatterns = [local, express];
+
+    // S4、S5、S8 带通过线：快车在这些站都不停，慢车可以在此让行
+    const passThrough = cloneProOpsDocument(base);
+    ['S4', 'S5', 'S8'].forEach((sid) => (passThrough.stationProfiles[sid] = { stationType: 'through_track' }));
+    const r1 = solveDoc(graph, passThrough);
+    expect(r1.tt.overtakes.length).toBeGreaterThan(0);
+    r1.tt.overtakes.forEach((o) => {
+      expect(['S4', 'S5', 'S8']).toContain(o.stationId);
+      const fast = r1.tt.trains.find((t) => t.trainId === o.fastTrainId)!;
+      expect(fast.visits.find((v) => v.stationId === o.stationId)!.isStop).toBe(false);
+    });
+
+    // 只给快车停站的 S6 配通过线：慢车占着唯一的站台线，快车又要停站，不能在 S6 越行
+    const stopStation = cloneProOpsDocument(base);
+    stopStation.stationProfiles.S6 = { stationType: 'through_track' };
+    const r2 = solveDoc(graph, stopStation);
+    expect(r2.tt.overtakes.some((o) => o.stationId === 'S6')).toBe(false);
+    // 同一车站改成 2 面 4 线（两条站台线）就可以在快车也停站时缓急接续
+    stopStation.stationProfiles.S6 = { stationType: 'side_2p4t' };
+    const r3 = solveDoc(graph, stopStation);
+    expect(r3.tt.overtakes.some((o) => o.stationId === 'S6')).toBe(true);
+    stopStation.stationProfiles.S6 = { stationType: 'island_2p4t' };
+    const r4 = solveDoc(graph, stopStation);
+    expect(r4.tt.overtakes.filter((o) => o.stationId === 'S6').every((o) => o.crossPlatform)).toBe(true);
+  });
+
+  test('方向别复复线：快慢车分轨零冲突、区间内越行不加停站；复复线以外的汇入冲突照常报出', () => {
+    const graph = createLongLineGraph();
+    const doc = createEmptyProOpsDocument();
+    const local = createLineAllStopPattern(graph, 'L1')!;
+    const express = createLineExpressPattern(graph, 'L1')!;
+    doc.servicePatterns = [local, express];
+    const allL1 = graph.sections.filter((s) => s.lineId === 'L1').map((s) => s.id);
+
+    // 对照：普通复线、没有越行站 -> 快车追上普通车，报冲突
+    const plain = solveDoc(graph, doc);
+    expect(plain.tt.conflicts.length).toBeGreaterThan(0);
+
+    // 全线复复线（快车走快线、普通车走缓行线）
+    const quadAll = cloneProOpsDocument(doc);
+    allL1.forEach((id) => (quadAll.sectionOverrides[id] = { tracksPerDirection: 2 }));
+    const q = solveDoc(graph, quadAll);
+    expect(q.tt.conflicts).toHaveLength(0);
+    expect(q.tt.overtakes).toHaveLength(0);
+    q.tt.trains.forEach((t) => t.visits.forEach((v) => expect(v.overtakeHoldSec).toBe(0)));
+    expect(q.tt.laneOvertakes.length).toBeGreaterThan(0);
+    expect(q.tt.laneOvertakes.every((o) => o.mode === 'quad_lane' && o.holdAddedSec === 0)).toBe(true);
+    // 复复线区段信号能力按两条轨道计
+    const capE0 = q.tt.sectionCapacity.find((c) => c.sectionId === 'e0')!;
+    const capPlainE0 = plain.tt.sectionCapacity.find((c) => c.sectionId === 'e0')!;
+    expect(capE0.signalMaxTph).toBeCloseTo(capPlainE0.signalMaxTph * 2, 1);
+
+    // 运行图：复复线底带 + 分轨越行标记
+    const marey = buildMareyDiagramModel({
+      graph,
+      proOps: q.state.proOps,
+      timetable: q.tt,
+      isGeoMode: false,
+      targetLineId: 'L1',
+      directionFilter: 'both'
+    });
+    expect(marey.quadSpans).toEqual([{ fromIdx: 0, toIdx: 11 }]);
+    expect(marey.markers.some((m) => m.kind === 'lane_overtake')).toBe(true);
+    expect(buildMareyDiagramSvg(marey)).toContain('复复线');
+
+    // 快线车种不含「快车」时快慢车回到同一轨道，冲突重新出现
+    const sameLane = cloneProOpsDocument(quadAll);
+    allL1.forEach((id) => (sameLane.sectionOverrides[id] = { tracksPerDirection: 2, fastTrackCategories: ['nonstop'] }));
+    expect(solveDoc(graph, sameLane).tt.conflicts.length).toBeGreaterThan(0);
+
+    // 只有 S0–S6 是复复线：区段内不再有任何冲突，之后的普通复线段上快车追上普通车仍照常报冲突、不自动消解
+    const quadPart = cloneProOpsDocument(doc);
+    const quadIds = ['e0', 'e1', 'e2', 'e3', 'e4', 'e5'];
+    quadIds.forEach((id) => (quadPart.sectionOverrides[id] = { tracksPerDirection: 2 }));
+    const p = solveDoc(graph, quadPart);
+    expect(p.tt.conflicts.length).toBeGreaterThan(0);
+    expect(p.tt.conflicts.every((c) => !quadIds.includes(c.sectionId))).toBe(true);
+    p.tt.trains.forEach((t) => expect(t.visits[0].overtakeHoldSec).toBe(0));
+    // 复线段（S6–S11）再配两座待避站：上行慢车在复复线出口 S6 顺延让刚越行过的快车先并入、在 S8 待避；
+    // 下行在进入复复线前的 S10 待避；出口站 S6 本身不必设站型（复复线快慢两线在出口站各有站台线）
+    quadPart.stationProfiles.S8 = { stationType: 'side_2p4t' };
+    quadPart.stationProfiles.S10 = { stationType: 'side_2p4t' };
+    const p2 = solveDoc(graph, quadPart);
+    expect(p2.tt.conflicts).toHaveLength(0);
+    expect(p2.tt.overtakes.length).toBeGreaterThan(0);
+    expect(p2.tt.overtakes.every((o) => ['S6', 'S8', 'S10'].includes(o.stationId))).toBe(true);
+    expect(p2.tt.overtakes.some((o) => o.stationId === 'S6' && o.atLaneMerge)).toBe(true);
+    // 在出口站停站让出次序的越行只记为停站待避，不再重复记为分轨越行
+    p2.tt.laneOvertakes.forEach((lo) => {
+      expect(
+        p2.tt.overtakes.some(
+          (o) => o.stationId === lo.stationId && o.slowTrainId === lo.slowTrainId && o.fastTrainId === lo.fastTrainId
+        )
+      ).toBe(false);
+    });
+    // 同交路列车之间不互相越行：每个车站的发车先后与始发先后一致
+    const localTrains = p2.tt.trains.filter((t) => t.patternId === local.id && t.direction === 'up');
+    for (const sid of ['S6', 'S7', 'S8', 'S9']) {
+      const order = localTrains
+        .map((t) => ({ first: t.visits[0].departureSec, dep: t.visits.find((v) => v.stationId === sid)!.departureSec }))
+        .sort((a, b) => a.first - b.first);
+      for (let i = 1; i < order.length; i += 1) expect(order[i].dep).toBeGreaterThan(order[i - 1].dep);
+    }
+    p2.tt.trains.forEach((t) => expect(t.visits[0].overtakeHoldSec).toBe(0));
+
+    // 归一化往返保留每方向轨道数与快线车种
+    const norm = normalizeProOpsDocument(JSON.parse(JSON.stringify(sameLane)))!;
+    expect(norm.sectionOverrides.e0).toEqual({ tracksPerDirection: 2, fastTrackCategories: ['nonstop'] });
+    expect(normalizeProOpsDocument({ sectionOverrides: { e0: { tracksPerDirection: 1 } } })!.sectionOverrides.e0).toBeUndefined();
+  });
+
+  test('多段直通：特急 → 急行 → 各停 跨线串联，按段停站 / 分轨 / 让行，插站自愈、反转与旧数据迁移', () => {
+    // A 线自西向东终止于 H；B 线自 H 向东；D 线也终止于 H，但与 A 线几乎同向（不能直通）
+    const graph = reconcileGraph({
+      stations: [
+        { id: 'A0', name: '西口', x: 0, y: 0 },
+        { id: 'A1', name: '西一', x: 60, y: 0 },
+        { id: 'A2', name: '西二', x: 120, y: 0 },
+        { id: 'H', name: '中央', x: 180, y: 0 },
+        { id: 'B1', name: '东一', x: 240, y: 0 },
+        { id: 'B2', name: '东二', x: 300, y: 0 },
+        { id: 'B3', name: '东三', x: 360, y: 0 },
+        { id: 'B4', name: '东四', x: 420, y: 0 },
+        { id: 'B5', name: '东口', x: 480, y: 0 },
+        { id: 'D0', name: '北支', x: 120, y: 10 }
+      ],
+      sections: [
+        { id: 'a01', lineId: 'A', startStationId: 'A0', endStationId: 'A1' },
+        { id: 'a12', lineId: 'A', startStationId: 'A1', endStationId: 'A2' },
+        { id: 'a2h', lineId: 'A', startStationId: 'A2', endStationId: 'H' },
+        { id: 'bh1', lineId: 'B', startStationId: 'H', endStationId: 'B1' },
+        { id: 'b12', lineId: 'B', startStationId: 'B1', endStationId: 'B2' },
+        { id: 'b23', lineId: 'B', startStationId: 'B2', endStationId: 'B3' },
+        { id: 'b34', lineId: 'B', startStationId: 'B3', endStationId: 'B4' },
+        { id: 'b45', lineId: 'B', startStationId: 'B4', endStationId: 'B5' },
+        { id: 'd0h', lineId: 'D', startStationId: 'D0', endStationId: 'H' }
+      ],
+      lines: [
+        { id: 'A', name: 'A线', color: '#2563eb', stationIds: ['A0', 'A1', 'A2', 'H'], sectionIds: ['a01', 'a12', 'a2h'] },
+        { id: 'B', name: 'B线', color: '#16a34a', stationIds: ['H', 'B1', 'B2', 'B3', 'B4', 'B5'], sectionIds: ['bh1', 'b12', 'b23', 'b34', 'b45'] },
+        { id: 'D', name: 'D线', color: '#9333ea', stationIds: ['D0', 'H'], sectionIds: ['d0h'] }
+      ]
+    });
+
+    // 「两线在同一站终止、方向能接续」候选：A–B 对向（180°）、D–B（约 170°）；A–D 几乎同向，不列出
+    const cands = detectTerminalThroughCandidates(graph, []);
+    const pairs = cands.map((c) => [c.lineA.id, c.lineB.id].sort().join('-'));
+    expect(pairs).toContain('A-B');
+    expect(pairs).toContain('B-D');
+    expect(pairs).not.toContain('A-D');
+    expect(cands[0]).toMatchObject({ stationId: 'H', angleDeg: 180 });
+
+    const doc = createEmptyProOpsDocument();
+    doc.trackConnections = [
+      {
+        id: 'conn_h',
+        name: '中央 A⇄B',
+        kind: 'same_station_junction',
+        fromLineId: 'A',
+        fromStationId: 'H',
+        toLineId: 'B',
+        toStationId: 'H',
+        distanceMeters: 180,
+        speedLimitKmh: 45,
+        bidirectional: true
+      }
+    ];
+    expect(detectTerminalThroughCandidates(graph, doc.trackConnections).some((c) => c.stationId === 'H' && [c.lineA.id, c.lineB.id].sort().join('-') === 'A-B')).toBe(false);
+
+    const segments: ProServiceSegment[] = [
+      { lineId: 'A', fromStationId: 'A0', toStationId: 'H', code: '特急', category: 'nonstop', stopMode: 'list', stopStationIds: ['H'] },
+      { lineId: 'B', fromStationId: 'H', toStationId: 'B2', code: '急行', category: 'express', stopMode: 'list', stopStationIds: ['B2'] },
+      { lineId: 'B', fromStationId: 'B2', toStationId: 'B5', code: '各停', category: 'local', stopMode: 'all', stopStationIds: [] }
+    ];
+    const through: ProServicePattern = {
+      id: 'pat_thru',
+      name: 'A-B 直通',
+      code: '直通',
+      color: '#7c3aed',
+      category: 'through',
+      stopAtStart: true,
+      routeSteps: [],
+      headwaySec: 600,
+      firstDepartureOffsetSec: 0,
+      autoOvertake: true,
+      bidirectional: false,
+      segments
+    };
+    doc.servicePatterns = [through];
+
+    // 序列化往返保留段结构
+    const roundTrip = normalizeProOpsDocument(JSON.parse(JSON.stringify(doc)))!;
+    expect(roundTrip.servicePatterns[0].segments).toEqual(segments);
+
+    const state = reconcileProOps(graph, roundTrip);
+    expect(state.validations.pat_thru.status).toBe('valid');
+    const steps = state.proOps.servicePatterns[0].routeSteps;
+    expect(steps.map((st) => st.toStationId)).toEqual(['A1', 'A2', 'H', 'H', 'B1', 'B2', 'B3', 'B4', 'B5']);
+    expect(steps.map((st) => st.segmentIndex)).toEqual([0, 0, 0, 1, 1, 1, 2, 2, 2]);
+    expect(steps.filter((st) => st.kind === 'connection')).toHaveLength(1);
+    expect(steps.map((st) => st.stopAtEnd)).toEqual([false, false, true, true, false, true, true, true, true]);
+
+    const kin = solveServiceKinematics(graph, state.proOps, state.proOps.servicePatterns[0], state.validations.pat_thru, false);
+    expect(kin.status).toBe('valid');
+    expect(kin.visits.map((v) => v.stationId)).toEqual(['A0', 'A1', 'A2', 'H', 'B1', 'B2', 'B3', 'B4', 'B5']);
+    expect(kin.visits[3].switchedToLineId).toBe('B');
+
+    // B 线快车从 H 始发，在直通车各停段（B2 起）追上它：直通车只在各停段的待避站 B3 让行，急行段终点 B2 不让行
+    const bExpress: ProServicePattern = {
+      ...createLineAllStopPattern(graph, 'B')!,
+      id: 'pat_bexp',
+      name: 'B线快车',
+      code: '快车',
+      category: 'express',
+      autoOvertake: false,
+      bidirectional: false,
+      headwaySec: 600
+    };
+    bExpress.routeSteps = bExpress.routeSteps.map((st, idx, arr) => ({ ...st, stopAtEnd: idx === arr.length - 1 }));
+    const hDep = kin.visits[3].departureSec;
+    bExpress.firstDepartureOffsetSec = Math.round(hDep + 240) % 600;
+    const withExpress = cloneProOpsDocument(state.proOps);
+    withExpress.servicePatterns = [...withExpress.servicePatterns, bExpress];
+    withExpress.stationProfiles.B2 = { stationType: 'side_2p4t' };
+    withExpress.stationProfiles.B3 = { stationType: 'side_2p4t' };
+    const solved = solveDoc(graph, withExpress);
+    const thruTrains = solved.tt.trains.filter((t) => t.patternId === 'pat_thru');
+    expect(thruTrains.length).toBeGreaterThan(0);
+    expect(thruTrains[0].stepCodes).toEqual(['特急', '特急', '特急', '急行', '急行', '急行', '各停', '各停', '各停']);
+    const thruYields = solved.tt.overtakes.filter((o) => o.slowTrainId.startsWith('pat_thru'));
+    expect(thruYields.length).toBeGreaterThan(0);
+    expect(thruYields.every((o) => o.stationId === 'B3')).toBe(true);
+    expect(solved.tt.conflicts).toHaveLength(0);
+
+    // 快车更早追上（在急行段 B2 → B3）：直通车此时是急行，不在 B2 让行，冲突照常报出
+    const earlyCatch = cloneProOpsDocument(withExpress);
+    earlyCatch.servicePatterns = earlyCatch.servicePatterns.map((p) =>
+      p.id === 'pat_bexp' ? { ...p, firstDepartureOffsetSec: Math.round(hDep + 150) % 600 } : p
+    );
+    const early = solveDoc(graph, earlyCatch);
+    expect(early.tt.overtakes.some((o) => o.slowTrainId.startsWith('pat_thru') && o.stationId === 'B2')).toBe(false);
+    expect(early.tt.conflicts.some((c) => c.sectionId === 'b23')).toBe(true);
+    // 同样的位置换成普通车（不分段）就会在待避站 B2 让行
+    const plainLocal = cloneProOpsDocument(earlyCatch);
+    plainLocal.servicePatterns = plainLocal.servicePatterns.map((p) => {
+      if (p.id !== 'pat_thru') return p;
+      const { segments: _segs, ...rest } = p;
+      void _segs;
+      return { ...rest, category: 'local' as const };
+    });
+    const plain = solveDoc(graph, plainLocal);
+    expect(plain.tt.overtakes.some((o) => o.slowTrainId.startsWith('pat_thru') && o.stationId === 'B2')).toBe(true);
+
+    // 运行图：直通车同时出现在 A 线、B 线两张运行图上
+    ['A', 'B'].forEach((lineId) => {
+      const marey = buildMareyDiagramModel({
+        graph,
+        proOps: solved.state.proOps,
+        timetable: solved.tt,
+        isGeoMode: false,
+        targetLineId: lineId,
+        directionFilter: 'both'
+      });
+      expect(marey.threads.some((th) => th.patternId === 'pat_thru')).toBe(true);
+    });
+
+    // 复复线按段车种分轨：特急段（nonstop）不在默认快线车种里时也可单独配置
+    const quad = cloneProOpsDocument(withExpress);
+    ['b23', 'b34'].forEach((id) => (quad.sectionOverrides[id] = { tracksPerDirection: 2 }));
+    const quadSolved = solveDoc(graph, quad);
+    expect(quadSolved.tt.conflicts).toHaveLength(0);
+    // 区段内（B3）不再停站待避；快车在复复线内越过直通车，直通车只在出口 B4 顺延并线
+    const thruQuadEvents = [...quadSolved.tt.overtakes, ...quadSolved.tt.laneOvertakes].filter((o) =>
+      o.slowTrainId.startsWith('pat_thru')
+    );
+    expect(thruQuadEvents.length).toBeGreaterThan(0);
+    expect(quadSolved.tt.overtakes.some((o) => o.slowTrainId.startsWith('pat_thru') && o.stationId === 'B3')).toBe(false);
+    expect(thruQuadEvents.every((o) => o.mode === 'quad_lane' || o.stationId === 'B4')).toBe(true);
+
+    // 插站自愈：各停段（站站停）新站自动停靠；特急段（指定停站）新站越站通过
+    let healedGraph = insertStationOnSection(graph, { sectionId: 'b34', station: { id: 'BX', name: '东三半', x: 390, y: 0 } });
+    healedGraph = insertStationOnSection(healedGraph, { sectionId: 'a12', station: { id: 'AX', name: '西一半', x: 90, y: 0 } });
+    const healed = reconcileProOps(healedGraph, state.proOps);
+    expect(healed.validations.pat_thru.status).toBe('valid');
+    const healedSteps = healed.proOps.servicePatterns[0].routeSteps;
+    expect(healedSteps.find((st) => st.toStationId === 'BX')!.stopAtEnd).toBe(true);
+    expect(healedSteps.find((st) => st.toStationId === 'AX')!.stopAtEnd).toBe(false);
+
+    // 侧栏点选停站：各停段改为指定停站表，B3 越站
+    const toggled = toggleSegmentStopAtStep(state.proOps.servicePatterns[0], 6);
+    expect(toggled.segments![2]).toMatchObject({ stopMode: 'list', stopStationIds: ['B4', 'B5'] });
+    const reToggled = reconcileProOps(graph, { ...state.proOps, servicePatterns: [toggled] });
+    expect(reToggled.proOps.servicePatterns[0].routeSteps[6]).toMatchObject({ toStationId: 'B3', stopAtEnd: false });
+
+    // 反转方向：各停 → 急行 → 特急，停靠的是同一批车站
+    const forward = state.proOps.servicePatterns[0];
+    const reversedSteps = buildReversedServicePattern(forward, new Map(graph.stations.map((st) => [st.id, st]))).routeSteps;
+    const rev = reverseServiceSegments(forward.segments!, reversedSteps);
+    expect(rev.segments.map((sg) => sg.code)).toEqual(['各停', '急行', '特急']);
+    expect(rev.segments[2].viaConnectionId).toBeUndefined();
+    const revState = reconcileProOps(graph, {
+      ...state.proOps,
+      servicePatterns: [{ ...forward, segments: rev.segments, routeSteps: rev.routeSteps }]
+    });
+    expect(revState.validations.pat_thru.status).toBe('valid');
+    const revStops = revState.proOps.servicePatterns[0].routeSteps
+      .filter((st) => st.stopAtEnd && !(st.kind === 'connection' && st.fromStationId === st.toStationId))
+      .map((st) => st.toStationId);
+    expect(revStops).toEqual(['B4', 'B3', 'B2', 'H', 'A0']);
+
+    // 段间缺少跨线连接时报出断链原因，不静默删除
+    const noConn = reconcileProOps(graph, { ...state.proOps, trackConnections: [] });
+    expect(noConn.validations.pat_thru.status).toBe('broken');
+    expect(noConn.validations.pat_thru.issues[0].message).toContain('没有可用的跨线连接');
+
+    // 旧版只经一处跨线连接的直通交路自动迁移为两段，原路径与停站不变
+    const legacy = normalizeProOpsDocument({
+      trackConnections: doc.trackConnections,
+      servicePatterns: [
+        {
+          id: 'old_thru',
+          name: '旧直通',
+          code: '跨线',
+          category: 'through',
+          routeSteps: [
+            { kind: 'section', sectionId: 'a12', lineId: 'A', fromStationId: 'A1', toStationId: 'A2', stopAtEnd: true },
+            { kind: 'section', sectionId: 'a2h', lineId: 'A', fromStationId: 'A2', toStationId: 'H', stopAtEnd: true },
+            { kind: 'connection', connectionId: 'conn_h', fromLineId: 'A', fromStationId: 'H', toLineId: 'B', toStationId: 'H', stopAtEnd: true },
+            { kind: 'section', sectionId: 'bh1', lineId: 'B', fromStationId: 'H', toStationId: 'B1', stopAtEnd: false },
+            { kind: 'section', sectionId: 'b12', lineId: 'B', fromStationId: 'B1', toStationId: 'B2', stopAtEnd: true }
+          ]
+        }
+      ]
+    })!;
+    const legacyPattern = legacy.servicePatterns[0];
+    expect(legacyPattern.segments).toEqual([
+      expect.objectContaining({ lineId: 'A', fromStationId: 'A1', toStationId: 'H', code: '跨线', stopMode: 'all' }),
+      expect.objectContaining({ lineId: 'B', fromStationId: 'H', toStationId: 'B2', stopMode: 'list', stopStationIds: ['B2'], viaConnectionId: 'conn_h' })
+    ]);
+    const legacyState = reconcileProOps(graph, legacy);
+    expect(legacyState.validations.old_thru.status).toBe('valid');
+    expect(legacyState.proOps.servicePatterns[0].routeSteps.map((st) => [st.toStationId, st.stopAtEnd])).toEqual([
+      ['A2', true],
+      ['H', true],
+      ['H', true],
+      ['B1', false],
+      ['B2', true]
+    ]);
   });
 });

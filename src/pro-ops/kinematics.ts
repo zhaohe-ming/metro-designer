@@ -1,13 +1,15 @@
 import { Section, Station, isJunctionStation } from '../types';
 import { MapGraph } from '../lib/graphOps';
-import { measureSectionDistance } from './distance';
+import { sectionDistance } from './distance';
 import {
   createDefaultLineSpec,
   ProLineSpec,
   ProOpsDocument,
   ProServicePattern,
   ProServiceValidation,
-  ProTrackConnection
+  ProTrackConnection,
+  resolveStationCapability,
+  stationCanOvertake
 } from './types';
 
 export interface StationVisitTiming {
@@ -272,8 +274,8 @@ export function solveServiceKinematics(
       dwellSec: pattern.stopAtStart ? resolveDwellSec(firstStep.fromStationId, pattern.startDwellSecOverride) : 0,
       passSpeedKmh: 0,
       isTransferStation: (stationLineCount.get(firstStep.fromStationId) || 1) >= 2,
-      hasTurnback: Boolean(proOps.stationProfiles[firstStep.fromStationId]?.hasTurnback),
-      hasPassingTrack: Boolean(proOps.stationProfiles[firstStep.fromStationId]?.hasPassingTrack)
+      hasTurnback: resolveStationCapability(proOps.stationProfiles[firstStep.fromStationId]).turnback !== 'none',
+      hasPassingTrack: stationCanOvertake(proOps.stationProfiles[firstStep.fromStationId])
     }
   ];
 
@@ -309,13 +311,7 @@ export function solveServiceKinematics(
       const sec = sectionMap.get(step.sectionId)!;
       const spec = getLineSpec(step.lineId);
       minTrainCapacity = Math.min(minTrainCapacity, spec.carCapacity);
-      const dist = measureSectionDistance(
-        sec,
-        stationMap,
-        proOps.scaleConfig,
-        proOps.sectionOverrides,
-        isGeoMode
-      ).meters;
+      const dist = sectionDistance(graph, proOps, isGeoMode, sec).meters;
       const overrideSpeed = proOps.sectionOverrides[sec.id]?.speedLimitKmh;
       const speedKmh = overrideSpeed ? Math.min(spec.maxSpeedKmh, overrideSpeed) : spec.maxSpeedKmh;
 
@@ -341,8 +337,8 @@ export function solveServiceKinematics(
         dwellSec: !isLastStep && physicalStop ? resolveDwellSec(step.toStationId, step.dwellSecOverride) : 0,
         passSpeedKmh: 0,
         isTransferStation: !isEndJunction && (stationLineCount.get(step.toStationId) || 1) >= 2,
-        hasTurnback: Boolean(proOps.stationProfiles[step.toStationId]?.hasTurnback),
-        hasPassingTrack: Boolean(proOps.stationProfiles[step.toStationId]?.hasPassingTrack)
+        hasTurnback: resolveStationCapability(proOps.stationProfiles[step.toStationId]).turnback !== 'none',
+        hasPassingTrack: stationCanOvertake(proOps.stationProfiles[step.toStationId])
       });
 
       const prevVisitIdx = internalNodes[internalNodes.length - 1].visitIndex;
@@ -417,8 +413,8 @@ export function solveServiceKinematics(
           dwellSec: !isLastStep && physicalStop ? resolveDwellSec(step.toStationId, step.dwellSecOverride) : 0,
           passSpeedKmh: 0,
           isTransferStation: !isEndJunction && (stationLineCount.get(step.toStationId) || 1) >= 2,
-          hasTurnback: Boolean(proOps.stationProfiles[step.toStationId]?.hasTurnback),
-          hasPassingTrack: Boolean(proOps.stationProfiles[step.toStationId]?.hasPassingTrack)
+          hasTurnback: resolveStationCapability(proOps.stationProfiles[step.toStationId]).turnback !== 'none',
+          hasPassingTrack: stationCanOvertake(proOps.stationProfiles[step.toStationId])
         });
 
         const prevVisitIdx = internalNodes[internalNodes.length - 1].visitIndex;

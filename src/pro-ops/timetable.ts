@@ -1,17 +1,26 @@
 import { Line, Section, Station } from '../types';
 import { MapGraph } from '../lib/graphOps';
-import { measureSectionDistance } from './distance';
+import { sectionDistance } from './distance';
 import { ServiceKinematicsResult, solveServiceKinematics } from './kinematics';
 import { decomposeLineIntoSubCorridors, LineSubCorridor } from './reconcile';
 import {
+  applyStationType,
   cloneProOpsDocument,
   DEFAULT_PRO_TIMETABLE_CONFIG,
+  FAST_SERVICE_CATEGORIES,
+  LEGACY_PASSING_STATION_TYPE,
   makeCanonicalLinePairKey,
   ProOpsDocument,
   ProRouteStep,
   ProServiceCategory,
   ProServicePattern,
-  ProServiceValidation
+  ProServiceValidation,
+  ProStationCapability,
+  resolveQuadTrackLane,
+  resolveStationCapability,
+  resolveStepServiceType,
+  sectionTracksPerDirection,
+  stationCanOvertake
 } from './types';
 
 export interface TrainVisitSchedule {
@@ -41,6 +50,12 @@ export interface ScheduledTrainRun {
   direction: 'up' | 'down';
   autoOvertake: boolean;
   routeSteps: ProRouteStep[];
+  /** 每个 routeStep 的车种（多段直通按所属段，可途中由 特急 变 各停；复复线按此分轨） */
+  stepCategories: ProServiceCategory[];
+  /** 每个 routeStep 的车种名 */
+  stepCodes: string[];
+  /** 是否为多段直通交路（快车段不让行、缓行段可让行） */
+  isMultiSegment: boolean;
   /** 每个 routeStep 到达的 visits 下标（与 kinematics.segments[stepIdx].toVisitIndex 一致） */
   stepToVisitIndices: Array<{ fromVisitIdx: number; toVisitIdx: number }>;
   visits: TrainVisitSchedule[];
@@ -57,6 +72,12 @@ export interface ProOvertakeEvent {
   slowTrainId: string;
   slowTrainCode: string;
   holdAddedSec: number;
+  /** station_hold：慢车在越行站停站待避；quad_lane：复复线区段快慢车分轨，区间内直接越行、无需停站 */
+  mode?: 'station_hold' | 'quad_lane';
+  /** 岛式 2 台 4 线且快慢车都停站：同台缓急接续 */
+  crossPlatform?: boolean;
+  /** 复复线出口并线处：快车已在区段内越行，慢车在出口站顺延让快车先并入 */
+  atLaneMerge?: boolean;
 }
 
 export interface ProHeadwayConflict {
@@ -110,6 +131,8 @@ export interface TimetableSolveResult {
   windowEndSec: number;
   trains: ScheduledTrainRun[];
   overtakes: ProOvertakeEvent[];
+  /** 复复线区段内快慢车分轨越行（不加停站，不计入待避时分） */
+  laneOvertakes: ProOvertakeEvent[];
   conflicts: ProHeadwayConflict[];
   /** 将周期性重复的车次对冲突归并为直观的「结构性瓶颈点」（解释为什么只加一条快车会出现十几处红点） */
   bottlenecks: ProConflictBottleneck[];
@@ -204,7 +227,8 @@ export function buildReversedServicePattern(
         toStationId: step.fromStationId,
         fromStationNameHint: stationMap.get(step.toStationId)?.name || step.toStationNameHint,
         toStationNameHint: stationMap.get(step.fromStationId)?.name || step.fromStationNameHint,
-        stopAtEnd: nextStopAtEnd
+        stopAtEnd: nextStopAtEnd,
+        ...(step.segmentIndex !== undefined ? { segmentIndex: step.segmentIndex } : {})
       };
     }
     return {
@@ -216,7 +240,8 @@ export function buildReversedServicePattern(
       toStationId: step.fromStationId,
       fromStationNameHint: stationMap.get(step.toStationId)?.name || step.toStationNameHint,
       toStationNameHint: stationMap.get(step.fromStationId)?.name || step.fromStationNameHint,
-      stopAtEnd: nextStopAtEnd
+      stopAtEnd: nextStopAtEnd,
+      ...(step.segmentIndex !== undefined ? { segmentIndex: step.segmentIndex } : {})
     };
   });
 
@@ -261,6 +286,7 @@ function instantiateTrainFromKinematics(params: {
   });
 
   const defaultAutoOvertake = pattern.category === 'local' || pattern.category === 'short_turn';
+  const stepTypes = routeSteps.map((_, idx) => resolveStepServiceType({ ...pattern, routeSteps }, idx));
 
   return {
     trainId,
@@ -273,6 +299,9 @@ function instantiateTrainFromKinematics(params: {
     direction,
     autoOvertake: typeof pattern.autoOvertake === 'boolean' ? pattern.autoOvertake : defaultAutoOvertake,
     routeSteps,
+    stepCategories: stepTypes.map((t) => t.category),
+    stepCodes: stepTypes.map((t) => t.code),
+    isMultiSegment: Boolean(pattern.segments && pattern.segments.length > 0),
     stepToVisitIndices,
     visits
   };
@@ -287,6 +316,10 @@ interface DirectedStepTraversal {
   toStationId: string;
   fromVisitIdx: number;
   toVisitIdx: number;
+  /** 复复线区段所走轨道（快线 / 缓行线）；普通复线为 null */
+  lane: 'fast' | 'slow' | null;
+  /** 不含分轨后缀的物理区间方向键（用于识别复复线区段内的分轨越行） */
+  baseKey: string;
 }
 
 /**
@@ -332,6 +365,30 @@ export function solveNetworkTimetable(params: {
 
   const getLineMinHeadway = (lineId: string): number =>
     proOps.lineSpecs[lineId]?.minHeadwaySec || defaultMinHeadwaySec;
+
+  // 站型能力缓存（求解器只读能力，不看站型名）
+  const capabilityCache = new Map<string, ProStationCapability>();
+  const capOf = (stationId: string): ProStationCapability => {
+    let cap = capabilityCache.get(stationId);
+    if (!cap) {
+      cap = resolveStationCapability(proOps.stationProfiles[stationId]);
+      capabilityCache.set(stationId, cap);
+    }
+    return cap;
+  };
+  // 两车到达该站时能否各占一条轨道（咽喉只需半追踪间隔）：每方向 ≥2 条站台线时任一停站即可分线；
+  // 只有「站台线 + 通过线」时须一停一通
+  const stationSplitsTracks = (stationId: string, leadStops: boolean, trailStops: boolean): boolean => {
+    const cap = capOf(stationId);
+    if (cap.stopTracksPerDirection >= 2) return leadStops || trailStops;
+    if (cap.hasThroughTrack) return leadStops !== trailStops;
+    return false;
+  };
+  // 后车通过该站时能否绕开停在站台上的前车（另有站台线或通过线）
+  const stationLetsPassBy = (stationId: string): boolean => {
+    const cap = capOf(stationId);
+    return cap.stopTracksPerDirection >= 2 || cap.hasThroughTrack;
+  };
 
   // 1. 周期展开全时段车次群（含窗口前已发车但在窗口内仍在途的列车）
   const trains: ScheduledTrainRun[] = [];
@@ -399,8 +456,8 @@ export function solveNetworkTimetable(params: {
     }
   });
 
-  // 辅助：在某个访问站延长慢车停站待避时间，并顺延后续所有访问时刻
-  const applyOvertakeHoldAtVisit = (train: ScheduledTrainRun, visitIdx: number, deltaSec: number) => {
+  // 辅助：在某个访问站延长停站时间（越行待避，或同交路后车顺延），并顺延后续所有访问时刻
+  const applyHoldAtVisit = (train: ScheduledTrainRun, visitIdx: number, deltaSec: number) => {
     const rounded = Math.round(deltaSec * 10) / 10;
     if (rounded <= 0) return;
     train.visits[visitIdx].overtakeHoldSec =
@@ -413,145 +470,325 @@ export function solveNetworkTimetable(params: {
     }
   };
 
-  // 构建同向物理轨道遍历映射（默认按 sectionId 隔离各自独立隧道；若声明共线共轨则合并检算）
+  // 每个访问站对应的车种（多段直通交路途中可由 特急 变 各停）：取驶入该站那一步的车种
+  const visitCategoryCache = new Map<string, ProServiceCategory[]>();
+  const visitCategoriesOf = (train: ScheduledTrainRun): ProServiceCategory[] => {
+    let cats = visitCategoryCache.get(train.trainId);
+    if (!cats) {
+      cats = new Array<ProServiceCategory>(train.visits.length).fill(train.stepCategories[0] || train.category);
+      train.stepToVisitIndices.forEach((vm, sIdx) => {
+        if (vm.toVisitIdx !== vm.fromVisitIdx || sIdx === 0) cats![vm.toVisitIdx] = train.stepCategories[sIdx] || train.category;
+      });
+      visitCategoryCache.set(train.trainId, cats);
+    }
+    return cats;
+  };
+  // 本车能否在该访问站让行：交路允许让行，且多段直通交路此时不处于快车段
+  const mayYieldAtVisit = (train: ScheduledTrainRun, visitIdx: number): boolean => {
+    if (!train.autoOvertake) return false;
+    if (!train.isMultiSegment) return true;
+    return !FAST_SERVICE_CATEGORIES.includes(visitCategoriesOf(train)[visitIdx]);
+  };
+
+  // 每个访问站是经哪条复复线轨道驶入的（普通复线为 null）：复复线区段内及出口站，快慢两线各有站台线
+  const arrivalLaneCache = new Map<string, Array<'fast' | 'slow' | null>>();
+  const arrivalLanesOf = (train: ScheduledTrainRun): Array<'fast' | 'slow' | null> => {
+    let lanes = arrivalLaneCache.get(train.trainId);
+    if (!lanes) {
+      lanes = new Array<'fast' | 'slow' | null>(train.visits.length).fill(null);
+      train.routeSteps.forEach((step, sIdx) => {
+        if (step.kind !== 'section') return;
+        const vm = train.stepToVisitIndices[sIdx];
+        lanes![vm.toVisitIdx] = resolveQuadTrackLane(
+          proOps.sectionOverrides[step.sectionId],
+          train.stepCategories[sIdx] || train.category
+        );
+      });
+      arrivalLaneCache.set(train.trainId, lanes);
+    }
+    return lanes;
+  };
+
+  // 构建同向物理轨道遍历映射（默认按 sectionId 隔离各自独立隧道；若声明共线共轨则合并检算；
+  // 复复线区段按车种分快线 / 缓行线，不同轨道互不检算）
+  const traversalsOfTrain = (train: ScheduledTrainRun): Array<DirectedStepTraversal & { trackKey: string }> => {
+    const out: Array<DirectedStepTraversal & { trackKey: string }> = [];
+    train.routeSteps.forEach((step, sIdx) => {
+      if (step.kind !== 'section') return;
+      const vMap = train.stepToVisitIndices[sIdx];
+      const baseKey = getPhysicalTrackKey(step.sectionId, step.lineId, step.fromStationId, step.toStationId);
+      const lane = resolveQuadTrackLane(proOps.sectionOverrides[step.sectionId], train.stepCategories[sIdx] || train.category);
+      out.push({
+        trackKey: lane ? `${baseKey}::lane:${lane}` : baseKey,
+        baseKey,
+        lane,
+        train,
+        stepIdx: sIdx,
+        sectionId: step.sectionId,
+        lineId: step.lineId,
+        fromStationId: step.fromStationId,
+        toStationId: step.toStationId,
+        fromVisitIdx: vMap.fromVisitIdx,
+        toVisitIdx: vMap.toVisitIdx
+      });
+    });
+    return out;
+  };
   const buildDirectedEdgeMap = (): Map<string, DirectedStepTraversal[]> => {
     const map = new Map<string, DirectedStepTraversal[]>();
     trains.forEach((train) => {
-      train.routeSteps.forEach((step, sIdx) => {
-        if (step.kind !== 'section') return;
-        const key = getPhysicalTrackKey(step.sectionId, step.lineId, step.fromStationId, step.toStationId);
-        const vMap = train.stepToVisitIndices[sIdx];
-        const entry: DirectedStepTraversal = {
-          train,
-          stepIdx: sIdx,
-          sectionId: step.sectionId,
-          lineId: step.lineId,
-          fromStationId: step.fromStationId,
-          toStationId: step.toStationId,
-          fromVisitIdx: vMap.fromVisitIdx,
-          toVisitIdx: vMap.toVisitIdx
-        };
-        const list = map.get(key);
+      traversalsOfTrain(train).forEach((entry) => {
+        const list = map.get(entry.trackKey);
         if (list) list.push(entry);
-        else map.set(key, [entry]);
+        else map.set(entry.trackKey, [entry]);
       });
     });
     return map;
   };
 
+  // 前后两车在同一条轨道区间上的追踪判定——插车求解与第 3 步冲突扫描共用同一口径。
+  // needed：后车整体再晚多少秒才能同时满足发车间隔与到达（出清）间隔。
+  const evaluatePair = (lead: DirectedStepTraversal, trail: DirectedStepTraversal) => {
+    const minH = getLineMinHeadway(lead.lineId);
+    const leadFromV = lead.train.visits[lead.fromVisitIdx];
+    const trailFromV = trail.train.visits[trail.fromVisitIdx];
+    const leadToV = lead.train.visits[lead.toVisitIdx];
+    const trailToV = trail.train.visits[trail.toVisitIdx];
+    const depGap = trailFromV.departureSec - leadFromV.departureSec;
+    // 到达站能让两车各占一条轨道（待避线 / 第二站台线 / 通过线）时，咽喉道岔仅需半追踪间隔（≤60s）
+    const isActiveSidingSplit = stationSplitsTracks(lead.toStationId, leadToV.isStop, trailToV.isStop);
+    const requiredArrGap = isActiveSidingSplit ? Math.min(60, Math.round(minH * 0.5)) : minH;
+    // 后车不停站通过、又没有别的轨道可绕行时，须等前车发车出清站台
+    const effectiveLeadClearAtEnd =
+      !stationLetsPassBy(lead.toStationId) && lead.toVisitIdx < lead.train.visits.length - 1 && !trailToV.isStop
+        ? leadToV.departureSec
+        : leadToV.arrivalSec;
+    const arrGap = trailToV.arrivalSec - effectiveLeadClearAtEnd;
+    const depViolation = depGap < minH - 1;
+    const arrViolation = arrGap < requiredArrGap - 1;
+    return {
+      minH,
+      depGap,
+      arrGap,
+      requiredArrGap,
+      depViolation,
+      arrViolation,
+      violated: depViolation || arrViolation,
+      needed: Math.max(minH - depGap, requiredArrGap - arrGap),
+      leadDep: leadFromV.departureSec,
+      trailDep: trailFromV.departureSec,
+      leadArr: leadToV.arrivalSec,
+      trailArr: trailToV.arrivalSec
+    };
+  };
+
   const overtakes: ProOvertakeEvent[] = [];
   const recordedOvertakePairs = new Set<string>();
 
-  // 2. 自动越行待避求解（迭代 6 轮，支持一趟快车连续超越多趟慢车或高频错避）
-  for (let iter = 0; iter < 6; iter += 1) {
-    let anyAdjusted = false;
-    const edgeMap = buildDirectedEdgeMap();
+  // 2. 按优先级逐列插车：先排快车类（大站快车 / 快速 / 直达），再排跨线直通，最后排普通车与区间车。
+  //    每列车按路线逐个区间检查已排好的车：
+  //    - 后方是别的交路、且会追上本车：若本车允许待避（autoOvertake；多段直通只在缓行段让行），
+  //      在最近的「本车停靠 + 站型可越行」的车站多停，让后车先走（只有通过线的站要求快车通过不停）；
+  //    - 前方是同一交路的上一班车、本车追得太近（通常是前车刚在越行站让行过）：在最近的中途停靠站顺延停站，
+  //      同交路列车之间保持始发先后次序，不互相越行；
+  //    复复线区段快慢车分轨，不会互相检出，区间内越行不需要任何停站待避；只在复复线出口并回复线时，
+  //    慢车在出口站顺延让刚越行过的快车先并入（复复线区段内与出口站快慢两线各有站台线）。
+  //    其余情况（不同交路在共轨区段汇入过近、没有越行站可让等）不自动改时刻，交给第 3 步报冲突，
+  //    由「智能错峰 / 一键配越行错峰」处理——始发时刻始终保持用户设定的间隔与相位。
+  const priorityOf = (train: ScheduledTrainRun): number =>
+    train.category === 'express' || train.category === 'rapid' || train.category === 'nonstop'
+      ? 0
+      : train.category === 'through'
+        ? 1
+        : 2;
+  const firstDep = (train: ScheduledTrainRun) => train.visits[0]?.departureSec ?? 0;
+  const insertionOrder = [...trains].sort(
+    (a, b) => priorityOf(a) - priorityOf(b) || firstDep(a) - firstDep(b) || a.trainId.localeCompare(b.trainId)
+  );
+  const placed = new Map<string, DirectedStepTraversal[]>();
+  const depOf = (t: DirectedStepTraversal) => t.train.visits[t.fromVisitIdx].departureSec;
+  const MAX_ADJUSTMENTS_PER_TRAIN = 48;
+  const MAX_TOTAL_HOLD_SEC = 1500;
+  // 越行站咽喉道岔进副线出清仅需约 30s（CBTC 典型标准）
+  const turnoutClearFor = (minH: number) => Math.min(30, Math.round(minH * 0.25));
 
-    edgeMap.forEach((traversals) => {
-      if (traversals.length < 2) return;
-      // 按进入本区间发车时刻升序排列
-      traversals.sort(
-        (a, b) =>
-          a.train.visits[a.fromVisitIdx].departureSec -
-          b.train.visits[b.fromVisitIdx].departureSec
-      );
+  insertionOrder.forEach((train) => {
+    const own = traversalsOfTrain(train);
+    let adjustments = 0;
+    let totalHold = 0;
+    let k = 0;
+    const restartAfterVisit = (visitIdx: number) => {
+      const idx = own.findIndex((t) => t.toVisitIdx > visitIdx);
+      return idx < 0 ? own.length : idx;
+    };
 
-      for (let i = 0; i < traversals.length - 1; i += 1) {
-        const lead = traversals[i];
-        if (!lead.train.autoOvertake) continue;
+    while (k < own.length && adjustments < MAX_ADJUSTMENTS_PER_TRAIN) {
+      const cur = own[k];
+      const list = placed.get(cur.trackKey) || [];
+      const curDep = depOf(cur);
+      let pred: DirectedStepTraversal | null = null;
+      let succ: DirectedStepTraversal | null = null;
+      for (const other of list) {
+        const d = depOf(other);
+        if (d <= curDep) {
+          if (!pred || d > depOf(pred)) pred = other;
+        } else if (!succ || d < depOf(succ)) {
+          succ = other;
+        }
+      }
 
-        for (let j = i + 1; j <= Math.min(traversals.length - 1, i + 3); j += 1) {
-          const trail = traversals[j];
-          if (lead.train.trainId === trail.train.trainId) continue;
-          // 同交路同速车不互相越行
-          if (lead.train.patternId === trail.train.patternId) continue;
-
-          const minH = Math.max(getLineMinHeadway(lead.lineId), getLineMinHeadway(trail.lineId));
-          const leadFromV = lead.train.visits[lead.fromVisitIdx];
-          const trailFromV = trail.train.visits[trail.fromVisitIdx];
-          const leadToV = lead.train.visits[lead.toVisitIdx];
-          const trailToV = trail.train.visits[trail.toVisitIdx];
-
-          const leadDep = leadFromV.departureSec;
-          const trailDep = trailFromV.departureSec;
-          const leadArr = leadToV.arrivalSec;
-          const trailArr = trailToV.arrivalSec;
-
-          // 判断后方列车是否在本区间或到达站站台追近/超越前车
-          const toHasSiding = Boolean(proOps.stationProfiles[lead.toStationId]?.hasPassingTrack);
-          const leadPlatformClearSec =
-            !toHasSiding && lead.toVisitIdx < lead.train.visits.length - 1
-              ? leadToV.departureSec
-              : leadArr;
-          const catchesUp =
-            trailArr < leadPlatformClearSec + minH - 1 &&
-            trailArr - trailDep < leadPlatformClearSec - leadDep - 2;
-          if (!catchesUp) continue;
-
-          // 从本区间到达站（若前车先到且具备越行线）向前回溯至起点，寻找最近的越行待避站
-          let chosenSlowVisitIdx = -1;
-          let chosenFastVisitIdx = -1;
-          // 越行站咽喉道岔进副线出清仅需约 30s（CBTC 典型标准），避免 60s 过严导致明明设了越行站却漏判
-          const turnoutClearSec = Math.min(30, Math.round(minH * 0.25));
-
-          for (let sv = lead.toVisitIdx; sv >= 1; sv -= 1) {
-            const slowVisit = lead.train.visits[sv];
-            if (!slowVisit.isStop || sv >= lead.train.visits.length - 1) continue;
-            if (!proOps.stationProfiles[slowVisit.stationId]?.hasPassingTrack) continue;
-
-            const fastVisit = trail.train.visits.find(
-              (fv) =>
-                fv.stationId === slowVisit.stationId &&
-                fv.arrivalSec >= slowVisit.arrivalSec + turnoutClearSec - 1 &&
-                fv.departureSec <= slowVisit.departureSec + 600
-            );
-            if (fastVisit) {
-              chosenSlowVisitIdx = sv;
-              chosenFastVisitIdx = fastVisit.visitIndex;
-              break;
-            }
-          }
-
-          if (chosenSlowVisitIdx < 0 || chosenFastVisitIdx < 0) continue;
-
-          const slowPassVisit = lead.train.visits[chosenSlowVisitIdx];
-          const fastPassVisit = trail.train.visits[chosenFastVisitIdx];
-          const targetSlowDep = fastPassVisit.departureSec + minH;
-          const delta = targetSlowDep - slowPassVisit.departureSec;
-
+      // A. 后方其他交路的车（通常是快车）会追上本车 -> 本车在越行站待避
+      if (succ && succ.train.patternId !== train.patternId && train.autoOvertake && evaluatePair(cur, succ).violated) {
+        const minH = Math.max(getLineMinHeadway(cur.lineId), getLineMinHeadway(succ.lineId));
+        const turnoutClearSec = turnoutClearFor(minH);
+        let hold: { slowIdx: number; fastIdx: number; delta: number } | null = null;
+        // 冲突出在本区间上，只有在本区间起点站或更早的车站多停才改变得了本区间的发车 / 到达时刻
+        const slowLanes = arrivalLanesOf(train);
+        const fastLanes = arrivalLanesOf(succ.train);
+        for (let sv = cur.fromVisitIdx; sv >= 1; sv -= 1) {
+          const slowVisit = train.visits[sv];
+          if (!slowVisit.isStop || sv >= train.visits.length - 1) continue;
+          if (!mayYieldAtVisit(train, sv)) continue;
+          const cap = capOf(slowVisit.stationId);
+          const fastVisit = succ.train.visits.find(
+            (fv) =>
+              fv.stationId === slowVisit.stationId &&
+              fv.arrivalSec >= slowVisit.arrivalSec + turnoutClearSec - 1 &&
+              fv.departureSec <= slowVisit.departureSec + 660
+          );
+          if (!fastVisit) continue;
+          // 两车经复复线的不同轨道驶入本站：快慢两线各有站台线，等同于可越行的 2 条站台线
+          const onSplitLanes =
+            Boolean(slowLanes[sv]) && Boolean(fastLanes[fastVisit.visitIndex]) && slowLanes[sv] !== fastLanes[fastVisit.visitIndex];
+          if (!cap.canOvertake && !onSplitLanes) continue;
+          // 只有一条站台线（带中间通过线）时，慢车占着站台，快车必须从通过线不停站通过
+          if (fastVisit.isStop && !onSplitLanes && cap.stopTracksPerDirection < 2) continue;
+          const delta = fastVisit.departureSec + minH - slowVisit.departureSec;
           if (delta > 1 && delta <= 660) {
-            applyOvertakeHoldAtVisit(lead.train, chosenSlowVisitIdx, delta);
-            anyAdjusted = true;
-
-            const pairId = `${lead.train.trainId}::${trail.train.trainId}::${slowPassVisit.stationId}`;
-            if (
-              !recordedOvertakePairs.has(pairId) &&
-              fastPassVisit.arrivalSec >= windowStartSec &&
-              fastPassVisit.arrivalSec <= windowEndSec
-            ) {
-              recordedOvertakePairs.add(pairId);
-              overtakes.push({
-                id: pairId,
-                stationId: slowPassVisit.stationId,
-                stationName: slowPassVisit.stationName,
-                lineId: slowPassVisit.lineId,
-                timeSec: Math.round(fastPassVisit.arrivalSec),
-                fastTrainId: trail.train.trainId,
-                fastTrainCode: trail.train.trainCode,
-                slowTrainId: lead.train.trainId,
-                slowTrainCode: lead.train.trainCode,
-                holdAddedSec: Math.round(delta)
-              });
-            }
+            hold = { slowIdx: sv, fastIdx: fastVisit.visitIndex, delta };
             break;
           }
         }
-        if (anyAdjusted) break;
+        if (hold && totalHold + hold.delta <= MAX_TOTAL_HOLD_SEC) {
+          const slowVisit = train.visits[hold.slowIdx];
+          const fastVisit = succ.train.visits[hold.fastIdx];
+          applyHoldAtVisit(train, hold.slowIdx, hold.delta);
+          totalHold += hold.delta;
+          adjustments += 1;
+          const pairId = `${train.trainId}::${succ.train.trainId}::${slowVisit.stationId}`;
+          if (
+            !recordedOvertakePairs.has(pairId) &&
+            fastVisit.arrivalSec >= windowStartSec &&
+            fastVisit.arrivalSec <= windowEndSec
+          ) {
+            recordedOvertakePairs.add(pairId);
+            const crossPlatform = capOf(slowVisit.stationId).crossPlatformTransfer && fastVisit.isStop;
+            overtakes.push({
+              id: pairId,
+              stationId: slowVisit.stationId,
+              stationName: slowVisit.stationName,
+              lineId: slowVisit.lineId,
+              timeSec: Math.round(fastVisit.arrivalSec),
+              fastTrainId: succ.train.trainId,
+              fastTrainCode: succ.train.trainCode,
+              slowTrainId: train.trainId,
+              slowTrainCode: train.trainCode,
+              holdAddedSec: Math.round(hold.delta),
+              mode: 'station_hold',
+              ...(crossPlatform ? { crossPlatform: true } : {})
+            });
+          }
+          k = restartAfterVisit(hold.slowIdx);
+          continue;
+        }
       }
-    });
 
-    if (!anyAdjusted) break;
-  }
+      // A2. 复复线出口并线：前车是别的交路、刚从另一条复复线轨道驶入本站（已在区段内越行本车）且间隔不足
+      //     -> 本车在出口站（本区间起点）顺延，让前车先并入复线
+      if (pred && pred.train.patternId !== train.patternId) {
+        const v = cur.fromVisitIdx;
+        const myLane = arrivalLanesOf(train)[v];
+        const predLane = arrivalLanesOf(pred.train)[pred.fromVisitIdx];
+        if (
+          myLane &&
+          predLane &&
+          myLane !== predLane &&
+          v >= 1 &&
+          v < train.visits.length - 1 &&
+          train.visits[v].isStop &&
+          mayYieldAtVisit(train, v)
+        ) {
+          const check = evaluatePair(pred, cur);
+          const delta = Math.ceil(check.needed);
+          if (check.violated && delta > 0 && delta <= 660 && totalHold + delta <= MAX_TOTAL_HOLD_SEC) {
+            const mergeVisit = train.visits[v];
+            applyHoldAtVisit(train, v, delta);
+            totalHold += delta;
+            adjustments += 1;
+            const pairId = `${train.trainId}::${pred.train.trainId}::${mergeVisit.stationId}`;
+            const predDep = pred.train.visits[pred.fromVisitIdx].departureSec;
+            if (!recordedOvertakePairs.has(pairId) && predDep >= windowStartSec && predDep <= windowEndSec) {
+              recordedOvertakePairs.add(pairId);
+              overtakes.push({
+                id: pairId,
+                stationId: mergeVisit.stationId,
+                stationName: mergeVisit.stationName,
+                lineId: mergeVisit.lineId,
+                timeSec: Math.round(predDep),
+                fastTrainId: pred.train.trainId,
+                fastTrainCode: pred.train.trainCode,
+                slowTrainId: train.trainId,
+                slowTrainCode: train.trainCode,
+                holdAddedSec: delta,
+                mode: 'station_hold',
+                atLaneMerge: true
+              });
+            }
+            k = restartAfterVisit(v);
+            continue;
+          }
+        }
+      }
+
+      // B. 同一交路的上一班车（被让行拖慢）挡在前面 -> 本车在最近的中途停靠站顺延（同交路不互相越行）
+      let samePred: DirectedStepTraversal | null = null;
+      const myFirstDep = firstDep(train);
+      for (const other of list) {
+        if (other.train.patternId !== train.patternId || other.train.direction !== train.direction) continue;
+        const od = firstDep(other.train);
+        if (od < myFirstDep && (!samePred || od > firstDep(samePred.train))) samePred = other;
+      }
+      if (!samePred && pred && pred.train.patternId === train.patternId) samePred = pred;
+      if (samePred) {
+        const check = evaluatePair(samePred, cur);
+        if (check.violated) {
+          let holdIdx = -1;
+          for (let v = cur.fromVisitIdx; v >= 1; v -= 1) {
+            if (train.visits[v].isStop && v < train.visits.length - 1) {
+              holdIdx = v;
+              break;
+            }
+          }
+          const delta = Math.ceil(check.needed);
+          if (holdIdx >= 1 && delta > 0 && totalHold + delta <= MAX_TOTAL_HOLD_SEC) {
+            applyHoldAtVisit(train, holdIdx, delta);
+            totalHold += delta;
+            adjustments += 1;
+            k = restartAfterVisit(holdIdx);
+            continue;
+          }
+        }
+      }
+
+      k += 1;
+    }
+
+    own.forEach((entry) => {
+      const lst = placed.get(entry.trackKey);
+      if (lst) lst.push(entry);
+      else placed.set(entry.trackKey, [entry]);
+    });
+  });
 
   // 3. 扫描最终剩余的追踪间隔冲突（每对列车仅报告首次发生冲突的瓶颈点，避免连续刷屏）
   const rawConflicts: ProHeadwayConflict[] = [];
@@ -570,51 +807,25 @@ export function solveNetworkTimetable(params: {
       const trail = traversals[i + 1];
       if (lead.train.trainId === trail.train.trainId) continue;
 
-      const minH = getLineMinHeadway(lead.lineId);
-      const leadFromV = lead.train.visits[lead.fromVisitIdx];
-      const trailFromV = trail.train.visits[trail.fromVisitIdx];
-      const leadToV = lead.train.visits[lead.toVisitIdx];
-      const trailToV = trail.train.visits[trail.toVisitIdx];
-
-      const leadDep = leadFromV.departureSec;
-      const trailDep = trailFromV.departureSec;
-      const leadArr = leadToV.arrivalSec;
-      const trailArr = trailToV.arrivalSec;
-
-      const depGap = trailDep - leadDep;
-      // 若到达站具备越行配线且前车进副线停靠、后车走正线越行，咽喉道岔仅需半追踪间隔（≤60s）；否则需按正线/站台出清计算
-      const toHasSiding = Boolean(proOps.stationProfiles[lead.toStationId]?.hasPassingTrack);
-      const isActiveSidingSplit =
-        toHasSiding && leadToV.isStop !== trailToV.isStop;
-
-      const requiredArrGap = isActiveSidingSplit
-        ? Math.min(60, Math.round(minH * 0.5))
-        : minH;
-      const effectiveLeadClearAtEnd =
-        !toHasSiding && lead.toVisitIdx < lead.train.visits.length - 1 && !trailToV.isStop
-          ? leadToV.departureSec
-          : leadArr;
-      const arrGap = trailArr - effectiveLeadClearAtEnd;
-
-      const depViolation = depGap < minH - 1;
-      const arrViolation = arrGap < requiredArrGap - 1;
-      if (!depViolation && !arrViolation) continue;
+      const ev = evaluatePair(lead, trail);
+      if (!ev.violated) continue;
+      const { minH, depGap, arrGap, requiredArrGap, depViolation, arrViolation } = ev;
 
       const conflictAtEnd = arrViolation && (!depViolation || arrGap - requiredArrGap <= depGap - minH);
       const worstGap = conflictAtEnd ? arrGap : depGap;
-      const conflictTime = conflictAtEnd ? Math.max(leadArr, trailArr) : trailDep;
+      const conflictTime = conflictAtEnd ? Math.max(ev.leadArr, ev.trailArr) : ev.trailDep;
       if (conflictTime < windowStartSec || conflictTime > windowEndSec) continue;
 
       const conflictStationId = conflictAtEnd ? lead.toStationId : lead.fromStationId;
       const conflictStationName = stationMap.get(conflictStationId)?.name || conflictStationId;
 
-      // 寻找最适合增设越行线的中间停靠站（含当前到达站及前序停靠站）作为一键修复建议
+      // 寻找最适合改为待避站的中间停靠站（含当前到达站及前序停靠站）作为一键修复建议
       let suggestedId: string | undefined;
       let suggestedName: string | undefined;
       for (let sv = lead.toVisitIdx; sv >= 1; sv -= 1) {
         if (sv >= lead.train.visits.length - 1) continue;
         const v = lead.train.visits[sv];
-        if (v.isStop && !proOps.stationProfiles[v.stationId]?.hasPassingTrack) {
+        if (v.isStop && !capOf(v.stationId).canOvertake) {
           suggestedId = v.stationId;
           suggestedName = v.stationName;
           break;
@@ -642,6 +853,69 @@ export function solveNetworkTimetable(params: {
       });
     }
   });
+
+  // 3.1 复复线区段内的分轨越行：同一物理区间、同方向、不同轨道上的两车，若驶出本区间（到达站发车）时
+  //     先后次序与驶入时相反，即在本区间（或到达站）完成越行——无需慢车停站待避，单独列出供运行图标注
+  const laneOvertakes: ProOvertakeEvent[] = [];
+  const laneGroups = new Map<string, DirectedStepTraversal[]>();
+  finalEdgeMap.forEach((traversals) => {
+    traversals.forEach((t) => {
+      if (!t.lane) return;
+      const list = laneGroups.get(t.baseKey);
+      if (list) list.push(t);
+      else laneGroups.set(t.baseKey, [t]);
+    });
+  });
+  const recordedLanePairs = new Set<string>();
+  laneGroups.forEach((group) => {
+    const fast = group.filter((t) => t.lane === 'fast');
+    const slow = group.filter((t) => t.lane === 'slow');
+    fast.forEach((f) => {
+      const fDep = f.train.visits[f.fromVisitIdx].departureSec;
+      const fOut = f.train.visits[f.toVisitIdx];
+      slow.forEach((sl) => {
+        if (sl.train.trainId === f.train.trainId) return;
+        const sDep = sl.train.visits[sl.fromVisitIdx].departureSec;
+        const sOut = sl.train.visits[sl.toVisitIdx];
+        const fOutT = f.toVisitIdx < f.train.visits.length - 1 ? fOut.departureSec : fOut.arrivalSec;
+        const sOutT = sl.toVisitIdx < sl.train.visits.length - 1 ? sOut.departureSec : sOut.arrivalSec;
+        let overtaker: DirectedStepTraversal | null = null;
+        let overtaken: DirectedStepTraversal | null = null;
+        if (fDep > sDep && fOutT < sOutT) {
+          overtaker = f;
+          overtaken = sl;
+        } else if (sDep > fDep && sOutT < fOutT) {
+          overtaker = sl;
+          overtaken = f;
+        }
+        if (!overtaker || !overtaken) return;
+        // 到达先后未变、是被越车在到达站多停（越行待避 / 出口并线顺延）才让出次序的，已记为停站待避，不重复计
+        const overtakerArr = overtaker.train.visits[overtaker.toVisitIdx].arrivalSec;
+        const overtakenToVisit = overtaken.train.visits[overtaken.toVisitIdx];
+        if (overtakerArr >= overtakenToVisit.arrivalSec && overtakenToVisit.overtakeHoldSec > 0) return;
+        const pairId = `lane::${overtaken.train.trainId}::${overtaker.train.trainId}`;
+        if (recordedLanePairs.has(pairId)) return;
+        const atV = overtaker.train.visits[overtaker.toVisitIdx];
+        const timeSec = Math.round(atV.arrivalSec);
+        if (timeSec < windowStartSec || timeSec > windowEndSec) return;
+        recordedLanePairs.add(pairId);
+        laneOvertakes.push({
+          id: pairId,
+          stationId: atV.stationId,
+          stationName: atV.stationName,
+          lineId: overtaker.lineId,
+          timeSec,
+          fastTrainId: overtaker.train.trainId,
+          fastTrainCode: overtaker.train.trainCode,
+          slowTrainId: overtaken.train.trainId,
+          slowTrainCode: overtaken.train.trainCode,
+          holdAddedSec: 0,
+          mode: 'quad_lane'
+        });
+      });
+    });
+  });
+  laneOvertakes.sort((a, b) => a.timeSec - b.timeSec);
 
   rawConflicts.sort((a, b) => a.timeSec - b.timeSec);
   const seenConflictTrainPair = new Set<string>();
@@ -739,7 +1013,9 @@ export function solveNetworkTimetable(params: {
 
   sectionStatsMap.forEach(({ tph, pphpd, sec }) => {
     const minH = getLineMinHeadway(sec.lineId);
-    const signalMaxTph = Math.floor((3600 / minH) * 10) / 10;
+    // 复复线区段每方向两条轨道，信号通过能力按轨道数叠加
+    const tracks = sectionTracksPerDirection(proOps.sectionOverrides[sec.id]);
+    const signalMaxTph = Math.floor((3600 / minH) * tracks * 10) / 10;
     const roundedTph = Math.round(tph * 10) / 10;
     const roundedPphpd = Math.round(pphpd);
     if (roundedTph > peakSectionTph) peakSectionTph = roundedTph;
@@ -761,6 +1037,7 @@ export function solveNetworkTimetable(params: {
     windowEndSec,
     trains,
     overtakes,
+    laneOvertakes,
     conflicts,
     bottlenecks,
     sectionCapacity,
@@ -852,35 +1129,36 @@ export function autoResolveCorridorConflicts(params: {
       ? res.conflicts.filter((c) => sharedChecker.areShared(c.lineId, targetLineId))
       : res.conflicts;
 
-  // 第一阶段：按结构性瓶颈最多自动启用 3 座关键越行配线站
-  for (let round = 0; round < 3; round += 1) {
-    const solved = solveNetworkTimetable({
-      graph,
-      proOps: working,
-      validations,
-      kinematicsMap,
-      isGeoMode
-    });
-    const relBns = targetLineId
-      ? solved.bottlenecks.filter((b) => sharedChecker.areShared(b.lineId, targetLineId))
-      : solved.bottlenecks;
-    const passCandidate = relBns.find(
-      (b) => b.suggestedPassingStationId && !working.stationProfiles[b.suggestedPassingStationId]?.hasPassingTrack
-    );
-    if (!passCandidate || !passCandidate.suggestedPassingStationId) break;
-    const sid = passCandidate.suggestedPassingStationId;
-    working = {
-      ...working,
-      stationProfiles: {
-        ...working.stationProfiles,
-        [sid]: {
-          ...working.stationProfiles[sid],
-          hasPassingTrack: true
+  // 第一阶段：按结构性瓶颈逐个启用越行配线站，直到不再缺越行站（单次最多新增 MAX_NEW_PASSING_PER_PASS 座）
+  const MAX_NEW_PASSING_PER_PASS = 8;
+  const enablePassingTracksForBottlenecks = () => {
+    for (let round = 0; round < MAX_NEW_PASSING_PER_PASS; round += 1) {
+      const solved = solveNetworkTimetable({
+        graph,
+        proOps: working,
+        validations,
+        kinematicsMap,
+        isGeoMode
+      });
+      const relBns = targetLineId
+        ? solved.bottlenecks.filter((b) => sharedChecker.areShared(b.lineId, targetLineId))
+        : solved.bottlenecks;
+      const profiles = working.stationProfiles;
+      const passCandidate = relBns.find(
+        (b) => b.suggestedPassingStationId && !stationCanOvertake(profiles[b.suggestedPassingStationId])
+      );
+      if (!passCandidate || !passCandidate.suggestedPassingStationId) break;
+      const sid = passCandidate.suggestedPassingStationId;
+      working = {
+        ...working,
+        stationProfiles: {
+          ...working.stationProfiles,
+          [sid]: applyStationType(working.stationProfiles[sid], LEGACY_PASSING_STATION_TYPE)
         }
-      }
-    };
-    addedPassingStationNames.push(stationMap.get(sid)?.name || passCandidate.suggestedPassingStationName || sid);
-  }
+      };
+      addedPassingStationNames.push(stationMap.get(sid)?.name || passCandidate.suggestedPassingStationName || sid);
+    }
+  };
 
   // 第二阶段：对涉及该走廊的非基准交路（快车/跨线/小交路或第2条起交路）自动搜索错峰相位
   const relevantPatterns = working.servicePatterns.filter((p) => {
@@ -891,36 +1169,47 @@ export function autoResolveCorridorConflicts(params: {
     );
   });
 
-  relevantPatterns.forEach((pat, idx) => {
-    // 保留第 1 条基准普通车作为相位 0 锚点，对其余交路逐一对齐最优错峰秒数
-    if (idx === 0 && pat.category === 'local') return;
-    const currentSolved = solveNetworkTimetable({
-      graph,
-      proOps: working,
-      validations,
-      kinematicsMap,
-      isGeoMode
-    });
-    if (filterRelevantConflicts(currentSolved).length === 0 && currentSolved.overtakes.length === 0) return;
+  const optimizePhases = () => {
+    relevantPatterns.forEach((pat, idx) => {
+      // 保留第 1 条基准普通车作为相位 0 锚点，对其余交路逐一对齐最优错峰秒数
+      if (idx === 0 && pat.category === 'local') return;
+      const currentSolved = solveNetworkTimetable({
+        graph,
+        proOps: working,
+        validations,
+        kinematicsMap,
+        isGeoMode
+      });
+      if (filterRelevantConflicts(currentSolved).length === 0 && currentSolved.overtakes.length === 0) return;
 
-    const rec = recommendOptimalPhaseOffset({
-      graph,
-      proOps: working,
-      validations,
-      kinematicsMap,
-      targetPatternId: pat.id,
-      isGeoMode
+      const rec = recommendOptimalPhaseOffset({
+        graph,
+        proOps: working,
+        validations,
+        kinematicsMap,
+        targetPatternId: pat.id,
+        isGeoMode
+      });
+      const current = working.servicePatterns.find((item) => item.id === pat.id);
+      if (current && rec.bestOffsetSec !== (current.firstDepartureOffsetSec || 0)) {
+        working = {
+          ...working,
+          servicePatterns: working.servicePatterns.map((item) =>
+            item.id === pat.id ? { ...item, firstDepartureOffsetSec: rec.bestOffsetSec } : item
+          )
+        };
+        adjustedPatternSet.add(pat.name);
+      }
     });
-    if (rec.bestOffsetSec !== (pat.firstDepartureOffsetSec || 0)) {
-      working = {
-        ...working,
-        servicePatterns: working.servicePatterns.map((item) =>
-          item.id === pat.id ? { ...item, firstDepartureOffsetSec: rec.bestOffsetSec } : item
-        )
-      };
-      adjustedPatternSet.add(pat.name);
-    }
-  });
+  };
+
+  // 先补越行站再错峰；错峰后追越地点可能移动，再补一轮、再错峰一轮
+  for (let pass = 0; pass < 2; pass += 1) {
+    enablePassingTracksForBottlenecks();
+    optimizePhases();
+    const check = solveNetworkTimetable({ graph, proOps: working, validations, kinematicsMap, isGeoMode });
+    if (filterRelevantConflicts(check).length === 0) break;
+  }
 
   const finalRes = solveNetworkTimetable({
     graph,
@@ -1030,6 +1319,8 @@ export interface MareyAxisStation {
   yRatio: number;
   hasTurnback: boolean;
   hasPassingTrack: boolean;
+  /** 站型简称（如 2面4线 / 通过线），用于纵轴提示 */
+  stationTypeLabel: string;
 }
 
 export interface MareyThreadPoint {
@@ -1054,7 +1345,8 @@ export interface MareyTrainThread {
 
 export interface MareyMarker {
   id: string;
-  kind: 'overtake' | 'conflict';
+  /** overtake：越行站停站待避；lane_overtake：复复线区段分轨越行（无需停站）；conflict：追踪冲突 */
+  kind: 'overtake' | 'lane_overtake' | 'conflict';
   timeSec: number;
   yRatio: number;
   stationId: string;
@@ -1074,6 +1366,8 @@ export interface MareyDiagramModel {
   windowStartSec: number;
   windowEndSec: number;
   stations: MareyAxisStation[];
+  /** 纵轴上属于方向别复复线的连续区段（按纵轴车站下标，含两端） */
+  quadSpans: Array<{ fromIdx: number; toIdx: number }>;
   threads: MareyTrainThread[];
   markers: MareyMarker[];
   bottlenecks: ProConflictBottleneck[];
@@ -1114,6 +1408,7 @@ export function buildMareyDiagramModel(params: {
       windowStartSec: timetable.windowStartSec,
       windowEndSec: timetable.windowEndSec,
       stations: [],
+      quadSpans: [],
       threads: [],
       markers: [],
       bottlenecks: []
@@ -1138,6 +1433,7 @@ export function buildMareyDiagramModel(params: {
       windowStartSec: timetable.windowStartSec,
       windowEndSec: timetable.windowEndSec,
       stations: [],
+      quadSpans: [],
       threads: [],
       markers: [],
       bottlenecks: []
@@ -1155,13 +1451,7 @@ export function buildMareyDiagramModel(params: {
     if (step.kind === 'section') {
       const sec = sectionMap.get(step.sectionId);
       if (sec) {
-        cumM += measureSectionDistance(
-          sec,
-          stationMap,
-          proOps.scaleConfig,
-          proOps.sectionOverrides,
-          isGeoMode
-        ).meters;
+        cumM += sectionDistance(graph, proOps, isGeoMode, sec).meters;
       }
     }
     rawMeters.push(cumM);
@@ -1176,15 +1466,26 @@ export function buildMareyDiagramModel(params: {
     const uniformRatio = count > 1 ? idx / (count - 1) : 0;
     const yRatio = count > 1 ? 0.68 * distRatio + 0.32 * uniformRatio : 0;
     const isClosure = Boolean(activeSub.isClosedLoop && idx === count - 1);
+    const cap = resolveStationCapability(prof);
     return {
       index: idx,
       stationId: sid,
       stationName: isClosure ? `${st?.name || sid} ↻` : st?.name || sid,
       cumulativeKm: Math.round((rawMeters[idx] / 1000) * 100) / 100,
       yRatio,
-      hasTurnback: Boolean(prof?.hasTurnback),
-      hasPassingTrack: Boolean(prof?.hasPassingTrack)
+      hasTurnback: cap.turnback !== 'none',
+      hasPassingTrack: cap.canOvertake,
+      stationTypeLabel: cap.shortLabel
     };
+  });
+
+  // 纵轴上连续的复复线区段（用浅色底带标出，区段内快慢车交叉属正常分轨越行）
+  const quadSpans: Array<{ fromIdx: number; toIdx: number }> = [];
+  activeSub.steps.forEach((step, i) => {
+    if (step.kind !== 'section' || sectionTracksPerDirection(proOps.sectionOverrides[step.sectionId]) < 2) return;
+    const last = quadSpans[quadSpans.length - 1];
+    if (last && last.toIdx === i) last.toIdx = i + 1;
+    else quadSpans.push({ fromIdx: i, toIdx: i + 1 });
   });
 
   // 相邻走廊物理区间边索引：pairKey(u, v) -> Array<{ topIdx, bottomIdx, sectionId }>
@@ -1348,7 +1649,26 @@ export function buildMareyDiagramModel(params: {
       yRatio: ax.yRatio,
       stationId: ov.stationId,
       stationName: ov.stationName,
-      label: `${formatClockSec(ov.timeSec)} ${ov.fastTrainCode} 在「${ov.stationName}」越行超越 ${ov.slowTrainCode}（待避 +${ov.holdAddedSec}s）`
+      label: ov.atLaneMerge
+        ? `${formatClockSec(ov.timeSec)} 复复线出口「${ov.stationName}」并线：${ov.slowTrainCode} 顺延 +${ov.holdAddedSec}s，让已越行的 ${ov.fastTrainCode} 先并入`
+        : `${formatClockSec(ov.timeSec)} ${ov.fastTrainCode} 在「${ov.stationName}」越行超越 ${ov.slowTrainCode}（待避 +${ov.holdAddedSec}s${
+            ov.crossPlatform ? '，同台缓急接续' : ''
+          }）`
+    });
+  });
+
+  (timetable.laneOvertakes || []).forEach((ov) => {
+    if (!sharedChecker.areShared(ov.lineId, line.id)) return;
+    const ax = stationToAxis.get(ov.stationId);
+    if (!ax) return;
+    markers.push({
+      id: `lov_${ov.id}`,
+      kind: 'lane_overtake',
+      timeSec: ov.timeSec,
+      yRatio: ax.yRatio,
+      stationId: ov.stationId,
+      stationName: ov.stationName,
+      label: `${formatClockSec(ov.timeSec)} 复复线分轨越行：${ov.fastTrainCode} 在「${ov.stationName}」前后超越 ${ov.slowTrainCode}（无需停站待避）`
     });
   });
 
@@ -1395,6 +1715,7 @@ export function buildMareyDiagramModel(params: {
     windowStartSec: timetable.windowStartSec,
     windowEndSec: timetable.windowEndSec,
     stations: axisStations,
+    quadSpans,
     threads,
     markers,
     bottlenecks: corridorBottlenecks
@@ -1505,6 +1826,21 @@ export function buildMareyDiagramSvg(
     }
   }
 
+  // 复复线区段浅色底带
+  (model.quadSpans || []).forEach((span) => {
+    const a = model.stations[span.fromIdx];
+    const b = model.stations[span.toIdx];
+    if (!a || !b) return;
+    const y1 = ratioToY(Math.min(a.yRatio, b.yRatio));
+    const y2 = ratioToY(Math.max(a.yRatio, b.yRatio));
+    parts.push(
+      `<rect x="${leftLabelW}" y="${y1.toFixed(1)}" width="${plotW}" height="${Math.max(1, y2 - y1).toFixed(
+        1
+      )}" fill="${isDark ? 'rgba(56, 189, 248, 0.08)' : 'rgba(14, 165, 233, 0.07)'}"/>`,
+      `<text x="${leftLabelW + 6}" y="${(y1 + 12).toFixed(1)}" font-size="9.5" fill="${textSub}">复复线</text>`
+    );
+  });
+
   // 横向车站标尺线与左侧站名
   model.stations.forEach((st) => {
     const y = ratioToY(st.yRatio);
@@ -1564,6 +1900,12 @@ export function buildMareyDiagramSvg(
     if (mk.kind === 'overtake') {
       parts.push(
         `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="#10b981" stroke="${bg}" stroke-width="1.8"><title>${escapeXml(
+          mk.label
+        )}</title></circle>`
+      );
+    } else if (mk.kind === 'lane_overtake') {
+      parts.push(
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.2" fill="${bg}" stroke="#0ea5e9" stroke-width="2"><title>${escapeXml(
           mk.label
         )}</title></circle>`
       );

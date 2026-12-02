@@ -125,6 +125,10 @@ function normalizeStations(rawStations: unknown): Station[] {
       const normalized: Station = { id, name, x, y };
       if (typeof st.lng === 'number' && Number.isFinite(st.lng)) normalized.lng = st.lng;
       if (typeof st.lat === 'number' && Number.isFinite(st.lat)) normalized.lat = st.lat;
+      if (typeof st.refLng === 'number' && Number.isFinite(st.refLng) && typeof st.refLat === 'number' && Number.isFinite(st.refLat)) {
+        normalized.refLng = st.refLng;
+        normalized.refLat = st.refLat;
+      }
       if (typeof st.note === 'string' && st.note) normalized.note = st.note;
       if (typeof st.labelPosition === 'string') normalized.labelPosition = st.labelPosition as Station['labelPosition'];
       if (st.kind === 'junction') {

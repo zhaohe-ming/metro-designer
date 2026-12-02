@@ -1,13 +1,15 @@
 import { Line } from '../types';
 import { MapGraph } from '../lib/graphOps';
-import { measureSectionDistance } from './distance';
+import { sectionDistance } from './distance';
 import { ServiceKinematicsResult } from './kinematics';
 import { decomposeLineIntoSubCorridors } from './reconcile';
 import {
   makeCanonicalLinePairKey,
   ProOpsDocument,
   ProServicePattern,
-  ProServiceValidation
+  ProServiceValidation,
+  resolveStationCapability,
+  stationCanOvertake
 } from './types';
 
 export interface CorridorColumn {
@@ -196,8 +198,8 @@ export function buildCorridorDiagramModel(params: {
             subCorridorId: sc.id,
             ...(idx === 0 ? { subCorridorLabel: sc.label } : {}),
             transferLines: collectTransferLinesForStation(graph, sid, line.id),
-            hasTurnback: Boolean(prof?.hasTurnback),
-            hasPassingTrack: Boolean(prof?.hasPassingTrack)
+            hasTurnback: resolveStationCapability(prof).turnback !== 'none',
+            hasPassingTrack: stationCanOvertake(prof)
           });
         });
         return;
@@ -227,21 +229,15 @@ export function buildCorridorDiagramModel(params: {
         subCorridorId: sc.id,
         ...(multiSub || sc.isClosedLoop ? { subCorridorLabel: sc.label } : {}),
         transferLines: collectTransferLinesForStation(graph, firstId, line.id),
-        hasTurnback: Boolean(firstProf?.hasTurnback),
-        hasPassingTrack: Boolean(firstProf?.hasPassingTrack)
+        hasTurnback: resolveStationCapability(firstProf).turnback !== 'none',
+        hasPassingTrack: stationCanOvertake(firstProf)
       });
 
       sc.steps.forEach((step, stepIdx) => {
         if (step.kind !== 'section') return;
         const sec = sectionMap.get(step.sectionId);
         if (sec) {
-          cumMeters += measureSectionDistance(
-            sec,
-            stationMap,
-            proOps.scaleConfig,
-            proOps.sectionOverrides,
-            isGeoMode
-          ).meters;
+          cumMeters += sectionDistance(graph, proOps, isGeoMode, sec).meters;
         }
         const st = stationMap.get(step.toStationId);
         const prof = proOps.stationProfiles[step.toStationId];
@@ -262,8 +258,8 @@ export function buildCorridorDiagramModel(params: {
           subCorridorId: sc.id,
           ...(isClosureCol ? { isLoopClosure: true } : {}),
           transferLines: collectTransferLinesForStation(graph, step.toStationId, line.id),
-          hasTurnback: Boolean(prof?.hasTurnback),
-          hasPassingTrack: Boolean(prof?.hasPassingTrack)
+          hasTurnback: resolveStationCapability(prof).turnback !== 'none',
+          hasPassingTrack: stationCanOvertake(prof)
         });
       });
     });

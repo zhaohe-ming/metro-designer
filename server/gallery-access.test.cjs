@@ -211,5 +211,7 @@ test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly
   assert.ok(populated.proOps);
   assert.equal(populated.proOps.servicePatterns.length, 1);
   assert.equal(populated.proOps.lineSpecs.L1.maxSpeedKmh, 120);
-  assert.equal(populated.proOps.stationProfiles.S1.hasPassingTrack, true);
+  // 旧版越行站开关在归一化时迁移为 2 面 4 线待避站型
+  assert.equal(populated.proOps.stationProfiles.S1.stationType, 'side_2p4t');
+  assert.equal(populated.proOps.stationProfiles.S1.hasPassingTrack, undefined);
 });

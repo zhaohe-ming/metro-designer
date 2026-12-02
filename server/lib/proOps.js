@@ -9,6 +9,20 @@ const DEFAULT_SCALE_CONFIG = {
 const VALID_STOCKS = ['4B', '6B', '6A', '8A', '4D', '8D', 'custom'];
 const VALID_CATEGORIES = ['local', 'express', 'rapid', 'nonstop', 'short_turn', 'through'];
 
+// 与 src/pro-ops/types.ts STATION_TYPE_TEMPLATES 同步：站型 → 模板折返方式
+const STATION_TYPE_TURNBACK = {
+  island_1p2t: 'none',
+  side_2p4t: 'none',
+  island_2p4t: 'none',
+  through_track: 'none',
+  terminal_front: 'front',
+  terminal_rear: 'rear'
+};
+const DEFAULT_STATION_TYPE = 'island_1p2t';
+const LEGACY_PASSING_STATION_TYPE = 'side_2p4t';
+const isStationType = (val) => typeof val === 'string' && Object.prototype.hasOwnProperty.call(STATION_TYPE_TURNBACK, val);
+const isTurnbackMode = (val) => val === 'none' || val === 'front' || val === 'rear';
+
 function clampNum(val, fallback, min, max) {
   const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
   return Math.max(min, Math.min(max, n));
@@ -16,6 +30,62 @@ function clampNum(val, fallback, min, max) {
 
 function cleanStr(val, maxLen = 96) {
   return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+}
+
+// 与 src/pro-ops/types.ts deriveSegmentsFromRouteSteps 同步：旧版跨线直通交路按跨线连接处切成多段
+function deriveSegmentsFromRouteSteps(code, category, steps) {
+  if (steps.length === 0 || !steps.some((s) => s.kind === 'connection')) return null;
+  if (steps[0].kind === 'connection' || steps[steps.length - 1].kind === 'connection') return null;
+  const segments = [];
+  const allStopFlags = [];
+  const nextSteps = [];
+  let cur = null;
+  let pendingVia;
+  let pendingStartStop;
+  for (let idx = 0; idx < steps.length; idx += 1) {
+    const step = steps[idx];
+    if (step.kind === 'connection') {
+      if (!cur) return null;
+      segments.push(cur);
+      cur = null;
+      pendingVia = step.connectionId;
+      pendingStartStop = step.fromStationId !== step.toStationId && step.stopAtEnd ? step.toStationId : undefined;
+      nextSteps.push({ ...step, segmentIndex: segments.length });
+      continue;
+    }
+    if (cur && cur.lineId !== step.lineId) return null;
+    if (!cur) {
+      cur = {
+        lineId: step.lineId,
+        fromStationId: step.fromStationId,
+        toStationId: step.toStationId,
+        ...(step.fromStationNameHint ? { fromStationNameHint: step.fromStationNameHint } : {}),
+        code,
+        category,
+        stopMode: 'list',
+        stopStationIds: pendingStartStop ? [pendingStartStop] : [],
+        ...(pendingVia ? { viaConnectionId: pendingVia } : {})
+      };
+      allStopFlags.push([]);
+      pendingVia = undefined;
+      pendingStartStop = undefined;
+    }
+    cur.toStationId = step.toStationId;
+    if (step.toStationNameHint) cur.toStationNameHint = step.toStationNameHint;
+    const stops = step.stopAtEnd || idx === steps.length - 1;
+    allStopFlags[allStopFlags.length - 1].push(stops);
+    if (stops && !cur.stopStationIds.includes(step.toStationId)) cur.stopStationIds.push(step.toStationId);
+    nextSteps.push({ ...step, segmentIndex: segments.length });
+  }
+  if (cur) segments.push(cur);
+  if (segments.length < 2 || allStopFlags.some((flags) => flags.length === 0)) return null;
+  segments.forEach((seg, k) => {
+    if (allStopFlags[k].every(Boolean)) {
+      seg.stopMode = 'all';
+      seg.stopStationIds = [];
+    }
+  });
+  return { segments, routeSteps: nextSteps };
 }
 
 function normalizeProOpsDocument(raw) {
@@ -50,19 +120,39 @@ function normalizeProOpsDocument(raw) {
         accelMps2: Math.round(clampNum(item.accelMps2, 1.0, 0.2, 2.5) * 100) / 100,
         decelMps2: Math.round(clampNum(item.decelMps2, 1.1, 0.2, 2.5) * 100) / 100,
         turnbackSec: Math.round(clampNum(item.turnbackSec, 150, 30, 900)),
-        minHeadwaySec: Math.round(clampNum(item.minHeadwaySec, 120, 45, 900))
+        minHeadwaySec: Math.round(clampNum(item.minHeadwaySec, 120, 45, 900)),
+        // 与 src/pro-ops/types.ts 同步：整条线全长标定（米）
+        ...(typeof item.lengthMetersOverride === 'number' && Number.isFinite(item.lengthMetersOverride) && item.lengthMetersOverride > 0
+          ? { lengthMetersOverride: Math.round(clampNum(item.lengthMetersOverride, 10000, 100, 2000000)) }
+          : {})
       };
     });
   }
 
+  // 与 src/pro-ops/types.ts 同步：站型迁移（旧 hasPassingTrack: true → 2 面 4 线；仅 hasTurnback → 站后折返站）
   const stationProfiles = {};
+  const explicitLayoutIds = new Set();
   if (raw.stationProfiles && typeof raw.stationProfiles === 'object' && !Array.isArray(raw.stationProfiles)) {
     Object.entries(raw.stationProfiles).slice(0, 2000).forEach(([stationId, item]) => {
       const key = cleanStr(stationId, 96);
       if (!key || !item || typeof item !== 'object') return;
       const prof = {};
-      if (typeof item.hasTurnback === 'boolean') prof.hasTurnback = item.hasTurnback;
-      if (typeof item.hasPassingTrack === 'boolean') prof.hasPassingTrack = item.hasPassingTrack;
+      if (isStationType(item.stationType)) {
+        prof.stationType = item.stationType;
+      } else if (item.hasPassingTrack === true) {
+        prof.stationType = LEGACY_PASSING_STATION_TYPE;
+        if (item.hasTurnback === true) prof.turnbackMode = 'rear';
+      } else if (item.hasTurnback === true) {
+        prof.stationType = 'terminal_rear';
+      } else if (item.hasPassingTrack === false) {
+        prof.stationType = DEFAULT_STATION_TYPE;
+      }
+      if (isStationType(item.stationType) || typeof item.hasPassingTrack === 'boolean') explicitLayoutIds.add(key);
+      if (isTurnbackMode(item.turnbackMode)) {
+        const tplTurnback = STATION_TYPE_TURNBACK[prof.stationType || DEFAULT_STATION_TYPE];
+        if (item.turnbackMode !== tplTurnback) prof.turnbackMode = item.turnbackMode;
+        else delete prof.turnbackMode;
+      }
       if (typeof item.dwellSec === 'number' && Number.isFinite(item.dwellSec)) {
         prof.dwellSec = Math.round(clampNum(item.dwellSec, 30, 5, 600));
       }
@@ -79,6 +169,24 @@ function normalizeProOpsDocument(raw) {
     });
   }
 
+  // 与 src/pro-ops/types.ts 同步：旧版 lineSpecs[线].passingLoopStationIds 迁移为待避站型，已明确设置站型/越行开关的车站不覆盖
+  if (raw.lineSpecs && typeof raw.lineSpecs === 'object' && !Array.isArray(raw.lineSpecs)) {
+    Object.values(raw.lineSpecs).forEach((item) => {
+      if (!item || !Array.isArray(item.passingLoopStationIds)) return;
+      item.passingLoopStationIds.slice(0, 200).forEach((rawId) => {
+        const sid = cleanStr(rawId, 96);
+        if (!sid || explicitLayoutIds.has(sid)) return;
+        explicitLayoutIds.add(sid);
+        const prev = stationProfiles[sid] || {};
+        const prevTurnback = prev.turnbackMode || STATION_TYPE_TURNBACK[prev.stationType || DEFAULT_STATION_TYPE];
+        const next = { ...prev, stationType: LEGACY_PASSING_STATION_TYPE };
+        delete next.turnbackMode;
+        if (prevTurnback && prevTurnback !== 'none') next.turnbackMode = prevTurnback;
+        stationProfiles[sid] = next;
+      });
+    });
+  }
+
   const sectionOverrides = {};
   if (raw.sectionOverrides && typeof raw.sectionOverrides === 'object' && !Array.isArray(raw.sectionOverrides)) {
     Object.entries(raw.sectionOverrides).slice(0, 3000).forEach(([sectionId, item]) => {
@@ -90,6 +198,13 @@ function normalizeProOpsDocument(raw) {
       }
       if (typeof item.speedLimitKmh === 'number' && Number.isFinite(item.speedLimitKmh)) {
         ov.speedLimitKmh = Math.round(clampNum(item.speedLimitKmh, 80, 15, 350));
+      }
+      // 与 src/pro-ops/types.ts 同步：方向别复复线（每方向 2 条轨道）与快线车种
+      if (typeof item.tracksPerDirection === 'number' && Number.isFinite(item.tracksPerDirection) && item.tracksPerDirection >= 2) {
+        ov.tracksPerDirection = 2;
+        if (Array.isArray(item.fastTrackCategories)) {
+          ov.fastTrackCategories = VALID_CATEGORIES.filter((c) => item.fastTrackCategories.includes(c));
+        }
       }
       if (Object.keys(ov).length > 0) sectionOverrides[key] = ov;
     });
@@ -149,6 +264,10 @@ function normalizeProOpsDocument(raw) {
           typeof step.dwellSecOverride === 'number' && Number.isFinite(step.dwellSecOverride)
             ? Math.round(clampNum(step.dwellSecOverride, 30, 5, 600))
             : undefined;
+        const segIdx =
+          typeof step.segmentIndex === 'number' && Number.isInteger(step.segmentIndex) && step.segmentIndex >= 0 && step.segmentIndex < 60
+            ? step.segmentIndex
+            : undefined;
         if (step.kind === 'connection') {
           const connectionId = cleanStr(step.connectionId, 96);
           const fromLineId = cleanStr(step.fromLineId, 96);
@@ -166,7 +285,8 @@ function normalizeProOpsDocument(raw) {
             ...(fromHint ? { fromStationNameHint: fromHint } : {}),
             ...(toHint ? { toStationNameHint: toHint } : {}),
             stopAtEnd: step.stopAtEnd !== false,
-            ...(dwellOverride !== undefined ? { dwellSecOverride: dwellOverride } : {})
+            ...(dwellOverride !== undefined ? { dwellSecOverride: dwellOverride } : {}),
+            ...(segIdx !== undefined ? { segmentIndex: segIdx } : {})
           });
         } else {
           const sectionId = cleanStr(step.sectionId, 96);
@@ -183,7 +303,8 @@ function normalizeProOpsDocument(raw) {
             ...(fromHint ? { fromStationNameHint: fromHint } : {}),
             ...(toHint ? { toStationNameHint: toHint } : {}),
             stopAtEnd: step.stopAtEnd !== false,
-            ...(dwellOverride !== undefined ? { dwellSecOverride: dwellOverride } : {})
+            ...(dwellOverride !== undefined ? { dwellSecOverride: dwellOverride } : {}),
+            ...(segIdx !== undefined ? { segmentIndex: segIdx } : {})
           });
         }
       });
@@ -196,20 +317,64 @@ function normalizeProOpsDocument(raw) {
           ? Math.round(clampNum(item.startDwellSecOverride, 30, 5, 600))
           : undefined;
 
+      const code = cleanStr(item.code, 16) || (category === 'express' ? '快车' : '普通');
+
+      // 与 src/pro-ops/types.ts 同步：多段直通（每段线路 / 起止站 / 车种 / 停站），旧版直通交路按连接处自动切段
+      let segments;
+      let finalSteps = routeSteps;
+      if (Array.isArray(item.segments)) {
+        const cleaned = [];
+        item.segments.slice(0, 40).forEach((seg) => {
+          if (!seg || typeof seg !== 'object') return;
+          const lineId = cleanStr(seg.lineId, 96);
+          const fromStationId = cleanStr(seg.fromStationId, 96);
+          const toStationId = cleanStr(seg.toStationId, 96);
+          if (!lineId || !fromStationId || !toStationId) return;
+          const segCategory = VALID_CATEGORIES.includes(seg.category) ? seg.category : category;
+          const fromHint = cleanStr(seg.fromStationNameHint, 64);
+          const toHint = cleanStr(seg.toStationNameHint, 64);
+          const via = cleanStr(seg.viaConnectionId, 96);
+          const stopIds = Array.isArray(seg.stopStationIds)
+            ? Array.from(new Set(seg.stopStationIds.slice(0, 600).map((v) => cleanStr(v, 96)).filter(Boolean)))
+            : [];
+          cleaned.push({
+            lineId,
+            fromStationId,
+            toStationId,
+            ...(fromHint ? { fromStationNameHint: fromHint } : {}),
+            ...(toHint ? { toStationNameHint: toHint } : {}),
+            code: cleanStr(seg.code, 16) || code,
+            category: segCategory,
+            stopMode: seg.stopMode === 'list' ? 'list' : 'all',
+            stopStationIds: seg.stopMode === 'list' ? stopIds : [],
+            ...(via ? { viaConnectionId: via } : {})
+          });
+        });
+        if (cleaned.length > 0) segments = cleaned;
+      }
+      if (!segments) {
+        const derived = deriveSegmentsFromRouteSteps(code, category, routeSteps);
+        if (derived) {
+          segments = derived.segments;
+          finalSteps = derived.routeSteps;
+        }
+      }
+
       const defaultAutoOvertake = category === 'local' || category === 'short_turn';
       servicePatterns.push({
         id,
         name: cleanStr(item.name, 64) || `运行交路 ${idx + 1}`,
-        code: cleanStr(item.code, 16) || '普通',
+        code,
         color,
         category,
         stopAtStart: item.stopAtStart !== false,
         ...(startDwell !== undefined ? { startDwellSecOverride: startDwell } : {}),
-        routeSteps,
+        routeSteps: finalSteps,
         headwaySec: Math.round(clampNum(item.headwaySec, 240, 60, 7200)),
         firstDepartureOffsetSec: Math.round(clampNum(item.firstDepartureOffsetSec, 0, 0, 7199)),
         autoOvertake: typeof item.autoOvertake === 'boolean' ? item.autoOvertake : defaultAutoOvertake,
-        bidirectional: item.bidirectional !== false
+        bidirectional: item.bidirectional !== false,
+        ...(segments ? { segments } : {})
       });
     });
   }

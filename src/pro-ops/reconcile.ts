@@ -1,6 +1,7 @@
 import { Line, Section, Station } from '../types';
 import { deriveLineTopology, MapGraph } from '../lib/graphOps';
 import { createId } from '../utils/id';
+import { compileServiceSegments } from './throughService';
 import {
   cloneProOpsDocument,
   ProOpsDocument,
@@ -237,7 +238,8 @@ export function reconcileProOps(graph: MapGraph, doc: ProOpsDocument): Reconcile
             stopAtEnd: isLast ? step.stopAtEnd : intermediateStopDefault,
             ...(isLast && step.dwellSecOverride !== undefined
               ? { dwellSecOverride: step.dwellSecOverride }
-              : {})
+              : {}),
+            ...(step.segmentIndex !== undefined ? { segmentIndex: step.segmentIndex } : {})
           });
         });
         return;
@@ -250,8 +252,31 @@ export function reconcileProOps(graph: MapGraph, doc: ProOpsDocument): Reconcile
       });
     });
 
+    // 多段直通：段是权威数据，按段重新编译路由步（原路径仍有效时沿用，插站裂变已在上面展开）
     const issues: ProValidationIssue[] = [];
-    if (expandedSteps.length === 0) {
+    let segments = pattern.segments;
+    if (segments && segments.length > 0) {
+      const compiled = compileServiceSegments({
+        graph,
+        segments,
+        connections: next.trackConnections,
+        brokenConnectionIds,
+        existingSteps: expandedSteps
+      });
+      expandedSteps.splice(0, expandedSteps.length, ...compiled.routeSteps);
+      issues.push(...compiled.issues);
+      segments = segments.map((seg) => {
+        const fromName = stationMap.get(seg.fromStationId)?.name;
+        const toName = stationMap.get(seg.toStationId)?.name;
+        return {
+          ...seg,
+          ...(fromName ? { fromStationNameHint: fromName } : {}),
+          ...(toName ? { toStationNameHint: toName } : {})
+        };
+      });
+    }
+
+    if (expandedSteps.length === 0 && issues.length === 0) {
       issues.push({
         stepIndex: 0,
         code: 'missing_section',
@@ -336,7 +361,8 @@ export function reconcileProOps(graph: MapGraph, doc: ProOpsDocument): Reconcile
 
     return {
       ...pattern,
-      routeSteps: expandedSteps
+      routeSteps: expandedSteps,
+      ...(segments ? { segments } : {})
     };
   });
 
@@ -993,10 +1019,16 @@ export function createLineExpressPattern(
 
   const hasKeyMid = baseSteps.slice(0, -1).some((s) => isKeyStop(s.toStationId));
 
+  // 快车默认停靠换乘站 / 分岔站；为免长距离一站不停（会连追多列普通车、越行站也难以覆盖），
+  // 连续越站最多 MAX_CONSECUTIVE_SKIPS 座，超过就在下一站停一次。
+  const MAX_CONSECUTIVE_SKIPS = 3;
+  let skipped = 0;
   const expressSteps: ProRouteStep[] = baseSteps.map((step, idx) => {
     const isLast = idx === baseSteps.length - 1;
     if (isLast) return { ...step, stopAtEnd: true };
-    const stopAtEnd = hasKeyMid ? isKeyStop(step.toStationId) : (idx + 1) % 3 === 0;
+    let stopAtEnd = hasKeyMid ? isKeyStop(step.toStationId) : (idx + 1) % 3 === 0;
+    if (!stopAtEnd && skipped >= MAX_CONSECUTIVE_SKIPS) stopAtEnd = true;
+    skipped = stopAtEnd ? 0 : skipped + 1;
     return { ...step, stopAtEnd };
   });
 
@@ -1011,7 +1043,8 @@ export function createLineExpressPattern(
     category: 'express',
     stopAtStart: true,
     routeSteps: expressSteps,
-    headwaySec: 360,
+    // 默认取普通车默认间隔（240s）的 3 倍：快慢车周期对齐，每个周期的追越位置固定，越行站才排得开
+    headwaySec: 720,
     firstDepartureOffsetSec: 120,
     bidirectional: true
   };

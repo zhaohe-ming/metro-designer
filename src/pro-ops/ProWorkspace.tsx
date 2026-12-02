@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Modal, message } from 'antd';
-import { Line, MapSettings, Section, Station } from '../types';
+import { isJunctionStation, Line, MapSettings, Section, Station } from '../types';
 import { MapGraph } from '../lib/graphOps';
 import { CanvasOverlayRenderContext } from '../components/Canvas';
 import ElasticCapsuleTabs from '../components/ElasticCapsuleTabs';
@@ -14,7 +14,8 @@ import MareyChartView from './MareyChartView';
 import {
   calibrateMetersPerUnitBetweenPoints,
   computeNetworkMileageSummary,
-  measureSectionDistance
+  DISTANCE_SOURCE_LABEL,
+  sectionDistance
 } from './distance';
 import { ServiceKinematicsResult, solveServiceKinematics } from './kinematics';
 import {
@@ -41,20 +42,60 @@ import {
   solveNetworkTimetable
 } from './timetable';
 import {
+  compileServiceSegments,
+  detectTerminalThroughCandidates,
+  findLineStationPath,
+  isSameLineContinuation,
+  reverseServiceSegments,
+  toggleSegmentStopAtStep
+} from './throughService';
+import { applyQuadTrackRange, listQuadTrackZones } from './trackLayout';
+import {
+  applyStationType,
+  applyTurnbackMode,
   cloneProOpsDocument,
   createDefaultLineSpec,
   createEmptyProOpsDocument,
+  DEFAULT_FAST_TRACK_CATEGORIES,
   DEFAULT_PRO_TIMETABLE_CONFIG,
+  DEFAULT_STATION_TYPE,
+  FAST_SERVICE_CATEGORIES,
+  LEGACY_PASSING_STATION_TYPE,
   makeCanonicalLinePairKey,
   normalizeProOpsDocument,
   ProOpsDocument,
   ProRollingStockCode,
   ProRouteStep,
+  ProServiceCategory,
   ProServicePattern,
+  ProServiceSegment,
+  ProStationType,
   ProTrackConnection,
-  ROLLING_STOCK_PRESETS
+  ProTurnbackMode,
+  resolveStationCapability,
+  ROLLING_STOCK_PRESETS,
+  sectionTracksPerDirection,
+  SERVICE_CATEGORY_LABEL,
+  SERVICE_CATEGORY_ORDER,
+  STATION_TYPE_ORDER,
+  STATION_TYPE_TEMPLATES,
+  stationCanOvertake,
+  TURNBACK_MODE_LABEL
 } from './types';
 import './proOps.css';
+
+/** 多段直通编排弹窗中的一段草稿 */
+interface ThroughDraftSegment {
+  lineId: string;
+  fromStationId: string;
+  toStationId: string;
+  code: string;
+  category: ProServiceCategory;
+  /** all = 站站停；major = 只停换乘站与段终点；ends = 只停段终点 */
+  stopRule: 'all' | 'major' | 'ends';
+  /** 从上一段驶入本段经由的跨线连接；为空表示同线变更车种 */
+  viaConnectionId?: string;
+}
 
 export interface ProCanvasBridge {
   onReadOnlyStationClick: (station: Station) => void;
@@ -290,15 +331,21 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     setHistoryTick((t) => t + 1);
   }, [graph, onProOpsChange]);
 
+  // 撤销桥交给 App：undo/redo 经 ref 转发保持引用稳定，只有可撤销/可重做状态变化时才重新绑定。
+  // 若每次渲染都绑定，会 setState 到 App → App 重渲染本组件 → 再次绑定，形成死循环。
+  const proUndoRef = useRef(handleProUndo);
+  proUndoRef.current = handleProUndo;
+  const proRedoRef = useRef(handleProRedo);
+  proRedoRef.current = handleProRedo;
+  const bridgeUndo = useCallback(() => proUndoRef.current(), []);
+  const bridgeRedo = useCallback(() => proRedoRef.current(), []);
+  // 历史栈变化时都会 setHistoryTick 触发重渲染，所以渲染期读取 ref 长度是最新的
+  const canProUndo = pastRef.current.length > 0;
+  const canProRedo = futureRef.current.length > 0;
   useEffect(() => {
-    onBindUndoBridge({
-      canUndo: pastRef.current.length > 0,
-      canRedo: futureRef.current.length > 0,
-      undo: handleProUndo,
-      redo: handleProRedo
-    });
+    onBindUndoBridge({ canUndo: canProUndo, canRedo: canProRedo, undo: bridgeUndo, redo: bridgeRedo });
     return () => onBindUndoBridge(null);
-  });
+  }, [onBindUndoBridge, canProUndo, canProRedo, bridgeUndo, bridgeRedo]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -425,10 +472,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   const [stEndId, setStEndId] = useState<string>('');
 
   const [throughModalOpen, setThroughModalOpen] = useState(false);
-  const [thConnId, setThConnId] = useState<string>('');
-  const [thStartId, setThStartId] = useState<string>('');
-  const [thEndId, setThEndId] = useState<string>('');
-  const [thExpress, setThExpress] = useState<boolean>(false);
+  const [thSegments, setThSegments] = useState<ThroughDraftSegment[]>([]);
+
+  // 方向别复复线区段批量设置
+  const [quadLineId, setQuadLineId] = useState<string>(() => lines[0]?.id || '');
+  const [quadFromId, setQuadFromId] = useState<string>('');
+  const [quadToId, setQuadToId] = useState<string>('');
+  const [quadFastCats, setQuadFastCats] = useState<ProServiceCategory[]>(() => [...DEFAULT_FAST_TRACK_CATEGORIES]);
 
   const [connFromLineId, setConnFromLineId] = useState<string>(() => lines[0]?.id || '');
   const [connFromStationId, setConnFromStationId] = useState<string>('');
@@ -716,25 +766,48 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     );
   };
 
+  // 运行图纵轴「越」按钮 / 冲突一键修复：在「不能越行」与「2 面 4 线待避站」之间切换站型（保留折返能力）
   const handleToggleStationPassingTrack = (stationId: string, explicitValue?: boolean) => {
     const stName = stations.find((s) => s.id === stationId)?.name || '车站';
-    commitDoc((prev) => {
-      const cur = prev.stationProfiles[stationId] || {};
-      const nextVal = explicitValue !== undefined ? explicitValue : !cur.hasPassingTrack;
-      return {
-        ...prev,
-        stationProfiles: {
-          ...prev.stationProfiles,
-          [stationId]: {
-            ...cur,
-            hasPassingTrack: nextVal
-          }
-        }
-      };
-    });
-    if (explicitValue === true) {
-      message.success(`已将「${stName}」设为越行待避站，前序慢车已自动让行快车`);
+    const canNow = stationCanOvertake(docRef.current.stationProfiles[stationId]);
+    const nextVal = explicitValue !== undefined ? explicitValue : !canNow;
+    if (nextVal === canNow) return;
+    commitDoc((prev) => ({
+      ...prev,
+      stationProfiles: {
+        ...prev.stationProfiles,
+        [stationId]: applyStationType(
+          prev.stationProfiles[stationId],
+          nextVal ? LEGACY_PASSING_STATION_TYPE : DEFAULT_STATION_TYPE
+        )
+      }
+    }));
+    if (nextVal) {
+      message.success(`已将「${stName}」设为 2 面 4 线待避站，前序慢车已自动让行快车`);
     }
+  };
+
+  const handleSetStationType = (stationId: string, nextType: ProStationType) => {
+    commitDoc((prev) => ({
+      ...prev,
+      stationProfiles: {
+        ...prev.stationProfiles,
+        [stationId]: applyStationType(prev.stationProfiles[stationId], nextType, {
+          // 改选终点 / 折返站型时，以新模板的折返方式为准
+          keepTurnback: STATION_TYPE_TEMPLATES[nextType].turnback === 'none'
+        })
+      }
+    }));
+  };
+
+  const handleSetStationTurnback = (stationId: string, mode: ProTurnbackMode) => {
+    commitDoc((prev) => ({
+      ...prev,
+      stationProfiles: {
+        ...prev.stationProfiles,
+        [stationId]: applyTurnbackMode(prev.stationProfiles[stationId], mode)
+      }
+    }));
   };
 
   const openShortTurnBuilder = () => {
@@ -780,12 +853,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       autoOvertake: true,
       bidirectional: true
     };
+    // 起止站尚无折返能力时补上站后折返（站型不变）
+    const withTurnback = (prof: ProOpsDocument['stationProfiles'][string] | undefined) =>
+      resolveStationCapability(prof).turnback === 'none' ? applyTurnbackMode(prof, 'rear') : prof || {};
     commitDoc((prev) => ({
       ...prev,
       stationProfiles: {
         ...prev.stationProfiles,
-        [stStartId]: { ...prev.stationProfiles[stStartId], hasTurnback: true },
-        [stEndId]: { ...prev.stationProfiles[stEndId], hasTurnback: true }
+        [stStartId]: withTurnback(prev.stationProfiles[stStartId]),
+        [stEndId]: withTurnback(prev.stationProfiles[stEndId])
       },
       servicePatterns: [...prev.servicePatterns, pattern]
     }));
@@ -793,6 +869,34 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     setCorridorLineId(line.id);
     setShortTurnModalOpen(false);
     message.success(`已创建交路「${pattern.name}」`);
+  };
+
+  const quadZones = useMemo(() => listQuadTrackZones(graph, reconciledState.proOps), [graph, reconciledState.proOps]);
+
+  const handleApplyQuadRange = (tracksPerDirection: number) => {
+    if (!quadLineId || !quadFromId || !quadToId || quadFromId === quadToId) {
+      message.warning('请选择同一条线上的两座不同车站作为复复线区段起止');
+      return;
+    }
+    const res = applyQuadTrackRange(graph, docRef.current, {
+      lineId: quadLineId,
+      fromStationId: quadFromId,
+      toStationId: quadToId,
+      tracksPerDirection,
+      fastTrackCategories: quadFastCats
+    });
+    if (!res) {
+      message.error('所选两站在本线上不连通');
+      return;
+    }
+    commitDoc(res.next);
+    const fromName = stations.find((st) => st.id === quadFromId)?.name || '';
+    const toName = stations.find((st) => st.id === quadToId)?.name || '';
+    message.success(
+      tracksPerDirection >= 2
+        ? `已将「${fromName} — ${toName}」${res.sectionIds.length} 个区间设为方向别复复线`
+        : `已将「${fromName} — ${toName}」恢复为普通复线`
+    );
   };
 
   // 识别两线路在相邻车站间并行重叠的区间走廊（用于让用户清晰切换「各自独立双隧」vs「共线共轨运行」）
@@ -873,6 +977,20 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     );
   };
 
+  // 直通候选：两线在同一站终止、进站方向对向可接续（东京式相互直通的典型形态）
+  const terminalThroughCandidates = useMemo(
+    () => detectTerminalThroughCandidates(graph, reconciledState.proOps.trackConnections),
+    [graph, reconciledState.proOps.trackConnections]
+  );
+
+  const terminalPairKeys = useMemo(
+    () =>
+      new Set(
+        terminalThroughCandidates.map((c) => `${c.stationId}::${makeCanonicalLinePairKey(c.lineA.id, c.lineB.id)}`)
+      ),
+    [terminalThroughCandidates]
+  );
+
   const sharedJunctionCandidates = useMemo(() => {
     const stationMap = new Map(stations.map((s) => [s.id, s]));
     const existingSet = new Set(
@@ -894,6 +1012,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           const keyAB = `${lines[i].id}:${sid}->${lines[j].id}:${sid}`;
           const keyBA = `${lines[j].id}:${sid}->${lines[i].id}:${sid}`;
           if (existingSet.has(keyAB) || existingSet.has(keyBA)) return;
+          if (terminalPairKeys.has(`${sid}::${makeCanonicalLinePairKey(lines[i].id, lines[j].id)}`)) return;
           const st = stationMap.get(sid);
           if (st) {
             items.push({
@@ -907,7 +1026,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       }
     }
     return items;
-  }, [lines, stations, reconciledState.proOps.trackConnections]);
+  }, [lines, stations, reconciledState.proOps.trackConnections, terminalPairKeys]);
 
   const handleQuickAddSameStationJunction = (stationId: string, stationName: string, lineA: Line, lineB: Line) => {
     const conn: ProTrackConnection = {
@@ -970,106 +1089,255 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     message.success(`已添加轨行连接「${conn.name}」`);
   };
 
+  // ==================== 多段直通交路编排（跨线直通 / 途中变更车种） ====================
+  const validConnections = useMemo(
+    () => reconciledState.proOps.trackConnections.filter((c) => !reconciledState.brokenConnectionIds.has(c.id)),
+    [reconciledState.proOps.trackConnections, reconciledState.brokenConnectionIds]
+  );
+
+  /**
+   * 从 fromStationId 出发、在本线上走得最远的端点站（新段默认终点）。
+   * avoidStationId：上一段进站方向的前一站，同线续段不折回（第一步不走向它）。
+   */
+  const farthestLineEnd = useCallback(
+    (lineId: string, fromStationId: string, avoidStationId?: string): string => {
+      const line = lines.find((l) => l.id === lineId);
+      if (!line) return fromStationId;
+      const degree = new Map<string, number>();
+      sections
+        .filter((sec) => sec.lineId === lineId)
+        .forEach((sec) => {
+          degree.set(sec.startStationId, (degree.get(sec.startStationId) || 0) + 1);
+          degree.set(sec.endStationId, (degree.get(sec.endStationId) || 0) + 1);
+        });
+      let best = fromStationId;
+      let bestLen = 0;
+      degree.forEach((deg, sid) => {
+        if (deg !== 1 || sid === fromStationId) return;
+        const path = findLineStationPath(graph, lineId, fromStationId, sid);
+        if (path && avoidStationId && path[0]?.toId === avoidStationId) return;
+        if (path && path.length > bestLen) {
+          best = sid;
+          bestLen = path.length;
+        }
+      });
+      if (bestLen === 0) {
+        // 不折回时已无端点可去（上一段已到线路尽头）：退回不限方向
+        if (avoidStationId) {
+          degree.forEach((deg, sid) => {
+            if (deg !== 1 || sid === fromStationId) return;
+            const path = findLineStationPath(graph, lineId, fromStationId, sid);
+            if (path && path.length > bestLen) {
+              best = sid;
+              bestLen = path.length;
+            }
+          });
+          if (bestLen > 0) return best;
+        }
+        const others = line.stationIds.filter((sid) => sid !== fromStationId);
+        return others[others.length - 1] || fromStationId;
+      }
+      return best;
+    },
+    [graph, lines, sections]
+  );
+
+  /** 草稿段终点的进站前一站（同线续段据此避免折回） */
+  const stationBeforeSegmentEnd = useCallback(
+    (seg: ThroughDraftSegment): string | undefined => {
+      const path = findLineStationPath(graph, seg.lineId, seg.fromStationId, seg.toStationId);
+      return path && path.length > 0 ? path[path.length - 1].fromId : undefined;
+    },
+    [graph]
+  );
+
+  /** 第 k 段可选的接续方式：同线变更车种，或上一段所在线路上的各处跨线连接 */
+  const connectionOptionsFrom = useCallback(
+    (prevLineId: string) =>
+      validConnections
+        .map((c) => {
+          if (c.fromLineId === prevLineId) {
+            return { conn: c, prevStationId: c.fromStationId, lineId: c.toLineId, startStationId: c.toStationId };
+          }
+          if (c.bidirectional && c.toLineId === prevLineId) {
+            return { conn: c, prevStationId: c.toStationId, lineId: c.fromLineId, startStationId: c.fromStationId };
+          }
+          return null;
+        })
+        .filter((item): item is { conn: ProTrackConnection; prevStationId: string; lineId: string; startStationId: string } =>
+          Boolean(item)
+        ),
+    [validConnections]
+  );
+
   const openThroughRunningBuilder = () => {
-    const validConns = reconciledState.proOps.trackConnections.filter(
-      (c) => !reconciledState.brokenConnectionIds.has(c.id)
-    );
-    if (validConns.length === 0) {
-      setActiveTab('connections');
-      message.info('共站换乘不等于轨道连通：请先在「跨线连接」页启用至少一处跨线道岔或联络线');
-      return;
+    const first = validConnections[0];
+    if (first) {
+      const fromLine = lines.find((l) => l.id === first.fromLineId);
+      const start = fromLine ? farthestLineEnd(first.fromLineId, first.fromStationId) : first.fromStationId;
+      setThSegments([
+        { lineId: first.fromLineId, fromStationId: start, toStationId: first.fromStationId, code: '直通', category: 'through', stopRule: 'all' },
+        {
+          lineId: first.toLineId,
+          fromStationId: first.toStationId,
+          toStationId: farthestLineEnd(first.toLineId, first.toStationId),
+          code: '直通',
+          category: 'through',
+          stopRule: 'all',
+          viaConnectionId: first.id
+        }
+      ]);
+    } else {
+      // 没有跨线连接时，仍可在同一条线上途中变更车种（如 急行 → 各停）
+      const line = lines.find((l) => l.id === targetLineId) || lines[0];
+      if (!line || line.stationIds.length < 3) {
+        setActiveTab('connections');
+        message.info('共站换乘不等于轨道连通：跨线直通请先在「跨线连接」页启用跨线道岔或联络线');
+        return;
+      }
+      const start = line.stationIds[0];
+      const end = farthestLineEnd(line.id, start);
+      const mid = findLineStationPath(graph, line.id, start, end);
+      const midId = mid && mid.length >= 2 ? mid[Math.floor(mid.length / 2) - 1].toId : line.stationIds[1];
+      setThSegments([
+        { lineId: line.id, fromStationId: start, toStationId: midId, code: '急行', category: 'express', stopRule: 'major' },
+        { lineId: line.id, fromStationId: midId, toStationId: end, code: '各停', category: 'local', stopRule: 'all' }
+      ]);
     }
-    const first = validConns[0];
-    setThConnId(first.id);
-    const fromLine = lines.find((l) => l.id === first.fromLineId);
-    const toLine = lines.find((l) => l.id === first.toLineId);
-    setThStartId(fromLine?.stationIds.find((id) => id !== first.fromStationId) || first.fromStationId);
-    setThEndId(toLine?.stationIds.filter((id) => id !== first.toStationId).slice(-1)[0] || first.toStationId);
     setThroughModalOpen(true);
   };
 
-  const handleConfirmThroughPattern = () => {
-    const conn = reconciledState.proOps.trackConnections.find((c) => c.id === thConnId);
-    if (!conn || !thStartId || !thEndId) return;
-
-    const stationLineCounts = new Map<string, number>();
+  const stationLineCounts = useMemo(() => {
+    const counts = new Map<string, number>();
     lines.forEach((l) => {
-      new Set(l.stationIds).forEach((sid) => {
-        stationLineCounts.set(sid, (stationLineCounts.get(sid) || 0) + 1);
-      });
+      new Set(l.stationIds).forEach((sid) => counts.set(sid, (counts.get(sid) || 0) + 1));
     });
+    return counts;
+  }, [lines]);
 
-    const stopPred = thExpress
-      ? (sid: string, isTerm: boolean) => isTerm || (stationLineCounts.get(sid) || 1) >= 2
-      : undefined;
+  /** 草稿段 → 数据段（按停站方式写出停站表） */
+  const draftToSegments = useCallback(
+    (drafts: ThroughDraftSegment[]): ProServiceSegment[] =>
+      drafts.map((d, k) => {
+        const viaConn = d.viaConnectionId ? validConnections.find((c) => c.id === d.viaConnectionId) : undefined;
+        const enteredByLink = k > 0 && viaConn?.kind === 'inter_station_link';
+        const base = {
+          lineId: d.lineId,
+          fromStationId: d.fromStationId,
+          toStationId: d.toStationId,
+          code: d.code.trim() || '直通',
+          category: d.category,
+          ...(k > 0 && d.viaConnectionId ? { viaConnectionId: d.viaConnectionId } : {})
+        };
+        if (d.stopRule === 'all') return { ...base, stopMode: 'all' as const, stopStationIds: [] };
+        const path = findLineStationPath(graph, d.lineId, d.fromStationId, d.toStationId) || [];
+        const stops: string[] = enteredByLink ? [d.fromStationId] : [];
+        path.forEach((p, i) => {
+          const isEnd = i === path.length - 1;
+          if (isEnd || (d.stopRule === 'major' && (stationLineCounts.get(p.toId) || 1) >= 2)) stops.push(p.toId);
+        });
+        return { ...base, stopMode: 'list' as const, stopStationIds: stops };
+      }),
+    [graph, stationLineCounts, validConnections]
+  );
 
-    const leg1 =
-      thStartId === conn.fromStationId
-        ? []
-        : buildOrderedLineSteps(graph, conn.fromLineId, {
-            startStationId: thStartId,
-            endStationId: conn.fromStationId,
-            stopPredicate: stopPred
-          });
+  const throughDraftCheck = useMemo(() => {
+    if (!throughModalOpen || thSegments.length === 0) return { routeSteps: [] as ProRouteStep[], issues: [] as string[] };
+    const segs = draftToSegments(thSegments);
+    const compiled = compileServiceSegments({
+      graph,
+      segments: segs,
+      connections: validConnections
+    });
+    const issues = compiled.issues.map((iss) => iss.message);
+    thSegments.forEach((d, k) => {
+      if (d.fromStationId === d.toStationId) issues.push(`第 ${k + 1} 段起止站相同`);
+    });
+    return { routeSteps: compiled.routeSteps, issues };
+  }, [throughModalOpen, thSegments, draftToSegments, graph, validConnections]);
 
-    if (thStartId !== conn.fromStationId && leg1.length === 0) {
-      message.error('第一段起点到跨线连接点无法连通');
+  const patchThroughSegment = (k: number, patch: Partial<ThroughDraftSegment>) => {
+    setThSegments((prev) => {
+      const next = prev.map((seg, idx) => (idx === k ? { ...seg, ...patch } : seg));
+      // 上一段终点变了：同线接续的下一段起点随之移动
+      if (patch.toStationId && next[k + 1] && !next[k + 1].viaConnectionId && next[k + 1].lineId === next[k].lineId) {
+        next[k + 1] = { ...next[k + 1], fromStationId: patch.toStationId };
+      }
+      return next;
+    });
+  };
+
+  const setThroughSegmentVia = (k: number, viaValue: string) => {
+    setThSegments((prev) => {
+      const next = [...prev];
+      const prevSeg = next[k - 1];
+      if (!prevSeg) return prev;
+      if (viaValue === '__same__') {
+        next[k] = {
+          ...next[k],
+          viaConnectionId: undefined,
+          lineId: prevSeg.lineId,
+          fromStationId: prevSeg.toStationId,
+          toStationId: farthestLineEnd(prevSeg.lineId, prevSeg.toStationId, stationBeforeSegmentEnd(prevSeg))
+        };
+        return next;
+      }
+      const opt = connectionOptionsFrom(prevSeg.lineId).find((o) => o.conn.id === viaValue);
+      if (!opt) return prev;
+      next[k - 1] = { ...prevSeg, toStationId: opt.prevStationId };
+      next[k] = {
+        ...next[k],
+        viaConnectionId: opt.conn.id,
+        lineId: opt.lineId,
+        fromStationId: opt.startStationId,
+        toStationId: farthestLineEnd(opt.lineId, opt.startStationId)
+      };
+      return next;
+    });
+  };
+
+  const appendThroughSegment = () => {
+    setThSegments((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last) return prev;
+      return [
+        ...prev,
+        {
+          lineId: last.lineId,
+          fromStationId: last.toStationId,
+          toStationId: farthestLineEnd(last.lineId, last.toStationId, stationBeforeSegmentEnd(last)),
+          code: '各停',
+          category: 'local',
+          stopRule: 'all'
+        }
+      ];
+    });
+  };
+
+  const handleConfirmThroughPattern = () => {
+    if (thSegments.length === 0) return;
+    if (throughDraftCheck.issues.length > 0) {
+      message.error(throughDraftCheck.issues[0]);
       return;
     }
-
-    const leg2 =
-      thEndId === conn.toStationId
-        ? []
-        : buildOrderedLineSteps(graph, conn.toLineId, {
-            startStationId: conn.toStationId,
-            endStationId: thEndId,
-            stopPredicate: stopPred
-          });
-
-    if (thEndId !== conn.toStationId && leg2.length === 0) {
-      message.error('跨线连接点到第二段终点无法连通');
-      return;
-    }
-
-    const stationMap = new Map(stations.map((s) => [s.id, s]));
+    const segs = draftToSegments(thSegments);
     const lineMap = new Map(lines.map((l) => [l.id, l]));
-    const connStep: ProRouteStep = {
-      kind: 'connection',
-      connectionId: conn.id,
-      fromLineId: conn.fromLineId,
-      fromStationId: conn.fromStationId,
-      toLineId: conn.toLineId,
-      toStationId: conn.toStationId,
-      fromStationNameHint: stationMap.get(conn.fromStationId)?.name,
-      toStationNameHint: stationMap.get(conn.toStationId)?.name,
-      stopAtEnd: true
-    };
-
-    const routeSteps = [...leg1, connStep, ...leg2];
-    if (routeSteps.length === 0) {
-      message.warning('跨线交路至少需要包含一段运行区间');
-      return;
-    }
-
-    routeSteps[routeSteps.length - 1] = {
-      ...routeSteps[routeSteps.length - 1],
-      stopAtEnd: true
-    };
-
-    const l1Name = lineMap.get(conn.fromLineId)?.name || 'A线';
-    const l2Name = lineMap.get(conn.toLineId)?.name || 'B线';
+    const lineNames = Array.from(new Set(segs.map((sg) => lineMap.get(sg.lineId)?.name || sg.lineId)));
+    const codes = segs.map((sg) => sg.code).filter((c, i, arr) => i === 0 || arr[i - 1] !== c);
+    const crossesLines = new Set(segs.map((sg) => sg.lineId)).size > 1;
     const pattern: ProServicePattern = {
       id: createId(),
-      name: `${l1Name}-${l2Name} ${thExpress ? '跨线直快' : '跨线贯通'}`,
-      code: thExpress ? '直快' : '跨线',
+      name: `${lineNames.join('-')} ${codes.join('→')}`.slice(0, 64),
+      code: (codes.length === 1 ? codes[0] : codes.join('→')).slice(0, 16),
       color: '#7c3aed',
-      category: 'through',
+      category: crossesLines ? 'through' : segs[0].category,
       stopAtStart: true,
-      routeSteps,
-      headwaySec: 360,
+      routeSteps: throughDraftCheck.routeSteps,
+      headwaySec: 600,
       firstDepartureOffsetSec: 90,
-      autoOvertake: !thExpress,
-      bidirectional: true
+      autoOvertake: segs.some((sg) => !FAST_SERVICE_CATEGORIES.includes(sg.category)),
+      bidirectional: true,
+      segments: segs
     };
 
     commitDoc((prev) => ({
@@ -1079,7 +1347,18 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     setSelectedPatternId(pattern.id);
     setAxisMode('pattern');
     setThroughModalOpen(false);
-    message.success(`已创建跨线交路「${pattern.name}」`);
+    message.success(`已创建${crossesLines ? '跨线直通' : '多段'}交路「${pattern.name}」`);
+  };
+
+  const patchPatternSegment = (patternId: string, segIdx: number, patch: Partial<ProServiceSegment>) => {
+    commitDoc((prev) => ({
+      ...prev,
+      servicePatterns: prev.servicePatterns.map((p) =>
+        p.id === patternId && p.segments
+          ? { ...p, segments: p.segments.map((sg, idx) => (idx === segIdx ? { ...sg, ...patch } : sg)) }
+          : p
+      )
+    }));
   };
 
   const handleToggleStepStop = (patternId: string, stepIndex: number) => {
@@ -1088,6 +1367,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       servicePatterns: prev.servicePatterns.map((p) => {
         if (p.id !== patternId) return p;
         if (stepIndex < 0 || stepIndex >= p.routeSteps.length - 1) return p;
+        // 多段直通：改写所属段的停站表（路由步随后按段重新编译）
+        if (p.segments && p.segments.length > 0) return toggleSegmentStopAtStep(p, stepIndex);
         const nextSteps = p.routeSteps.map((s, idx) =>
           idx === stepIndex ? { ...s, stopAtEnd: !s.stopAtEnd } : s
         );
@@ -1118,7 +1399,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             toStationId: step.fromStationId,
             fromStationNameHint: stationMap.get(step.toStationId)?.name || step.toStationNameHint,
             toStationNameHint: stationMap.get(step.fromStationId)?.name || step.fromStationNameHint,
-            stopAtEnd: nextStopAtEnd
+            stopAtEnd: nextStopAtEnd,
+            ...(step.segmentIndex !== undefined ? { segmentIndex: step.segmentIndex } : {})
           };
         }
         return {
@@ -1130,20 +1412,32 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           toStationId: step.fromStationId,
           fromStationNameHint: stationMap.get(step.toStationId)?.name || step.toStationNameHint,
           toStationNameHint: stationMap.get(step.fromStationId)?.name || step.fromStationNameHint,
-          stopAtEnd: nextStopAtEnd
+          stopAtEnd: nextStopAtEnd,
+          ...(step.segmentIndex !== undefined ? { segmentIndex: step.segmentIndex } : {})
         };
       });
 
+    const reversedSegs =
+      pattern.segments && pattern.segments.length > 0 ? reverseServiceSegments(pattern.segments, reversedSteps) : null;
     commitDoc((prev) => ({
       ...prev,
       servicePatterns: prev.servicePatterns.map((p) =>
-        p.id === pattern.id ? { ...p, routeSteps: reversedSteps } : p
+        p.id === pattern.id
+          ? reversedSegs
+            ? { ...p, segments: reversedSegs.segments, routeSteps: reversedSegs.routeSteps }
+            : { ...p, routeSteps: reversedSteps }
+          : p
       )
     }));
     message.success('已反转交路运行方向');
   };
 
   const handleRepairBrokenPattern = (pattern: ProServicePattern) => {
+    if (pattern.segments && pattern.segments.length > 0) {
+      // 多段直通每次都按段重新编译路径；仍断链说明段的起止站或跨线连接本身失效，需要人工确认
+      message.info('多段直通交路已按段自动重新接续；仍断链时请检查各段起止站，或在「跨线连接」页补齐两段之间的道岔 / 联络线');
+      return;
+    }
     const firstSectionStep = pattern.routeSteps.find((s) => s.kind === 'section');
     const lineId =
       firstSectionStep && firstSectionStep.kind === 'section'
@@ -1425,8 +1719,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       <button type="button" className="pro-btn" onClick={openShortTurnBuilder}>
                         + 区间 / 环行
                       </button>
-                      <button type="button" className="pro-btn" onClick={openThroughRunningBuilder}>
-                        + 跨线直通
+                      <button
+                        type="button"
+                        className="pro-btn"
+                        onClick={openThroughRunningBuilder}
+                        title="跨线直通、或在途中变更车种（特急 → 急行 → 各停）"
+                      >
+                        + 多段直通
                       </button>
                     </div>
                   </div>
@@ -1654,6 +1953,70 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                           </button>
                         </div>
 
+                        {activePattern.segments && activePattern.segments.length > 0 && (
+                          <div className="pro-segment-list">
+                            <div className="pro-card__hint" style={{ fontWeight: 600, color: 'var(--color-text)' }}>
+                              分段车种（{activePattern.segments.length} 段）
+                            </div>
+                            {activePattern.segments.map((sg, idx) => {
+                              const prevSg = idx > 0 ? activePattern.segments![idx - 1] : null;
+                              const via = prevSg
+                                ? isSameLineContinuation(prevSg, sg)
+                                  ? '同线变更车种'
+                                  : `经 ${
+                                      reconciledState.proOps.trackConnections.find((c) => c.id === sg.viaConnectionId)?.name || '跨线连接'
+                                    }`
+                                : '始发';
+                              return (
+                                <div key={`pseg_${idx}`} className="pro-segment-row">
+                                  <div className="pro-segment-row__meta">
+                                    <span style={{ color: lineMap.get(sg.lineId)?.color, fontWeight: 700 }}>
+                                      {lineMap.get(sg.lineId)?.name || sg.lineId}
+                                    </span>{' '}
+                                    {stationMap.get(sg.fromStationId)?.name || sg.fromStationNameHint} →{' '}
+                                    {stationMap.get(sg.toStationId)?.name || sg.toStationNameHint}
+                                    <span className="pro-segment-row__via">
+                                      {via} · {sg.stopMode === 'all' ? '站站停' : `停 ${sg.stopStationIds.length} 站`}
+                                    </span>
+                                  </div>
+                                  <div className="pro-segment-row__edit">
+                                    <input
+                                      className="pro-input"
+                                      maxLength={8}
+                                      value={sg.code}
+                                      onChange={(e) => patchPatternSegment(activePattern.id, idx, { code: e.target.value })}
+                                    />
+                                    <select
+                                      className="pro-select"
+                                      value={sg.category}
+                                      onChange={(e) =>
+                                        patchPatternSegment(activePattern.id, idx, { category: e.target.value as ProServiceCategory })
+                                      }
+                                    >
+                                      {SERVICE_CATEGORY_ORDER.map((c) => (
+                                        <option key={c} value={c}>
+                                          {SERVICE_CATEGORY_LABEL[c]}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      className="pro-btn pro-btn--sm"
+                                      title="本段改为站站停"
+                                      disabled={sg.stopMode === 'all'}
+                                      onClick={() =>
+                                        patchPatternSegment(activePattern.id, idx, { stopMode: 'all', stopStationIds: [] })
+                                      }
+                                    >
+                                      站站停
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         {!isBroken && kin && kin.visits.length >= 2 && (
                           <>
                             <div className="pro-card__hint">
@@ -1672,6 +2035,22 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               </div>
 
                               {activePattern.routeSteps.map((step, sIdx) => {
+                                const segs = activePattern.segments;
+                                const segIdx = step.segmentIndex;
+                                const segHeader =
+                                  segs && typeof segIdx === 'number' && segs[segIdx] &&
+                                  (sIdx === 0 || activePattern.routeSteps[sIdx - 1].segmentIndex !== segIdx) ? (
+                                    <div key={`seg_head_${sIdx}`} className="pro-visit-seg-head">
+                                      <span className="pro-code-pill" style={{ background: activePattern.color }}>
+                                        {segs[segIdx].code}
+                                      </span>
+                                      <span>
+                                        第 {segIdx + 1} 段 · {lineMap.get(segs[segIdx].lineId)?.name || segs[segIdx].lineId} ·{' '}
+                                        {SERVICE_CATEGORY_LABEL[segs[segIdx].category]}
+                                      </span>
+                                    </div>
+                                  ) : null;
+                                const stepRow = (() => {
                                 const isSameStJunction =
                                   step.kind === 'connection' && step.fromStationId === step.toStationId;
                                 if (isSameStJunction) {
@@ -1720,10 +2099,67 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                     )}
                                   </div>
                                 );
+                                })();
+                                return segHeader ? (
+                                  <React.Fragment key={`step_frag_${sIdx}`}>
+                                    {segHeader}
+                                    {stepRow}
+                                  </React.Fragment>
+                                ) : (
+                                  stepRow
+                                );
                               })}
                             </div>
                           </>
                         )}
+                      </div>
+                    );
+                  })()}
+
+                  {activePattern && (() => {
+                    const kin = kinematicsMap[activePattern.id];
+                    if (!kin || kin.visits.length < 2) return null;
+                    const seen = new Set<string>();
+                    const rows = kin.visits.filter((v) => {
+                      if (seen.has(v.stationId)) return false;
+                      seen.add(v.stationId);
+                      return !isJunctionStation(stationMap.get(v.stationId));
+                    });
+                    const passingCount = rows.filter((v) => stationCanOvertake(reconciledState.proOps.stationProfiles[v.stationId])).length;
+                    return (
+                      <div className="pro-card">
+                        <div className="pro-card__title">
+                          <span>沿线站型（越行 / 折返配线）</span>
+                          <span className="pro-sider-header__badge">可越行 {passingCount} 站</span>
+                        </div>
+                        <div className="pro-card__hint">
+                          慢车只在「可越行」站型的车站自动待避；带中间通过线的车站要求快车通过不停。
+                        </div>
+                        <div className="pro-station-type-list">
+                          {rows.map((v) => {
+                            const cap = resolveStationCapability(reconciledState.proOps.stationProfiles[v.stationId]);
+                            return (
+                              <div key={`stype_${v.stationId}`} className="pro-visit-row" style={{ gap: 6 }}>
+                                <div className="pro-visit-row__left">
+                                  <span className={`pro-stype-dot${cap.canOvertake ? ' is-on' : ''}`} />
+                                  <span className="pro-visit-row__name">{v.stationName}</span>
+                                </div>
+                                <select
+                                  className="pro-select pro-select--compact"
+                                  value={cap.stationType}
+                                  title={cap.displayLabel}
+                                  onChange={(e) => handleSetStationType(v.stationId, e.target.value as ProStationType)}
+                                >
+                                  {STATION_TYPE_ORDER.map((t) => (
+                                    <option key={t} value={t}>
+                                      {STATION_TYPE_TEMPLATES[t].shortLabel}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     );
                   })()}
@@ -1739,14 +2175,28 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                         {mileageSummary.totalLineKm} km
                       </span>
                     </div>
-                    {isGeoMode ? (
-                      <div className="pro-card__hint">
-                        当前为<strong>地理底图模式</strong>：具备经纬度的站点与弯点默认按 WGS84 真实距离测算。
-                      </div>
-                    ) : (
+                    <div className="pro-card__hint">
+                      示意图通常不按比例画，里程按可信度从高到低取：区间手填 → 整线全长标定 → 车站经纬度 → 画布比例尺估算。
+                      标「示意估算」的线路建议在下方「车辆制式与信号追踪」里填一个全长。
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={reconciledState.proOps.scaleConfig.useGeoDistanceWhenAvailable}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          commitDoc((prev) => ({
+                            ...prev,
+                            scaleConfig: { ...prev.scaleConfig, useGeoDistanceWhenAvailable: checked }
+                          }));
+                        }}
+                      />
+                      <span>车站有经纬度时按真实距离计算（与底图无关）</span>
+                    </label>
+                    {!isGeoMode && (
                       <>
                         <div className="pro-field">
-                          <label>1 画布世界单位对应实际距离</label>
+                          <label>画布比例尺：1 世界单位对应实际距离（仅用于示意估算）</label>
                           <ProNumberInput
                             value={reconciledState.proOps.scaleConfig.metersPerUnit}
                             min={0}
@@ -1791,8 +2241,18 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               />
                               <span className="pro-visit-row__name">{lm.lineName}</span>
                             </div>
-                            <span style={{ fontSize: 11, color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
-                              {lm.lengthKm} km · {lm.stationCount} 站
+                            <span
+                              style={{ fontSize: 11, color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}
+                              title={`${lm.stationCount} 站 · ${lm.sectionCount} 个区间`}
+                            >
+                              {lm.lengthKm} km ·{' '}
+                              <span
+                                style={{ color: lm.source === 'canvas_scale' ? '#b45309' : 'var(--color-text-muted)' }}
+                                title={lm.hasEstimated && lm.source !== 'canvas_scale' ? '部分区间仍为示意估算' : undefined}
+                              >
+                                {DISTANCE_SOURCE_LABEL[lm.source]}
+                                {lm.hasEstimated && lm.source !== 'canvas_scale' ? '*' : ''}
+                              </span>
                             </span>
                           </div>
                         ))}
@@ -1882,6 +2342,37 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               />
                             </div>
                           </div>
+                          <div className="pro-field">
+                            <label>整线全长标定（0 = 不标定）</label>
+                            <ProNumberInput
+                              value={spec.lengthMetersOverride ? Math.round(spec.lengthMetersOverride / 10) / 100 : 0}
+                              min={0}
+                              max={2000}
+                              allowDecimal
+                              allowZero
+                              unitSuffix="km"
+                              onChange={(v) => {
+                                const { lengthMetersOverride: _drop, ...rest } = spec;
+                                void _drop;
+                                commitDoc((prev) => ({
+                                  ...prev,
+                                  lineSpecs: {
+                                    ...prev.lineSpecs,
+                                    [targetLineId]: v > 0 ? { ...rest, lengthMetersOverride: Math.round(v * 1000) } : rest
+                                  }
+                                }));
+                              }}
+                            />
+                            {(() => {
+                              const lm = mileageSummary.lines.find((item) => item.lineId === targetLineId);
+                              return lm ? (
+                                <div className="pro-card__hint">
+                                  当前按「{DISTANCE_SOURCE_LABEL[lm.source]}」计 {lm.lengthKm} km。填入官方或规划全长后，
+                                  未手填的区间按相对长度分摊，运行时分随之更新。
+                                </div>
+                              ) : null;
+                            })()}
+                          </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
                               <label>最小追踪间隔</label>
@@ -1915,18 +2406,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     </div>
                     {!inspectedStation && !inspectedSection && (
                       <div className="pro-card__hint">
-                        在右侧画布点击<strong>车站</strong>（设折返线/越行线/停站时分）或<strong>区间</strong>（覆写里程/限速）。
+                        在右侧画布点击<strong>车站</strong>（选站型：越行 / 折返配线、停站时分）或<strong>区间</strong>（覆写里程 / 限速 / 复复线）。
                       </div>
                     )}
 
                     {inspectedStation && (() => {
                       const prof = reconciledState.proOps.stationProfiles[inspectedStation.id] || {};
+                      const cap = resolveStationCapability(prof);
                       const updateProf = (patch: Partial<typeof prof>) => {
                         commitDoc((prev) => ({
                           ...prev,
                           stationProfiles: {
                             ...prev.stationProfiles,
-                            [inspectedStation.id]: { ...prof, ...patch }
+                            [inspectedStation.id]: { ...prev.stationProfiles[inspectedStation.id], ...patch }
                           }
                         }));
                       };
@@ -1935,21 +2427,48 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                           <div style={{ fontSize: 12.5, fontWeight: 700 }}>
                             车站：{inspectedStation.name}
                           </div>
-                          <div className="pro-quick-grid">
-                            <button
-                              type="button"
-                              className={`pro-btn pro-btn--sm${prof.hasTurnback ? ' pro-btn--primary' : ''}`}
-                              onClick={() => updateProf({ hasTurnback: !prof.hasTurnback })}
-                            >
-                              {prof.hasTurnback ? '✓ 具备折返线' : '设为折返站'}
-                            </button>
-                            <button
-                              type="button"
-                              className={`pro-btn pro-btn--sm${prof.hasPassingTrack ? ' pro-btn--primary' : ''}`}
-                              onClick={() => updateProf({ hasPassingTrack: !prof.hasPassingTrack })}
-                            >
-                              {prof.hasPassingTrack ? '✓ 具备越行线' : '设为越行站'}
-                            </button>
+                          <div className="pro-field-row pro-field-row--wide-first">
+                            <div className="pro-field">
+                              <label>站型（配线形式）</label>
+                              <select
+                                className="pro-select"
+                                value={cap.stationType}
+                                onChange={(e) => handleSetStationType(inspectedStation.id, e.target.value as ProStationType)}
+                              >
+                                {STATION_TYPE_ORDER.map((t) => (
+                                  <option key={t} value={t}>
+                                    {STATION_TYPE_TEMPLATES[t].label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="pro-field">
+                              <label>折返</label>
+                              <select
+                                className="pro-select"
+                                value={cap.turnback}
+                                onChange={(e) => handleSetStationTurnback(inspectedStation.id, e.target.value as ProTurnbackMode)}
+                              >
+                                {(['none', 'front', 'rear'] as ProTurnbackMode[]).map((m) => (
+                                  <option key={m} value={m}>
+                                    {TURNBACK_MODE_LABEL[m]}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                          <div className="pro-card__hint">{cap.hint}</div>
+                          <div className="pro-cap-chips">
+                            <span className="pro-cap-chip">每方向 {cap.stopTracksPerDirection} 条站台线</span>
+                            <span className={`pro-cap-chip${cap.hasThroughTrack ? ' is-on' : ''}`}>
+                              {cap.hasThroughTrack ? '有通过线' : '无通过线'}
+                            </span>
+                            <span className={`pro-cap-chip${cap.canOvertake ? ' is-on' : ''}`}>
+                              {cap.canOvertake ? '可越行待避' : '不能越行'}
+                            </span>
+                            <span className={`pro-cap-chip${cap.turnback !== 'none' ? ' is-on' : ''}`}>
+                              {cap.turnback === 'none' ? '不折返' : TURNBACK_MODE_LABEL[cap.turnback]}
+                            </span>
                           </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
@@ -1992,13 +2511,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       const sA = stationMap.get(inspectedSection.startStationId);
                       const sB = stationMap.get(inspectedSection.endStationId);
                       const line = lineMap.get(inspectedSection.lineId);
-                      const measured = measureSectionDistance(
-                        inspectedSection,
-                        stationMap,
-                        reconciledState.proOps.scaleConfig,
-                        reconciledState.proOps.sectionOverrides,
-                        isGeoMode
-                      );
+                      const measured = sectionDistance(graph, reconciledState.proOps, isGeoMode, inspectedSection);
                       const ov = reconciledState.proOps.sectionOverrides[inspectedSection.id] || {};
                       const updateOv = (patch: Partial<typeof ov>) => {
                         commitDoc((prev) => ({
@@ -2015,7 +2528,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             {line?.name || ''}：{sA?.name || ''} — {sB?.name || ''}
                           </div>
                           <div className="pro-card__hint">
-                            有效里程：<strong>{(measured.meters / 1000).toFixed(2)} km</strong>（{measured.meters} 米）
+                            有效里程：<strong>{(measured.meters / 1000).toFixed(2)} km</strong>（{measured.meters} 米 · 来源：{DISTANCE_SOURCE_LABEL[measured.source]}）
                           </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
@@ -2051,9 +2564,190 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               />
                             </div>
                           </div>
+                          {(() => {
+                            const tracks = sectionTracksPerDirection(ov);
+                            const fastCats = ov.fastTrackCategories || DEFAULT_FAST_TRACK_CATEGORIES;
+                            const setTracks = (n: number) => {
+                              const { tracksPerDirection: _t, fastTrackCategories: _c, ...rest } = ov;
+                              void _t;
+                              void _c;
+                              commitDoc((prev) => ({
+                                ...prev,
+                                sectionOverrides: {
+                                  ...prev.sectionOverrides,
+                                  [inspectedSection.id]: n >= 2 ? { ...rest, tracksPerDirection: 2 } : rest
+                                }
+                              }));
+                            };
+                            return (
+                              <>
+                                <div className="pro-field">
+                                  <label>每方向轨道数</label>
+                                  <div className="pro-quick-grid">
+                                    <button
+                                      type="button"
+                                      className={`pro-btn pro-btn--sm${tracks < 2 ? ' pro-btn--primary' : ''}`}
+                                      onClick={() => setTracks(1)}
+                                    >
+                                      1 条（复线）
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`pro-btn pro-btn--sm${tracks >= 2 ? ' pro-btn--primary' : ''}`}
+                                      onClick={() => setTracks(2)}
+                                      title="方向别复复线：每方向快线 + 缓行线，快慢车分轨运行、区间内可随时越行"
+                                    >
+                                      2 条（复复线）
+                                    </button>
+                                  </div>
+                                </div>
+                                {tracks >= 2 && (
+                                  <div className="pro-field">
+                                    <label>走内侧快线的车种（其余走外侧缓行线）</label>
+                                    <div className="pro-cap-chips">
+                                      {SERVICE_CATEGORY_ORDER.map((c) => {
+                                        const on = fastCats.includes(c);
+                                        return (
+                                          <button
+                                            key={c}
+                                            type="button"
+                                            className={`pro-cap-chip pro-cap-chip--btn${on ? ' is-on' : ''}`}
+                                            onClick={() =>
+                                              updateOv({
+                                                fastTrackCategories: on ? fastCats.filter((x) => x !== c) : [...fastCats, c]
+                                              })
+                                            }
+                                          >
+                                            {SERVICE_CATEGORY_LABEL[c]}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </>
                       );
                     })()}
+                  </div>
+
+                  <div className="pro-card">
+                    <div className="pro-card__title">
+                      <span>方向别复复线区段</span>
+                      {quadZones.length > 0 && <span className="pro-sider-header__badge">{quadZones.length} 段</span>}
+                    </div>
+                    <div className="pro-card__hint">
+                      同一条线在某些区间每方向 2 条轨道：快车走内侧快线、各停走外侧缓行线，快慢车互不检算追踪、区间内可随时越行，
+                      出口并回复线处慢车自动顺延让行（如小田急 代代木上原—登户）。
+                    </div>
+                    <div className="pro-field">
+                      <label>线路</label>
+                      <select
+                        className="pro-select"
+                        value={quadLineId}
+                        onChange={(e) => {
+                          setQuadLineId(e.target.value);
+                          setQuadFromId('');
+                          setQuadToId('');
+                        }}
+                      >
+                        {lines.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="pro-field-row">
+                      {[
+                        { label: '起点站', value: quadFromId, set: setQuadFromId },
+                        { label: '终点站', value: quadToId, set: setQuadToId }
+                      ].map((f) => (
+                        <div key={f.label} className="pro-field">
+                          <label>{f.label}</label>
+                          <select className="pro-select" value={f.value} onChange={(e) => f.set(e.target.value)}>
+                            <option value="">请选择车站</option>
+                            {(lines.find((l) => l.id === quadLineId)?.stationIds || []).map((sid) => (
+                              <option key={sid} value={sid}>
+                                {stationMap.get(sid)?.name || sid}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="pro-field">
+                      <label>走内侧快线的车种</label>
+                      <div className="pro-cap-chips">
+                        {SERVICE_CATEGORY_ORDER.map((c) => {
+                          const on = quadFastCats.includes(c);
+                          return (
+                            <button
+                              key={c}
+                              type="button"
+                              className={`pro-cap-chip pro-cap-chip--btn${on ? ' is-on' : ''}`}
+                              onClick={() => setQuadFastCats((prev) => (on ? prev.filter((x) => x !== c) : [...prev, c]))}
+                            >
+                              {SERVICE_CATEGORY_LABEL[c]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="pro-quick-grid">
+                      <button type="button" className="pro-btn pro-btn--primary pro-btn--sm" onClick={() => handleApplyQuadRange(2)}>
+                        设为复复线
+                      </button>
+                      <button type="button" className="pro-btn pro-btn--sm" onClick={() => handleApplyQuadRange(1)}>
+                        恢复为复线
+                      </button>
+                    </div>
+                    {quadZones.map((zone) => {
+                      const zl = lineMap.get(zone.lineId);
+                      const first = stationMap.get(zone.stationIds[0])?.name || zone.stationIds[0];
+                      const last = stationMap.get(zone.stationIds[zone.stationIds.length - 1])?.name || '';
+                      return (
+                        <div key={zone.key} className="pro-visit-row" style={{ gap: 8 }}>
+                          <div
+                            className="pro-visit-row__left"
+                            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 1 }}
+                          >
+                            <span className="pro-visit-row__name">
+                              <span style={{ color: zl?.color }}>{zl?.name || zone.lineId}</span> {first} — {last}
+                            </span>
+                            <span style={{ fontSize: 10, color: 'var(--color-text-muted)' }}>
+                              {zone.sectionIds.length} 区间 · 快线：
+                              {zone.fastTrackCategories.length > 0
+                                ? zone.fastTrackCategories.map((c) => SERVICE_CATEGORY_LABEL[c].split(' / ')[0]).join('、')
+                                : '无'}
+                              {zone.mixed ? '（各区间不一致）' : ''}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="pro-btn pro-btn--sm pro-btn--danger"
+                            style={{ flexShrink: 0 }}
+                            onClick={() =>
+                              commitDoc((prev) => {
+                                const nextOv = { ...prev.sectionOverrides };
+                                zone.sectionIds.forEach((id) => {
+                                  const { tracksPerDirection: _t, fastTrackCategories: _c, ...rest } = nextOv[id] || {};
+                                  void _t;
+                                  void _c;
+                                  if (Object.keys(rest).length > 0) nextOv[id] = rest;
+                                  else delete nextOv[id];
+                                });
+                                return { ...prev, sectionOverrides: nextOv };
+                              })
+                            }
+                          >
+                            移除
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </>
               )}
@@ -2114,10 +2808,38 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       共站换乘默认无轨道连通；仅添加跨线道岔或联络线后，方可编排跨线直通列车。
                     </div>
 
+                    {terminalThroughCandidates.length > 0 && (
+                      <>
+                        <div className="pro-card__hint" style={{ fontWeight: 600, color: 'var(--color-text)' }}>
+                          直通候选：两线在同一站终止、方向能接续（{terminalThroughCandidates.length}）
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          {terminalThroughCandidates.slice(0, 12).map((cand) => (
+                            <button
+                              key={`term_${cand.stationId}_${cand.lineA.id}_${cand.lineB.id}`}
+                              type="button"
+                              className="pro-btn pro-btn--sm"
+                              style={{ justifyContent: 'space-between' }}
+                              title={`两线均以「${cand.stationName}」为终点，进站方向夹角 ${cand.angleDeg}°，无需折返即可贯通`}
+                              onClick={() =>
+                                handleQuickAddSameStationJunction(cand.stationId, cand.stationName, cand.lineA, cand.lineB)
+                              }
+                            >
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {cand.stationName}：{cand.lineA.name} ⇄ {cand.lineB.name}
+                                <span style={{ color: 'var(--color-text-muted)', marginLeft: 6 }}>{cand.angleDeg}°</span>
+                              </span>
+                              <span style={{ color: 'var(--color-primary-600)', flexShrink: 0 }}>+ 启用</span>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
                     {sharedJunctionCandidates.length > 0 && (
                       <>
                         <div className="pro-card__hint" style={{ fontWeight: 600, color: 'var(--color-text)' }}>
-                          识别到共站枢纽（一键启用同站道岔）：
+                          其他共站枢纽（一键启用同站道岔）：
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {sharedJunctionCandidates.slice(0, 8).map((cand, idx) => (
@@ -2488,6 +3210,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       本线零冲突
                       {mareyModel.markers.filter((m) => m.kind === 'overtake').length > 0
                         ? ` · 自动待避 ${mareyModel.markers.filter((m) => m.kind === 'overtake').length} 次`
+                        : ''}
+                      {mareyModel.markers.filter((m) => m.kind === 'lane_overtake').length > 0
+                        ? ` · 复复线分轨越行 ${mareyModel.markers.filter((m) => m.kind === 'lane_overtake').length} 次`
                         : ''}
                     </span>
                   ) : null}
@@ -2897,86 +3622,173 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
       <Modal
         open={throughModalOpen}
-        title="新建跨线直通交路"
-        okText="创建跨线交路"
+        title="新建多段直通交路"
+        okText="创建交路"
         cancelText="取消"
+        width={640}
         onCancel={() => setThroughModalOpen(false)}
         onOk={handleConfirmThroughPattern}
+        okButtonProps={{ disabled: throughDraftCheck.issues.length > 0 }}
         destroyOnClose
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 8 }}>
-          <div className="pro-field">
-            <label>经由的物理跨线连接（道岔 / 联络线）</label>
-            <select
-              className="pro-select"
-              value={thConnId}
-              onChange={(e) => {
-                const cid = e.target.value;
-                setThConnId(cid);
-                const c = reconciledState.proOps.trackConnections.find((item) => item.id === cid);
-                if (c) {
-                  const fl = lines.find((l) => l.id === c.fromLineId);
-                  const tl = lines.find((l) => l.id === c.toLineId);
-                  setThStartId(fl?.stationIds.find((id) => id !== c.fromStationId) || c.fromStationId);
-                  setThEndId(tl?.stationIds.filter((id) => id !== c.toStationId).slice(-1)[0] || c.toStationId);
-                }
-              }}
-            >
-              {reconciledState.proOps.trackConnections
-                .filter((c) => !reconciledState.brokenConnectionIds.has(c.id))
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}（限速 {c.speedLimitKmh} km/h）
-                  </option>
-                ))}
-            </select>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 6 }}>
+          <div className="pro-card__hint">
+            若干段串联：每段在一条线上运行、车种与停站各自设定。换线必须经由「跨线连接」页启用的道岔 / 联络线；
+            同线相接表示在该站变更车种（如 特急 → 急行 → 各停）。
           </div>
-          {(() => {
-            const conn = reconciledState.proOps.trackConnections.find((c) => c.id === thConnId);
-            if (!conn) return null;
-            const fromLine = lines.find((l) => l.id === conn.fromLineId);
-            const toLine = lines.find((l) => l.id === conn.toLineId);
+          {thSegments.map((seg, k) => {
+            const segLine = lines.find((l) => l.id === seg.lineId);
+            const prevSeg = k > 0 ? thSegments[k - 1] : null;
+            const viaOptions = prevSeg ? connectionOptionsFrom(prevSeg.lineId) : [];
+            const isSameLine = Boolean(prevSeg) && !seg.viaConnectionId;
             return (
-              <div className="pro-field-row">
-                <div className="pro-field">
-                  <label>{fromLine?.name || '始发线'} 始发站</label>
-                  <select
-                    className="pro-select"
-                    value={thStartId}
-                    onChange={(e) => setThStartId(e.target.value)}
-                  >
-                    {(fromLine?.stationIds || []).map((sid) => (
-                      <option key={sid} value={sid}>
-                        {stationMap.get(sid)?.name || sid}
-                      </option>
-                    ))}
-                  </select>
+              <div key={`th_seg_${k}`} className="pro-segment-draft">
+                <div className="pro-segment-draft__head">
+                  <span className="pro-code-pill" style={{ background: '#7c3aed' }}>
+                    第 {k + 1} 段
+                  </span>
+                  <span className="pro-segment-draft__line" style={{ color: segLine?.color }}>
+                    {segLine?.name || seg.lineId}
+                  </span>
+                  {k > 0 && k === thSegments.length - 1 && (
+                    <button
+                      type="button"
+                      className="pro-btn pro-btn--sm pro-btn--danger"
+                      style={{ marginLeft: 'auto' }}
+                      onClick={() => setThSegments((prev) => prev.slice(0, -1))}
+                    >
+                      删除此段
+                    </button>
+                  )}
                 </div>
-                <div className="pro-field">
-                  <label>{toLine?.name || '接入线'} 终到站</label>
-                  <select
-                    className="pro-select"
-                    value={thEndId}
-                    onChange={(e) => setThEndId(e.target.value)}
-                  >
-                    {(toLine?.stationIds || []).map((sid) => (
-                      <option key={sid} value={sid}>
-                        {stationMap.get(sid)?.name || sid}
+                {k === 0 ? (
+                  <div className="pro-field">
+                    <label>线路</label>
+                    <select
+                      className="pro-select"
+                      value={seg.lineId}
+                      onChange={(e) => {
+                        const lid = e.target.value;
+                        const l = lines.find((item) => item.id === lid);
+                        const from = l?.stationIds[0] || '';
+                        patchThroughSegment(0, { lineId: lid, fromStationId: from, toStationId: farthestLineEnd(lid, from) });
+                      }}
+                    >
+                      {lines.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="pro-field">
+                    <label>接续方式</label>
+                    <select
+                      className="pro-select"
+                      value={isSameLine ? '__same__' : seg.viaConnectionId}
+                      onChange={(e) => setThroughSegmentVia(k, e.target.value)}
+                    >
+                      <option value="__same__">
+                        同线变更车种（在「{stationMap.get(prevSeg!.toStationId)?.name || prevSeg!.toStationId}」）
                       </option>
-                    ))}
-                  </select>
+                      {viaOptions.map((opt) => (
+                        <option key={opt.conn.id} value={opt.conn.id}>
+                          经 {opt.conn.name} → {lines.find((l) => l.id === opt.lineId)?.name || opt.lineId}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="pro-field-row">
+                  <div className="pro-field">
+                    <label>起点站</label>
+                    {k === 0 ? (
+                      <select
+                        className="pro-select"
+                        value={seg.fromStationId}
+                        onChange={(e) => patchThroughSegment(0, { fromStationId: e.target.value })}
+                      >
+                        {(segLine?.stationIds || []).map((sid) => (
+                          <option key={sid} value={sid}>
+                            {stationMap.get(sid)?.name || sid}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="pro-input pro-input--readonly">{stationMap.get(seg.fromStationId)?.name || seg.fromStationId}</div>
+                    )}
+                  </div>
+                  <div className="pro-field">
+                    <label>终点站</label>
+                    <select
+                      className="pro-select"
+                      value={seg.toStationId}
+                      onChange={(e) => patchThroughSegment(k, { toStationId: e.target.value })}
+                    >
+                      {(segLine?.stationIds || []).map((sid) => (
+                        <option key={sid} value={sid}>
+                          {stationMap.get(sid)?.name || sid}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="pro-field-row pro-field-row--3">
+                  <div className="pro-field">
+                    <label>车种名</label>
+                    <input
+                      className="pro-input"
+                      maxLength={8}
+                      value={seg.code}
+                      onChange={(e) => patchThroughSegment(k, { code: e.target.value })}
+                    />
+                  </div>
+                  <div className="pro-field">
+                    <label>车种类别</label>
+                    <select
+                      className="pro-select"
+                      value={seg.category}
+                      onChange={(e) => patchThroughSegment(k, { category: e.target.value as ProServiceCategory })}
+                    >
+                      {SERVICE_CATEGORY_ORDER.map((c) => (
+                        <option key={c} value={c}>
+                          {SERVICE_CATEGORY_LABEL[c]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="pro-field">
+                    <label>停站</label>
+                    <select
+                      className="pro-select"
+                      value={seg.stopRule}
+                      onChange={(e) => patchThroughSegment(k, { stopRule: e.target.value as ThroughDraftSegment['stopRule'] })}
+                    >
+                      <option value="all">站站停</option>
+                      <option value="major">只停换乘站</option>
+                      <option value="ends">只停本段终点</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             );
-          })()}
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={thExpress}
-              onChange={(e) => setThExpress(e.target.checked)}
-            />
-            <span>按「跨线大站直快」生成初始停靠（默认仅停首末站、跨线节点与换乘枢纽）</span>
-          </label>
+          })}
+          <button type="button" className="pro-btn pro-btn--sm" onClick={appendThroughSegment}>
+            + 追加一段
+          </button>
+          {throughDraftCheck.issues.length > 0 ? (
+            <div className="pro-card__hint" style={{ color: '#b45309' }}>
+              {throughDraftCheck.issues.slice(0, 3).map((msg, idx) => (
+                <div key={idx}>• {msg}</div>
+              ))}
+            </div>
+          ) : (
+            <div className="pro-card__hint">
+              共 {throughDraftCheck.routeSteps.filter((st) => st.kind === 'section').length} 个区间、
+              {throughDraftCheck.routeSteps.filter((st) => st.kind === 'connection').length} 处跨线连接。创建后可在交路卡片里逐站改停站、改各段车种。
+            </div>
+          )}
         </div>
       </Modal>
     </>

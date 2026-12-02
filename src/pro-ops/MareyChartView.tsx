@@ -127,8 +127,8 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
                   className={`pro-marey-pass-btn${st.hasPassingTrack ? ' is-on' : ''}`}
                   title={
                     st.hasPassingTrack
-                      ? `已启用「${st.stationName}」越行配线（慢车可在此自动待避让行快车）`
-                      : `点击为「${st.stationName}」启用越行配线`
+                      ? `「${st.stationName}」站型：${st.stationTypeLabel}（慢车可在此自动待避让行快车）。点击改回 1 岛 2 线`
+                      : `「${st.stationName}」站型：${st.stationTypeLabel}（不能越行）。点击改为 2 面 4 线待避站`
                   }
                   onClick={() => onToggleStationPassingTrack(st.stationId)}
                 >
@@ -209,6 +209,31 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
             return nodes;
           })()}
 
+          {/* 方向别复复线区段浅色底带（区段内快慢车交叉属分轨越行，不是冲突） */}
+          {(model.quadSpans || []).map((span) => {
+            const a = model.stations[span.fromIdx];
+            const b = model.stations[span.toIdx];
+            if (!a || !b) return null;
+            const y1 = ratioToY(Math.min(a.yRatio, b.yRatio));
+            const y2 = ratioToY(Math.max(a.yRatio, b.yRatio));
+            return (
+              <g key={`quad_${span.fromIdx}_${span.toIdx}`}>
+                <rect
+                  x={0}
+                  y={y1}
+                  width={plotW}
+                  height={Math.max(1, y2 - y1)}
+                  fill={isDark ? 'rgba(56, 189, 248, 0.08)' : 'rgba(14, 165, 233, 0.07)'}
+                >
+                  <title>{`复复线区段：${a.stationName} — ${b.stationName}（快慢车分轨，区间内可随时越行）`}</title>
+                </rect>
+                <text x={6} y={y1 + 12} fontSize={9.5} fill={textSub}>
+                  复复线
+                </text>
+              </g>
+            );
+          })}
+
           {/* 横向车站基准线 */}
           {model.stations.map((st) => {
             const y = ratioToY(st.yRatio);
@@ -285,6 +310,21 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
           {model.markers.map((mk) => {
             const cx = timeToX(mk.timeSec);
             const cy = ratioToY(mk.yRatio);
+            if (mk.kind === 'lane_overtake') {
+              return (
+                <circle
+                  key={mk.id}
+                  cx={cx}
+                  cy={cy}
+                  r={4.2}
+                  fill={isDark ? '#0b1220' : '#ffffff'}
+                  stroke="#0ea5e9"
+                  strokeWidth={2}
+                >
+                  <title>{mk.label}</title>
+                </circle>
+              );
+            }
             if (mk.kind === 'overtake') {
               return (
                 <circle

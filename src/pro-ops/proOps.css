@@ -846,3 +846,144 @@
 .pro-marey-diagnosis__text {
   line-height: 1.45;
 }
+
+/* ==================== 第二阶段：站型 / 复复线 / 多段直通 ==================== */
+.pro-field-row--wide-first {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.pro-field-row--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pro-input--readonly {
+  display: flex;
+  align-items: center;
+  background: var(--color-surface-muted);
+  color: var(--color-text-soft);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pro-cap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pro-cap-chip {
+  font-size: 10.5px;
+  line-height: 1.5;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+}
+
+.pro-cap-chip.is-on {
+  border-color: rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--color-text);
+}
+
+.pro-cap-chip--btn {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pro-cap-chip--btn:hover {
+  border-color: var(--color-border-strong);
+}
+
+.pro-segment-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.pro-segment-draft__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pro-segment-draft__line {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.pro-segment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pro-segment-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 11.5px;
+  color: var(--color-text);
+}
+
+.pro-segment-row__via {
+  display: block;
+  font-size: 10px;
+  color: var(--color-text-muted);
+}
+
+.pro-segment-row__edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 6px;
+}
+
+.pro-visit-seg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-soft);
+}
+
+.pro-station-type-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pro-select.pro-select--compact {
+  width: auto;
+  max-width: 116px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.pro-stype-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-border-strong);
+  flex-shrink: 0;
+}
+
+.pro-stype-dot.is-on {
+  background: var(--color-success);
+}
