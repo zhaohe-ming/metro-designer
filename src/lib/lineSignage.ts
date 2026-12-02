@@ -662,12 +662,23 @@ export function buildLineSignageSvg(
 
   const maxCols = Math.max(2, ...rows.map((r) => r.length));
   const stepX = maxCols <= 8 ? 112 : maxCols <= 11 ? 94 : 82;
-  const padX = 96;
-  const width = Math.max(980, Math.round(padX * 2 + (maxCols - 1) * stepX + 54));
-  const rowLeftX = padX;
-  const rowRightX = padX + (maxCols - 1) * stepX;
-
   const rowBlockH = Math.max(176, labelHeadroom + transferFootroom + 26);
+  const turnRadius = Math.min(rowBlockH / 2, 68);
+  const turnLead = 18;
+  const outerSafeMargin = 52;
+  const hasRightTurn = rows.length >= 2;
+  const hasLeftTurn = rows.length >= 3;
+  const padLeft = hasLeftTurn ? Math.ceil(turnLead + turnRadius + outerSafeMargin) : 92;
+  const padRight = hasRightTurn
+    ? Math.ceil(turnLead + turnRadius + outerSafeMargin)
+    : Math.max(92, Math.round(maxNameLen * 11 + 36));
+  const contentSpan = (maxCols - 1) * stepX;
+  const rawWidth = padLeft + contentSpan + padRight;
+  const width = Math.max(980, Math.round(rawWidth));
+  const extraW = width - rawWidth;
+  const rowLeftX = padLeft + extraW / 2;
+  const rowRightX = rowLeftX + contentSpan;
+
   const firstRailY = headerH + labelHeadroom + 22;
 
   const branchBlockH = model.branches.length > 0 ? model.branches.length * 145 + 32 : 0;
@@ -687,7 +698,7 @@ export function buildLineSignageSvg(
     });
   });
 
-  // Build continuous serpentine SVG rail path
+  // Build continuous serpentine SVG rail path with crisp rounded U-turns safely inset from borders
   const railCommands: string[] = [];
   rowCoords.forEach((row, rIdx) => {
     const start = row[0];
@@ -698,13 +709,15 @@ export function buildLineSignageSvg(
     railCommands.push(`L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`);
     if (rIdx < rowCoords.length - 1) {
       const nextStart = rowCoords[rIdx + 1][0];
-      const turnRadius = rowBlockH / 2;
       const goingRight = rIdx % 2 === 0;
-      const turnEdgeX = goingRight ? rowRightX + 24 : rowLeftX - 24;
+      const cornerStartX = goingRight ? rowRightX + turnLead : rowLeftX - turnLead;
+      const outerX = goingRight ? cornerStartX + turnRadius : cornerStartX - turnRadius;
       const sweep = goingRight ? 1 : 0;
       railCommands.push(
-        `L ${turnEdgeX.toFixed(1)} ${end.y.toFixed(1)}`,
-        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${turnEdgeX.toFixed(1)} ${nextStart.y.toFixed(1)}`,
+        `L ${cornerStartX.toFixed(1)} ${end.y.toFixed(1)}`,
+        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${outerX.toFixed(1)} ${(end.y + turnRadius).toFixed(1)}`,
+        `L ${outerX.toFixed(1)} ${(nextStart.y - turnRadius).toFixed(1)}`,
+        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${cornerStartX.toFixed(1)} ${nextStart.y.toFixed(1)}`,
         `L ${nextStart.x.toFixed(1)} ${nextStart.y.toFixed(1)}`
       );
     }

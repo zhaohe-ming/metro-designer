@@ -155,7 +155,18 @@ describe('lineSignage', () => {
 
     const posterSvg = buildLineSignageSvg(model, { layout: 'poster', theme: 'dark' });
     expect(posterSvg).toContain('↺ 环线');
-    // Multi-row serpentine uses arc turns ("A ")
-    expect(posterSvg).toContain(' A ');
+    // Multi-row serpentine uses rounded U-turn arcs safely inset from both left & right borders
+    const widthMatch = posterSvg.match(/width="(\d+)"/);
+    expect(widthMatch).not.toBeNull();
+    const svgWidth = Number(widthMatch![1]);
+    const railMatch = posterSvg.match(/<path d="(M [^"]+)"[^>]*stroke-width="10"/);
+    expect(railMatch).not.toBeNull();
+    const arcMatches = Array.from(railMatch![1].matchAll(/A [\d.]+ [\d.]+ 0 0 [01] ([\d.]+) [\d.]+/g));
+    expect(arcMatches.length).toBeGreaterThanOrEqual(4); // right U-turn + left U-turn on 3-row poster
+    arcMatches.forEach((m) => {
+      const x = Number(m[1]);
+      expect(x).toBeGreaterThanOrEqual(45);
+      expect(x).toBeLessThanOrEqual(svgWidth - 45);
+    });
   });
 });
