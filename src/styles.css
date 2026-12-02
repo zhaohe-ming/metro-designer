@@ -872,31 +872,225 @@ body {
 }
 
 .metro-line-card__action.ant-btn {
-  height: 28px;
-  padding: 0 8px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
   border-radius: 6px;
+  font-size: 12px;
   color: var(--metro-text-soft) !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.metro-line-card__toggle.ant-btn .anticon {
+  font-size: 10px;
+  transition: transform 160ms ease;
+}
+
+.metro-line-card__toggle.is-expanded.ant-btn .anticon {
+  transform: rotate(180deg);
 }
 
 .metro-line-card__stations {
-  margin-top: 10px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-height: 136px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 2px;
-  scrollbar-width: thin;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-subtle, rgba(15, 23, 42, 0.06));
 }
 
-.metro-line-card__station-tag {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--metro-blue-soft);
-  color: var(--metro-blue);
+.metro-line-card__spine-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.metro-line-card__spine-hint {
+  font-size: 11px;
+  color: var(--metro-text-soft);
+  opacity: 0.8;
+}
+
+.metro-line-card__signage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-color, #2563eb) 32%, transparent);
+  background: color-mix(in srgb, var(--accent-color, #2563eb) 10%, transparent);
+  color: var(--metro-heading);
   font-size: 11px;
   font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.metro-line-card__signage-btn:hover {
+  background: color-mix(in srgb, var(--accent-color, #2563eb) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color, #2563eb) 55%, transparent);
+}
+
+.metro-line-card__signage-btn .anticon {
+  font-size: 11px;
+  color: var(--accent-color, var(--metro-blue));
+}
+
+.metro-line-card__spine {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: 176px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 4px 4px 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.32) transparent;
+}
+
+.metro-line-card__spine::-webkit-scrollbar {
+  width: 4px;
+}
+
+.metro-line-card__spine::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.metro-line-card__spine::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.3);
+  border-radius: 999px;
+}
+
+.metro-line-card__spine::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.52);
+}
+
+.metro-line-card__spine::-webkit-scrollbar-button {
+  display: none;
+  height: 0;
+  width: 0;
+}
+
+.metro-line-card__stop {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 24px;
+  padding: 3px 6px 3px 20px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--metro-heading);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.metro-line-card__stop:hover {
+  background: color-mix(in srgb, var(--accent-color, #2563eb) 10%, transparent);
+}
+
+.metro-line-card__stop::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent-color, var(--metro-blue));
+  opacity: 0.78;
+}
+
+.metro-line-card__stop:first-child::before {
+  top: 50%;
+}
+
+.metro-line-card__stop:last-child::before {
+  bottom: 50%;
+}
+
+.metro-line-card__stop:only-child::before {
+  display: none;
+}
+
+.metro-line-card__stop-dot {
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--color-surface, #ffffff);
+  border: 2px solid var(--accent-color, var(--metro-blue));
+  z-index: 1;
+}
+
+.metro-line-card__stop-dot.is-transfer {
+  left: 4px;
+  width: 10px;
+  height: 10px;
+  border-color: var(--metro-heading, #0f172a);
+  box-shadow: inset 0 0 0 1.5px var(--accent-color, var(--metro-blue));
+}
+
+.metro-line-card__stop-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-line-card__stop.is-terminal .metro-line-card__stop-name {
+  font-weight: 650;
+}
+
+.metro-line-card__stop-xfers {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.metro-line-card__stop-xfer-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 0.75px rgba(15, 23, 42, 0.14);
+}
+
+.metro-line-card__stop-xfer-more {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--metro-text-soft);
+}
+
+.metro-line-card__station-empty {
+  font-size: 11.5px;
+  color: var(--metro-text-soft);
+  padding: 2px 4px;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-line-card__stop-dot {
+  background: #0f172a;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-line-card__stop-dot.is-transfer {
+  border-color: #f8fafc;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-line-card__stations {
+  border-top-color: rgba(148, 163, 184, 0.14);
 }
 
 .metro-empty-card,
@@ -8232,6 +8426,15 @@ body[data-interface-theme="dark"] .metro-elastic-tabs__badge,
   gap: 5px;
   cursor: pointer;
   pointer-events: auto;
+  backdrop-filter: blur(8px);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.metro-lightcity-entry-btn:hover {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.38);
+  color: #1d4ed8;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.14);
 }
 
 .metro-canvas-surface.is-canvas-dark .metro-lightcity-entry-btn,
@@ -8863,4 +9066,95 @@ input.metro-secret-token-masked,
   .metro-header-mode-capsule {
     display: none;
   }
+}
+
+
+/* 站台 / 车厢单线导视图弹窗 */
+.metro-signage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.metro-signage-line-select {
+  min-width: 196px;
+}
+
+.metro-signage-line-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.metro-signage-line-opt i {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.metro-signage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.metro-signage-preview {
+  width: 100%;
+  max-height: min(62vh, 560px);
+  overflow: auto;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #f1f5f9;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  scrollbar-width: thin;
+}
+
+.metro-signage-preview.is-dark {
+  background: #060b14;
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.metro-signage-preview.is-strip img {
+  display: block;
+  height: auto;
+  max-height: 460px;
+  width: auto;
+  margin: 0 auto;
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+}
+
+.metro-signage-preview.is-poster img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+}
+
+.metro-signage-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.metro-signage-footer__meta {
+  font-size: 12px;
+  color: var(--color-text-muted, #64748b);
 }

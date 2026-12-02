@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ColorPicker, Dropdown, Modal, Space, Tooltip, Typography, message } from 'antd';
 import Input from 'antd/es/input';
-import { CloseOutlined, DeleteOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
+import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
 import { LINE_COLORS, Line, Station, isJunctionStation } from '../types';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
@@ -26,6 +26,7 @@ interface SidebarProps {
   onReorderLines: (newOrder: string[]) => void;
   onCloseMobile?: () => void;
   onFocusStation?: (stationId: string) => void;
+  onOpenLineSignage?: (lineId: string) => void;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
@@ -42,7 +43,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onChangeLineName,
   onReorderLines,
   onCloseMobile,
-  onFocusStation
+  onFocusStation,
+  onOpenLineSignage
 }) => {
   const text = language === 'en-US'
     ? {
@@ -61,8 +63,11 @@ const Sidebar: React.FC<SidebarProps> = ({
         addLine: 'New',
         stationUnit: 'stations',
         sectionUnit: 'sections',
-        expand: 'Expand',
-        collapse: 'Collapse',
+        expand: 'Expand stations',
+        collapse: 'Collapse stations',
+        lineSignage: 'Strip map',
+        openLineSignageMenu: 'Line strip map / Export',
+        clickToLocate: 'Click to locate',
         noStations: 'No stations',
         allStations: 'All stations',
         emptyStations: 'Click blank canvas area to add stations.',
@@ -102,8 +107,11 @@ const Sidebar: React.FC<SidebarProps> = ({
         addLine: '新建',
         stationUnit: '站点',
         sectionUnit: '区间',
-        expand: '展开',
-        collapse: '收起',
+        expand: '展开站点',
+        collapse: '收起站点',
+        lineSignage: '站台导视图',
+        openLineSignageMenu: '站台导视图 / 导出单线图',
+        clickToLocate: '点击站名定位',
         noStations: '暂无站点',
         allStations: '全部站点',
         emptyStations: '在主画布中点击空白区域即可新增站点。',
@@ -522,6 +530,19 @@ const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const getContextMenuItems = (line: Line) => [
+    ...(onOpenLineSignage
+      ? [
+          {
+            key: 'line-signage',
+            icon: <PictureOutlined />,
+            label: text.openLineSignageMenu,
+            onClick: () => {
+              onOpenLineSignage(line.id);
+              if (isMobileDrawer) onCloseMobile?.();
+            }
+          }
+        ]
+      : []),
     {
       key: 'change-name',
       label: text.changeName,
@@ -693,20 +714,23 @@ const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       </div>
 
-                      <Space size={6}>
-                        <Button
-                          className="metro-line-card__action"
-                          type="text"
-                          size="small"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            if (!isReorderingLines) {
-                              toggleLineExpand(line.id);
-                            }
-                          }}
-                        >
-                          {expandedLines[line.id] ? text.collapse : text.expand}
-                        </Button>
+                      <Space size={2}>
+                        <Tooltip title={isExpanded ? text.collapse : text.expand}>
+                          <Button
+                            className={`metro-line-card__action metro-line-card__toggle${isExpanded ? ' is-expanded' : ''}`}
+                            type="text"
+                            size="small"
+                            aria-label={isExpanded ? text.collapse : text.expand}
+                            aria-expanded={isExpanded}
+                            icon={<DownOutlined />}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (!isReorderingLines) {
+                                toggleLineExpand(line.id);
+                              }
+                            }}
+                          />
+                        </Tooltip>
 
                         <Dropdown menu={{ items: getContextMenuItems(line) }} trigger={['click']}>
                           <Button
@@ -726,16 +750,80 @@ const Sidebar: React.FC<SidebarProps> = ({
                       <span>{line.sectionIds.length}{language === 'en-US' ? ' ' : ''}{text.sectionUnit}</span>
                     </div>
 
-                    {expandedLines[line.id] ? (
-                      <div className="metro-line-card__stations">
+                    {isExpanded ? (
+                      <div className="metro-line-card__stations" onClick={(event) => event.stopPropagation()}>
                         {lineStations.length === 0 ? (
-                          <span className="metro-line-card__station-tag">{text.noStations}</span>
+                          <div className="metro-line-card__station-empty">{text.noStations}</div>
                         ) : (
-                          lineStations.map((station) => (
-                            <span key={station.id} className="metro-line-card__station-tag">
-                              {station.name}
-                            </span>
-                          ))
+                          <>
+                            <div className="metro-line-card__spine-bar">
+                              <span className="metro-line-card__spine-hint">
+                                {onFocusStation ? text.clickToLocate : ''}
+                              </span>
+                              {onOpenLineSignage ? (
+                                <button
+                                  type="button"
+                                  className="metro-line-card__signage-btn"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onOpenLineSignage(line.id);
+                                    if (isMobileDrawer) onCloseMobile?.();
+                                  }}
+                                >
+                                  <PictureOutlined />
+                                  <span>{text.lineSignage}</span>
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="metro-line-card__spine" role="list">
+                              {lineStations.map((station, idx) => {
+                                const otherLines = (stationLinesMap.get(station.id) || []).filter(
+                                  (item) => item.id !== line.id
+                                );
+                                const isTransfer = otherLines.length > 0;
+                                const isTerminal = idx === 0 || idx === lineStations.length - 1;
+                                const xferTooltip = isTransfer
+                                  ? otherLines.map((item) => item.name).join(' · ')
+                                  : undefined;
+                                return (
+                                  <button
+                                    key={station.id}
+                                    type="button"
+                                    role="listitem"
+                                    className={`metro-line-card__stop${isTerminal ? ' is-terminal' : ''}`}
+                                    title={xferTooltip ? `${station.name}（换乘 ${xferTooltip}）` : station.name}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      onFocusStation?.(station.id);
+                                      if (isMobileDrawer) onCloseMobile?.();
+                                    }}
+                                  >
+                                    <span
+                                      className={`metro-line-card__stop-dot${isTransfer ? ' is-transfer' : ''}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="metro-line-card__stop-name">{station.name}</span>
+                                    {isTransfer ? (
+                                      <span className="metro-line-card__stop-xfers" aria-label={xferTooltip}>
+                                        {otherLines.slice(0, 3).map((xfer) => (
+                                          <span
+                                            key={xfer.id}
+                                            className="metro-line-card__stop-xfer-dot"
+                                            style={{ backgroundColor: xfer.color }}
+                                          />
+                                        ))}
+                                        {otherLines.length > 3 ? (
+                                          <span className="metro-line-card__stop-xfer-more">
+                                            +{otherLines.length - 3}
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                    ) : null}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
                         )}
                       </div>
                     ) : null}

@@ -118,6 +118,7 @@ const GalleryPage = React.lazy(() => import('./gallery/GalleryPage'));
 const PublishDialog = React.lazy(() => import('./gallery/PublishDialog'));
 const GuestAnimationPreview = React.lazy(() => import('./components/GuestAnimationPreview'));
 const VideoExportModal = React.lazy(() => import('./components/VideoExportModal'));
+const LineSignageModal = React.lazy(() => import('./components/LineSignageModal'));
 const AIAssistantModal = React.lazy(() => import('./components/AIAssistantModal'));
 const AIApiSettingsModal = React.lazy(() => import('./components/AIApiSettingsModal'));
 const AmapApiSettingsModal = React.lazy(() => import('./components/AmapApiSettingsModal'));
@@ -650,6 +651,7 @@ const App: React.FC = () => {
   useLayoutEffect(() => { currentLineIdRef.current = currentLineId; }, [currentLineId]);
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const [viewCmd, setViewCmd] = useState<{ seq: number; action: AppAction } | null>(null);
+  const [signageLineId, setSignageLineId] = useState<string | null>(null);
 
   // ── 专业运营模式（Pro Operations Mode）旁路状态：普通绘制时保持冷引用，零拷贝、零包体加载 ──
   const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'pro'>('studio');
@@ -3459,6 +3461,10 @@ const App: React.FC = () => {
                   setIsMobileSidebarOpen(false);
                   setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'center', stationId } });
                 }}
+                onOpenLineSignage={(lineId) => {
+                  setIsMobileSidebarOpen(false);
+                  setSignageLineId(lineId);
+                }}
               />
             )}
           </Sider>
@@ -3596,6 +3602,23 @@ const App: React.FC = () => {
               onCancel={() => setVideoModalOpen(false)}
               onConfirm={handleConfirmSegments}
               requiresLogin={!userProfile && !isDesktopClient && !hasDesktopBridge()}
+            />
+          </React.Suspense>
+        )}
+
+        {signageLineId && (
+          <React.Suspense fallback={null}>
+            <LineSignageModal
+              open={Boolean(signageLineId)}
+              lineId={signageLineId}
+              lines={lines}
+              stations={stations}
+              sections={sections}
+              mapName={mapDisplayName}
+              defaultTheme={mapSettings.canvasTheme}
+              language={language}
+              onClose={() => setSignageLineId(null)}
+              onSelectLineId={setSignageLineId}
             />
           </React.Suspense>
         )}
