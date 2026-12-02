@@ -9158,3 +9158,182 @@ input.metro-secret-token-masked,
   font-size: 12px;
   color: var(--color-text-muted, #64748b);
 }
+
+/* ============================================================ */
+/* Sidebar 线路 / 站点按需折叠搜索                              */
+/* ============================================================ */
+
+.metro-sidebar__search-btn.ant-btn {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--metro-text-soft, #64748b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.metro-sidebar__search-btn.ant-btn:hover {
+  color: var(--metro-heading, #0f172a);
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.metro-sidebar__search-btn.ant-btn.is-open {
+  color: var(--color-primary-600, #2563eb);
+  background: rgba(37, 99, 235, 0.11);
+}
+
+.metro-sidebar__search-btn.ant-btn .anticon {
+  font-size: 12px;
+}
+
+.metro-sidebar__match-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-primary-600, #2563eb);
+  background: rgba(37, 99, 235, 0.1);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 18px;
+}
+
+.metro-sidebar__search-bar {
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+  animation: metroSidebarSearchReveal 140ms ease-out;
+}
+
+@keyframes metroSidebarSearchReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.metro-sidebar__search-bar .ant-input-affix-wrapper {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border-color: var(--color-border, rgba(15, 23, 42, 0.12));
+  background: var(--color-surface, #ffffff);
+  font-size: 12.5px;
+  box-shadow: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.metro-sidebar__search-bar .ant-input-affix-wrapper:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+.metro-sidebar__search-bar .ant-input-affix-wrapper-focused {
+  border-color: var(--color-primary-600, #2563eb);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
+.metro-sidebar__search-bar .ant-input {
+  font-size: 12.5px;
+  background: transparent;
+}
+
+.metro-sidebar__search-prefix {
+  font-size: 12px;
+  color: var(--metro-text-soft, #94a3b8);
+}
+
+.metro-sidebar__match-mark {
+  background: rgba(37, 99, 235, 0.16);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.metro-sidebar__search-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--color-border, rgba(15, 23, 42, 0.14));
+  color: var(--metro-text-soft, #64748b);
+  font-size: 12px;
+}
+
+.metro-sidebar__search-clear {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--color-primary-600, #2563eb);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.metro-sidebar__search-clear:hover {
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-btn.ant-btn:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-btn.ant-btn.is-open {
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__match-count {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-bar .ant-input-affix-wrapper {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #f1f5f9;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-bar .ant-input-affix-wrapper:hover {
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-bar .ant-input-affix-wrapper-focused {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.24);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-bar .ant-input {
+  color: #f1f5f9;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-bar .ant-input::placeholder {
+  color: #64748b;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__match-mark {
+  background: rgba(96, 165, 250, 0.28);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-empty {
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #94a3b8;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-clear {
+  color: #60a5fa;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__search-clear:hover {
+  background: rgba(59, 130, 246, 0.18);
+}

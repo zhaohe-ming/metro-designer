@@ -1,13 +1,53 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, ColorPicker, Dropdown, Modal, Space, Tooltip, Typography, message } from 'antd';
-import Input from 'antd/es/input';
-import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
+import { Button, ColorPicker, Dropdown, Input, Modal, Space, Tooltip, Typography, message } from 'antd';
+import type { InputRef } from 'antd';
+import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
 import { LINE_COLORS, Line, Station, isJunctionStation } from '../types';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import { reorderIdsByDrag, triggerLightHaptic } from '../lib/mobileTouchAim';
 
 const { Text } = Typography;
+
+export function normalizeSidebarSearchText(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+export function matchesSidebarSearch(target: string, rawQuery: string): boolean {
+  const normalizedQuery = normalizeSidebarSearchText(rawQuery);
+  if (!normalizedQuery) return true;
+  return normalizeSidebarSearchText(target).includes(normalizedQuery);
+}
+
+function renderHighlightedText(text: string, rawQuery: string): React.ReactNode {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return text;
+  const compactQuery = normalizeSidebarSearchText(trimmed);
+  if (!compactQuery) return text;
+
+  // Map each non-whitespace character of `text` back to its original index so space-insensitive matches still highlight accurately
+  const compactChars: string[] = [];
+  const origIndices: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (!/\s/.test(ch)) {
+      compactChars.push(ch.toLowerCase());
+      origIndices.push(i);
+    }
+  }
+  const matchPos = compactChars.join('').indexOf(compactQuery);
+  if (matchPos < 0) return text;
+  const startIdx = origIndices[matchPos];
+  const endIdx = origIndices[matchPos + compactQuery.length - 1] + 1;
+
+  return (
+    <>
+      {text.slice(0, startIdx)}
+      <mark className="metro-sidebar__match-mark">{text.slice(startIdx, endIdx)}</mark>
+      {text.slice(endIdx)}
+    </>
+  );
+}
 
 interface SidebarProps {
   language?: 'zh-CN' | 'en-US';
@@ -89,7 +129,15 @@ const Sidebar: React.FC<SidebarProps> = ({
         lineNameField: 'Line name',
         lineNamePlaceholder: 'e.g. Line 1 / Loop / Airport Express',
         lineColorField: 'Line color',
-        lineNameRequired: 'Please enter a line name'
+        lineNameRequired: 'Please enter a line name',
+        searchLines: 'Search lines',
+        searchLinesPlaceholder: 'Filter lines (Enter to select)',
+        closeSearch: 'Close search',
+        noMatchingLines: 'No matching lines',
+        searchStations: 'Search stations',
+        searchStationsPlaceholder: 'Filter stations (Enter to locate)',
+        noMatchingStations: 'No matching stations',
+        clearSearch: 'Clear'
       }
     : {
         title: '线路设计台',
@@ -133,10 +181,24 @@ const Sidebar: React.FC<SidebarProps> = ({
         lineNameField: '线路名称',
         lineNamePlaceholder: '例如 1 号线 / 环线 / 机场快线',
         lineColorField: '线路颜色',
-        lineNameRequired: '请输入线路名称'
+        lineNameRequired: '请输入线路名称',
+        searchLines: '搜索线路',
+        searchLinesPlaceholder: '搜索线路名（回车选中）',
+        closeSearch: '收起搜索',
+        noMatchingLines: '未找到匹配线路',
+        searchStations: '搜索站点',
+        searchStationsPlaceholder: '搜索站名（回车定位）',
+        noMatchingStations: '未找到匹配站点',
+        clearSearch: '清空'
       };
   const [expandedLines, setExpandedLines] = useState<Record<string, boolean>>({});
   const [isReorderingLines, setIsReorderingLines] = useState(false);
+  const [lineSearchOpen, setLineSearchOpen] = useState(false);
+  const [lineSearchQuery, setLineSearchQuery] = useState('');
+  const [stationSearchOpen, setStationSearchOpen] = useState(false);
+  const [stationSearchQuery, setStationSearchQuery] = useState('');
+  const lineSearchInputRef = useRef<InputRef>(null);
+  const stationSearchInputRef = useRef<InputRef>(null);
   const [draggedLineId, setDraggedLineId] = useState<string | null>(null);
   const [dragOverLineId, setDragOverLineId] = useState<string | null>(null);
   const pointerReorderRef = useRef<{ pointerId: number; draggedId: string; overId: string | null } | null>(null);
@@ -300,6 +362,72 @@ const Sidebar: React.FC<SidebarProps> = ({
     [stations]
   );
 
+  const isLineFiltering = lineSearchOpen && normalizeSidebarSearchText(lineSearchQuery).length > 0;
+  const isStationFiltering =
+    stationSearchOpen && normalizeSidebarSearchText(stationSearchQuery).length > 0;
+
+  const filteredLines = useMemo(
+    () => (isLineFiltering ? lines.filter((line) => matchesSidebarSearch(line.name, lineSearchQuery)) : lines),
+    [isLineFiltering, lines, lineSearchQuery]
+  );
+
+  const filteredStations = useMemo(
+    () =>
+      isStationFiltering
+        ? visibleStations.filter((station) => matchesSidebarSearch(station.name, stationSearchQuery))
+        : visibleStations,
+    [isStationFiltering, visibleStations, stationSearchQuery]
+  );
+
+  useEffect(() => {
+    if (lineSearchOpen) {
+      window.requestAnimationFrame(() => lineSearchInputRef.current?.focus());
+    }
+  }, [lineSearchOpen]);
+
+  useEffect(() => {
+    if (stationSearchOpen) {
+      window.requestAnimationFrame(() => stationSearchInputRef.current?.focus());
+    }
+  }, [stationSearchOpen]);
+
+  useEffect(() => {
+    if (lines.length === 0 && (lineSearchOpen || lineSearchQuery)) {
+      setLineSearchOpen(false);
+      setLineSearchQuery('');
+    }
+  }, [lines.length, lineSearchOpen, lineSearchQuery]);
+
+  useEffect(() => {
+    if (visibleStations.length === 0 && (stationSearchOpen || stationSearchQuery)) {
+      setStationSearchOpen(false);
+      setStationSearchQuery('');
+    }
+  }, [visibleStations.length, stationSearchOpen, stationSearchQuery]);
+
+  const toggleLineSearch = () => {
+    if (lineSearchOpen) {
+      setLineSearchOpen(false);
+      setLineSearchQuery('');
+    } else {
+      if (isReorderingLines) {
+        setIsReorderingLines(false);
+        setDraggedLineId(null);
+        setDragOverLineId(null);
+      }
+      setLineSearchOpen(true);
+    }
+  };
+
+  const toggleStationSearch = () => {
+    if (stationSearchOpen) {
+      setStationSearchOpen(false);
+      setStationSearchQuery('');
+    } else {
+      setStationSearchOpen(true);
+    }
+  };
+
   const stationLinesMap = useMemo(() => {
     const map = new Map<string, Line[]>();
     lines.forEach((line) => {
@@ -375,12 +503,19 @@ const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     const el = stationListScrollRef.current;
     if (!el) return;
-    const maxScroll = Math.max(0, visibleStations.length * STATION_ITEM_STRIDE - el.clientHeight);
+    el.scrollTop = 0;
+    setStationScrollTop(0);
+  }, [stationSearchQuery, stationSearchOpen]);
+
+  useEffect(() => {
+    const el = stationListScrollRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, filteredStations.length * STATION_ITEM_STRIDE - el.clientHeight);
     if (el.scrollTop > maxScroll) {
       el.scrollTop = maxScroll;
       setStationScrollTop(maxScroll);
     }
-  }, [visibleStations.length]);
+  }, [filteredStations.length]);
 
   const openNameModal = (line: Line) => {
     setNameChangeModal({
@@ -439,6 +574,8 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   const handleStartLineReorder = () => {
     setExpandedLines({});
+    setLineSearchOpen(false);
+    setLineSearchQuery('');
     setIsReorderingLines(true);
   };
 
@@ -599,8 +736,14 @@ const Sidebar: React.FC<SidebarProps> = ({
             value={mobilePane}
             onChange={setMobilePane}
             options={[
-              { value: 'lines', label: `${text.lineList} (${lines.length})` },
-              { value: 'stations', label: `${text.allStations} (${visibleStations.length})` }
+              {
+                value: 'lines',
+                label: `${text.lineList} (${isLineFiltering ? `${filteredLines.length}/${lines.length}` : lines.length})`
+              },
+              {
+                value: 'stations',
+                label: `${text.allStations} (${isStationFiltering ? `${filteredStations.length}/${visibleStations.length}` : visibleStations.length})`
+              }
             ]}
           />
         </div>
@@ -616,8 +759,26 @@ const Sidebar: React.FC<SidebarProps> = ({
         }
       >
         <div className="metro-sidebar__section-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
             <div className="metro-sidebar__section-title">{text.lineList}</div>
+            {isLineFiltering ? (
+              <span className="metro-sidebar__match-count">
+                {filteredLines.length}/{lines.length}
+              </span>
+            ) : null}
+            {lines.length > 0 ? (
+              <Tooltip title={lineSearchOpen ? text.closeSearch : text.searchLines}>
+                <Button
+                  className={`metro-sidebar__search-btn${lineSearchOpen ? ' is-open' : ''}`}
+                  size="small"
+                  type="text"
+                  icon={<SearchOutlined />}
+                  onClick={toggleLineSearch}
+                  aria-label={lineSearchOpen ? text.closeSearch : text.searchLines}
+                  aria-expanded={lineSearchOpen}
+                />
+              </Tooltip>
+            ) : null}
             {lines.length > 1 ? (
               <Tooltip title={isReorderingLines ? text.finishReorder : text.reorder}>
                 <Button
@@ -641,6 +802,34 @@ const Sidebar: React.FC<SidebarProps> = ({
             {text.addLine}
           </Button>
         </div>
+
+        {lineSearchOpen && lines.length > 0 ? (
+          <div className="metro-sidebar__search-bar">
+            <Input
+              ref={lineSearchInputRef}
+              size="small"
+              allowClear
+              prefix={<SearchOutlined className="metro-sidebar__search-prefix" />}
+              placeholder={text.searchLinesPlaceholder}
+              value={lineSearchQuery}
+              onChange={(event) => setLineSearchQuery(event.target.value)}
+              onPressEnter={() => {
+                if (filteredLines.length > 0) {
+                  onSelectLine(filteredLines[0].id);
+                  if (isMobileDrawer) onCloseMobile?.();
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation();
+                  setLineSearchOpen(false);
+                  setLineSearchQuery('');
+                }
+              }}
+              aria-label={text.searchLines}
+            />
+          </div>
+        ) : null}
 
         {lines.length > 1 && isReorderingLines ? (
           <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 10 }}>
@@ -675,8 +864,19 @@ const Sidebar: React.FC<SidebarProps> = ({
               <div className="metro-empty-card__title">{text.emptyLinesTitle}</div>
               <div className="metro-empty-card__text">{text.emptyLinesText}</div>
             </div>
+          ) : filteredLines.length === 0 ? (
+            <div className="metro-sidebar__search-empty">
+              <span>{text.noMatchingLines}</span>
+              <button
+                type="button"
+                className="metro-sidebar__search-clear"
+                onClick={() => setLineSearchQuery('')}
+              >
+                {text.clearSearch}
+              </button>
+            </div>
           ) : (
-            lines.map((line) => {
+            filteredLines.map((line) => {
               const active = currentLineId === line.id;
               const isExpanded = !!expandedLines[line.id];
               const lineRealStations = getLineStations(line);
@@ -710,7 +910,9 @@ const Sidebar: React.FC<SidebarProps> = ({
                         )}
 
                         <div style={{ minWidth: 0 }}>
-                          <div className="metro-line-card__name">{line.name}</div>
+                          <div className="metro-line-card__name">
+                            {isLineFiltering ? renderHighlightedText(line.name, lineSearchQuery) : line.name}
+                          </div>
                         </div>
                       </div>
 
@@ -886,15 +1088,62 @@ const Sidebar: React.FC<SidebarProps> = ({
         }
       >
         <div className="metro-sidebar__section-head">
-          <div className="metro-sidebar__section-title">{text.allStations}</div>
-          <Text type="secondary">{visibleStations.length}</Text>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+            <div className="metro-sidebar__section-title">{text.allStations}</div>
+            {visibleStations.length > 0 ? (
+              <Tooltip title={stationSearchOpen ? text.closeSearch : text.searchStations}>
+                <Button
+                  className={`metro-sidebar__search-btn${stationSearchOpen ? ' is-open' : ''}`}
+                  size="small"
+                  type="text"
+                  icon={<SearchOutlined />}
+                  onClick={toggleStationSearch}
+                  aria-label={stationSearchOpen ? text.closeSearch : text.searchStations}
+                  aria-expanded={stationSearchOpen}
+                />
+              </Tooltip>
+            ) : null}
+          </div>
+          <Text type="secondary">
+            {isStationFiltering
+              ? `${filteredStations.length}/${visibleStations.length}`
+              : visibleStations.length}
+          </Text>
         </div>
+
+        {stationSearchOpen && visibleStations.length > 0 ? (
+          <div className="metro-sidebar__search-bar">
+            <Input
+              ref={stationSearchInputRef}
+              size="small"
+              allowClear
+              prefix={<SearchOutlined className="metro-sidebar__search-prefix" />}
+              placeholder={text.searchStationsPlaceholder}
+              value={stationSearchQuery}
+              onChange={(event) => setStationSearchQuery(event.target.value)}
+              onPressEnter={() => {
+                if (filteredStations.length > 0) {
+                  onFocusStation?.(filteredStations[0].id);
+                  if (isMobileDrawer) onCloseMobile?.();
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation();
+                  setStationSearchOpen(false);
+                  setStationSearchQuery('');
+                }
+              }}
+              aria-label={text.searchStations}
+            />
+          </div>
+        ) : null}
 
         <div
           ref={stationListScrollRef}
           className="metro-station-list"
           onScroll={(e) => {
-            if (visibleStations.length > VIRTUALIZE_THRESHOLD) {
+            if (filteredStations.length > VIRTUALIZE_THRESHOLD) {
               setStationScrollTop(e.currentTarget.scrollTop);
             }
           }}
@@ -917,14 +1166,32 @@ const Sidebar: React.FC<SidebarProps> = ({
               <div className="metro-empty-card__title">{text.emptyStationsTitle}</div>
               <div className="metro-empty-card__text">{text.emptyStationsText}</div>
             </div>
-          ) : visibleStations.length <= VIRTUALIZE_THRESHOLD ? (
-            visibleStations.map((station) => (
+          ) : filteredStations.length === 0 ? (
+            <div className="metro-sidebar__search-empty">
+              <span>{text.noMatchingStations}</span>
+              <button
+                type="button"
+                className="metro-sidebar__search-clear"
+                onClick={() => setStationSearchQuery('')}
+              >
+                {text.clearSearch}
+              </button>
+            </div>
+          ) : filteredStations.length <= VIRTUALIZE_THRESHOLD ? (
+            filteredStations.map((station) => (
               <div
                 key={station.id}
                 className={`metro-station-item${onFocusStation ? ' is-clickable' : ''}`}
-                onClick={() => onFocusStation?.(station.id)}
+                onClick={() => {
+                  onFocusStation?.(station.id);
+                  if (isMobileDrawer) onCloseMobile?.();
+                }}
               >
-                <div className="metro-station-item__name" title={station.name}>{station.name}</div>
+                <div className="metro-station-item__name" title={station.name}>
+                  {isStationFiltering
+                    ? renderHighlightedText(station.name, stationSearchQuery)
+                    : station.name}
+                </div>
                 {renderStationLineBadges(station.id)}
               </div>
             ))
@@ -933,18 +1200,25 @@ const Sidebar: React.FC<SidebarProps> = ({
               const overscan = 8;
               const visibleCount = Math.ceil(stationViewportHeight / STATION_ITEM_STRIDE) + overscan * 2;
               const startIndex = Math.max(0, Math.floor(stationScrollTop / STATION_ITEM_STRIDE) - overscan);
-              const endIndex = Math.min(visibleStations.length, startIndex + visibleCount);
-              const totalHeight = visibleStations.length * STATION_ITEM_STRIDE - 8;
+              const endIndex = Math.min(filteredStations.length, startIndex + visibleCount);
+              const totalHeight = filteredStations.length * STATION_ITEM_STRIDE - 8;
               return (
                 <div className="metro-station-list__virtual" style={{ height: Math.max(0, totalHeight) }}>
-                  {visibleStations.slice(startIndex, endIndex).map((station, idx) => (
+                  {filteredStations.slice(startIndex, endIndex).map((station, idx) => (
                     <div
                       key={station.id}
                       className={`metro-station-item metro-station-item--virtual${onFocusStation ? ' is-clickable' : ''}`}
                       style={{ top: (startIndex + idx) * STATION_ITEM_STRIDE }}
-                      onClick={() => onFocusStation?.(station.id)}
+                      onClick={() => {
+                        onFocusStation?.(station.id);
+                        if (isMobileDrawer) onCloseMobile?.();
+                      }}
                     >
-                      <div className="metro-station-item__name" title={station.name}>{station.name}</div>
+                      <div className="metro-station-item__name" title={station.name}>
+                        {isStationFiltering
+                          ? renderHighlightedText(station.name, stationSearchQuery)
+                          : station.name}
+                      </div>
                       {renderStationLineBadges(station.id)}
                     </div>
                   ))}
