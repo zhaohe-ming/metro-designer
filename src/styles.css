@@ -746,6 +746,7 @@ body {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--metro-text-soft);
+  white-space: nowrap;
 }
 
 .metro-sidebar__ghost-btn.ant-btn {

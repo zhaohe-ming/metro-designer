@@ -1,10 +1,12 @@
 import React, { useRef } from 'react';
 import { formatClockSec, MareyDiagramModel, MareyMarker } from './timetable';
+import { ProLanguage } from './i18n';
 
 export interface MareyChartViewProps {
   model: MareyDiagramModel;
   zoomX: number;
   isDark: boolean;
+  language?: ProLanguage;
   simTimeSec: number;
   selectedPatternId: string | null;
   onSelectPattern: (patternId: string) => void;
@@ -18,6 +20,7 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
   model,
   zoomX,
   isDark,
+  language = 'zh-CN',
   simTimeSec,
   selectedPatternId,
   onSelectPattern,
@@ -26,13 +29,16 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
   onResolveConflictPassingStation,
   onAutoResolveAllCorridorConflicts
 }) => {
+  const isEn = language === 'en-US';
   const plotSvgRef = useRef<SVGSVGElement | null>(null);
   const draggingPlayheadRef = useRef(false);
 
   if (model.stations.length < 2) {
     return (
       <div className="pro-card__hint" style={{ padding: '14px 8px' }}>
-        当前线路走廊至少需要 2 座连通车站才能铺画斜线运行图。
+        {isEn
+          ? 'At least 2 connected stations on this corridor are required to draw a time-distance diagram.'
+          : '当前线路走廊至少需要 2 座连通车站才能铺画斜线运行图。'}
       </div>
     );
   }
@@ -70,7 +76,7 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
     if (mk.kind === 'conflict' && mk.suggestedPassingStationId) {
       onResolveConflictPassingStation(
         mk.suggestedPassingStationId,
-        mk.suggestedPassingStationName || '前序车站'
+        mk.suggestedPassingStationName || (isEn ? 'preceding station' : '前序车站')
       );
     }
   };
@@ -86,9 +92,13 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
       {topBottleneck && (
         <div className="pro-marey-diagnosis">
           <div className="pro-marey-diagnosis__text">
-            <strong>冲突原因说明：</strong>
+            <strong>{isEn ? 'Conflict Diagnosis: ' : '冲突原因说明：'}</strong>
             {topBottleneck.summary}
-            {model.bottlenecks.length > 1 ? `（另有 ${model.bottlenecks.length - 1} 处同类瓶颈）` : ''}
+            {model.bottlenecks.length > 1
+              ? isEn
+                ? ` (+${model.bottlenecks.length - 1} more bottleneck${model.bottlenecks.length > 2 ? 's' : ''})`
+                : `（另有 ${model.bottlenecks.length - 1} 处同类瓶颈）`
+              : ''}
           </div>
           {onAutoResolveAllCorridorConflicts && (
             <button
@@ -97,7 +107,7 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
               style={{ flexShrink: 0 }}
               onClick={onAutoResolveAllCorridorConflicts}
             >
-              一键配越行并错峰消解
+              {isEn ? 'Auto-add loops & re-phase' : '一键配越行并错峰消解'}
             </button>
           )}
         </div>
@@ -106,8 +116,16 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
       {/* 左侧固定纵轴车站与里程标尺（可直接点选切换 [越] 越行配线！） */}
       <div className="pro-marey-yaxis" style={{ height: topRulerH + plotH }}>
         <div className="pro-marey-yaxis__head" style={{ height: topRulerH }}>
-          <span>里程 / 车站</span>
-          <span title="点击车站右侧按钮可一键开关越行待避配线">越行</span>
+          <span>{isEn ? 'km / Station' : '里程 / 车站'}</span>
+          <span
+            title={
+              isEn
+                ? 'Click a button on the right to toggle passing loop tracks at that station'
+                : '点击车站右侧按钮可一键开关越行待避配线'
+            }
+          >
+            {isEn ? 'Loop' : '越行'}
+          </span>
         </div>
         <div className="pro-marey-yaxis__body" style={{ height: plotH }}>
           {model.stations.map((st) => {
@@ -127,12 +145,16 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
                   className={`pro-marey-pass-btn${st.hasPassingTrack ? ' is-on' : ''}`}
                   title={
                     st.hasPassingTrack
-                      ? `「${st.stationName}」站型：${st.stationTypeLabel}（慢车可在此自动待避让行快车）。点击改回 1 岛 2 线`
-                      : `「${st.stationName}」站型：${st.stationTypeLabel}（不能越行）。点击改为 2 面 4 线待避站`
+                      ? isEn
+                        ? `"${st.stationName}" has passing track (slow trains hold here for express). Click to revert to 2-track.`
+                        : `「${st.stationName}」站型：${st.stationTypeLabel}（慢车可在此自动待避让行快车）。点击改回 1 岛 2 线`
+                      : isEn
+                        ? `"${st.stationName}" has no passing track. Click to upgrade to 4-track passing loop.`
+                        : `「${st.stationName}」站型：${st.stationTypeLabel}（不能越行）。点击改为 2 面 4 线待避站`
                   }
                   onClick={() => onToggleStationPassingTrack(st.stationId)}
                 >
-                  越
+                  {isEn ? 'P' : '越'}
                 </button>
               </div>
             );
@@ -225,10 +247,14 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
                   height={Math.max(1, y2 - y1)}
                   fill={isDark ? 'rgba(56, 189, 248, 0.08)' : 'rgba(14, 165, 233, 0.07)'}
                 >
-                  <title>{`复复线区段：${a.stationName} — ${b.stationName}（快慢车分轨，区间内可随时越行）`}</title>
+                  <title>
+                    {isEn
+                      ? `Quad-track zone: ${a.stationName} — ${b.stationName} (separate fast/local tracks)`
+                      : `复复线区段：${a.stationName} — ${b.stationName}（快慢车分轨，区间内可随时越行）`}
+                  </title>
                 </rect>
                 <text x={6} y={y1 + 12} fontSize={9.5} fill={textSub}>
-                  复复线
+                  {isEn ? 'Quad-track' : '复复线'}
                 </text>
               </g>
             );
@@ -279,7 +305,11 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
                   strokeDasharray={isDown ? '6,4' : undefined}
                   opacity={isSel ? 1 : isDown ? 0.65 : 0.88}
                 >
-                  <title>{`${th.trainCode}（点击高亮所属交路）`}</title>
+                  <title>
+                    {isEn
+                      ? `${th.trainCode} (click to highlight service pattern)`
+                      : `${th.trainCode}（点击高亮所属交路）`}
+                  </title>
                 </path>
 
                 {/* 待避水平绿阶高亮 */}
@@ -298,7 +328,11 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
                       strokeWidth={4.5}
                       strokeLinecap="round"
                     >
-                      <title>{`${th.trainCode} 在越行站待避让行快车`}</title>
+                      <title>
+                        {isEn
+                          ? `${th.trainCode} holding on passing loop for express`
+                          : `${th.trainCode} 在越行站待避让行快车`}
+                      </title>
                     </line>
                   );
                 })}
@@ -362,7 +396,9 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
                 >
                   <title>
                     {mk.suggestedPassingStationName
-                      ? `${mk.label}\n👉 点击一键将「${mk.suggestedPassingStationName}」设为越行站自动待避消解`
+                      ? isEn
+                        ? `${mk.label}\nClick to enable passing loop at "${mk.suggestedPassingStationName}"`
+                        : `${mk.label}\n👉 点击一键将「${mk.suggestedPassingStationName}」设为越行站自动待避消解`
                       : mk.label}
                   </title>
                 </circle>

@@ -12,6 +12,8 @@ export type GalleryUser = Pick<UserDto,'id'|'username'|'avatar'>;
 export type Report = {id:string;workId:string;payload:{reason:string;note:string;resolved:boolean;createdAt:string}};
 const BASE=(process.env.REACT_APP_API_BASE_URL||'').replace(/\/$/,'');
 export const categoryNames={real:'现实城市',fictional:'架空城市',concept:'规划设想'};
+export const categoryNamesEn:Record<Metadata['category'],string>={real:'Real city',fictional:'Fictional city',concept:'Concept plan'};
+export const getCategoryNames=(language:'zh-CN'|'en-US'='zh-CN'):Record<Metadata['category'],string>=>language==='en-US'?categoryNamesEn:categoryNames;
 async function request<T>(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
   const token=getToken();const response=await fetch(`${BASE}/api/gallery${path}`,{method,signal,
     headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});

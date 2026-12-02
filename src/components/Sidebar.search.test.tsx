@@ -101,7 +101,7 @@ describe('Sidebar on-demand search', () => {
     expect(lineCards).toHaveLength(1);
     expect(lineCards[0].textContent).toContain('JR山手线');
     expect(host.querySelector('.metro-line-card__name mark')?.textContent).toBe('JR山手');
-    expect(host.querySelector('.metro-sidebar__match-count')?.textContent).toBe('1/3');
+    expect(host.querySelector('.metro-sidebar__match-count')).toBeNull();
 
     // Enter selects the first matched line
     act(() => {

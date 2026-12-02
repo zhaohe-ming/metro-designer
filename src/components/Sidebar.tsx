@@ -738,7 +738,7 @@ const Sidebar: React.FC<SidebarProps> = ({
             options={[
               {
                 value: 'lines',
-                label: `${text.lineList} (${isLineFiltering ? `${filteredLines.length}/${lines.length}` : lines.length})`
+                label: `${text.lineList} (${lines.length})`
               },
               {
                 value: 'stations',
@@ -761,11 +761,6 @@ const Sidebar: React.FC<SidebarProps> = ({
         <div className="metro-sidebar__section-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
             <div className="metro-sidebar__section-title">{text.lineList}</div>
-            {isLineFiltering ? (
-              <span className="metro-sidebar__match-count">
-                {filteredLines.length}/{lines.length}
-              </span>
-            ) : null}
             {lines.length > 0 ? (
               <Tooltip title={lineSearchOpen ? text.closeSearch : text.searchLines}>
                 <Button

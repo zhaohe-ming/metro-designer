@@ -4,6 +4,7 @@ import { Line, Section, Station } from '../types';
 import { CanvasOverlayRenderContext } from '../components/Canvas';
 import { ServiceKinematicsResult } from './kinematics';
 import { LiveTrainSnapshot } from './timetable';
+import { localizeTrainBadgeCode, ProLanguage } from './i18n';
 import {
   ProOpsDocument,
   ProServicePattern,
@@ -16,6 +17,7 @@ export interface ProCanvasOverlayProps {
   sections: Section[];
   stations: Station[];
   proOps: ProOpsDocument;
+  language?: ProLanguage;
   activePattern?: ProServicePattern | null;
   activeValidation?: ProServiceValidation | null;
   activeKinematics?: ServiceKinematicsResult | null;
@@ -78,6 +80,7 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
   sections,
   stations,
   proOps,
+  language = 'zh-CN',
   activePattern,
   activeValidation,
   activeKinematics,
@@ -87,6 +90,7 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
   liveTrains = [],
   amapZoom = 12
 }) => {
+  const isEn = language === 'en-US';
   const { scale, isAmapMode, isDarkCanvas, getStationDisplayPoint, getWaypointDisplayPoint } = ctx;
   // 屏幕 1px 对应的画布世界单位；同时引入自适应阻尼系数 lodFactor，避免缩远到 20%~40% 时图标和药丸气泡遮满全图
   const worldPerPx = isAmapMode ? 1 : 1 / Math.max(0.06, scale);
@@ -366,7 +370,7 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
                     y={-25 * invScale}
                     width={56 * invScale}
                     align="center"
-                    text={`标尺点 ${idx === 0 ? 'A' : 'B'}`}
+                    text={isEn ? `Ruler ${idx === 0 ? 'A' : 'B'}` : `标尺点 ${idx === 0 ? 'A' : 'B'}`}
                     fontSize={10 * invScale}
                     fontStyle="bold"
                     fill="#ffffff"
@@ -470,7 +474,13 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
                       y={-(dotScreenRadius + 11.7) * pillScale}
                       width={32 * pillScale}
                       align="center"
-                      text={tr.status === 'yielding' ? '待避' : tr.badgeCode.slice(0, 2)}
+                      text={
+                        tr.status === 'yielding'
+                          ? isEn
+                            ? 'HOLD'
+                            : '待避'
+                          : localizeTrainBadgeCode(tr.badgeCode, language)
+                      }
                       fontSize={8 * pillScale}
                       fontStyle="bold"
                       fill="#ffffff"

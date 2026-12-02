@@ -11,10 +11,20 @@ import { sanitizeProjectFilename } from '../lib/projectFile';
 import { createId } from '../utils/id';
 import ProCanvasOverlay from './ProCanvasOverlay';
 import MareyChartView from './MareyChartView';
+import ProSelect from './ProSelect';
+import {
+  getDistanceSourceLabel,
+  getRollingStockLabel,
+  getServiceCategoryLabel,
+  getServiceCategoryShortLabel,
+  getStationDisplayLabel,
+  getStationTypeInfo,
+  getTurnbackModeLabel,
+  ProLanguage
+} from './i18n';
 import {
   calibrateMetersPerUnitBetweenPoints,
   computeNetworkMileageSummary,
-  DISTANCE_SOURCE_LABEL,
   sectionDistance
 } from './distance';
 import { ServiceKinematicsResult, solveServiceKinematics } from './kinematics';
@@ -76,12 +86,10 @@ import {
   resolveStationCapability,
   ROLLING_STOCK_PRESETS,
   sectionTracksPerDirection,
-  SERVICE_CATEGORY_LABEL,
   SERVICE_CATEGORY_ORDER,
   STATION_TYPE_ORDER,
   STATION_TYPE_TEMPLATES,
-  stationCanOvertake,
-  TURNBACK_MODE_LABEL
+  stationCanOvertake
 } from './types';
 import './proOps.css';
 
@@ -117,6 +125,7 @@ export interface ProWorkspaceProps {
   sections: Section[];
   mapSettings: MapSettings;
   mapDisplayName: string;
+  language?: ProLanguage;
   initialProOps: ProOpsDocument | null;
   isMobileCompact: boolean;
   siderHost: HTMLElement | null;
@@ -251,6 +260,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   sections,
   mapSettings,
   mapDisplayName,
+  language = 'zh-CN',
   initialProOps,
   isMobileCompact,
   siderHost,
@@ -261,6 +271,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   onBindCanvasBridge,
   onBindUndoBridge
 }) => {
+  const isEn = language === 'en-US';
   const graph: MapGraph = useMemo(() => ({ lines, stations, sections }), [lines, stations, sections]);
   const isGeoMode = mapSettings.baseMap.mode === 'amap';
 
@@ -566,6 +577,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         sections={sections}
         stations={stations}
         proOps={reconciledState.proOps}
+        language={language}
         activePattern={activePattern}
         activeValidation={activePattern ? validations[activePattern.id] : null}
         activeKinematics={activePattern ? kinematicsMap[activePattern.id] : null}
@@ -581,6 +593,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       sections,
       stations,
       reconciledState.proOps,
+      language,
       activePattern,
       validations,
       kinematicsMap,
@@ -611,7 +624,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         isGeoMode,
         axisMode,
         targetLineId: corridorLineId,
-        targetPatternId: selectedPatternId
+        targetPatternId: selectedPatternId,
+        language
       }),
     [
       graph,
@@ -621,7 +635,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       isGeoMode,
       axisMode,
       corridorLineId,
-      selectedPatternId
+      selectedPatternId,
+      language
     ]
   );
 
@@ -662,9 +677,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     );
     if (created.length === 0) {
       if (hadExisting) {
-        message.info('当前所有已连通线路均已配置普通车交路');
+        message.info(
+          isEn
+            ? 'All connected lines already have local service patterns'
+            : '当前所有已连通线路均已配置普通车交路'
+        );
       } else {
-        message.warning('当前线网还没有已连接的区间，请先在「线网绘制」中连接至少两个站点');
+        message.warning(
+          isEn
+            ? 'No connected sections yet. Switch to Studio to connect at least two stations first.'
+            : '当前线网还没有已连接的区间，请先在「线网绘制」中连接至少两个站点'
+        );
       }
       return;
     }
@@ -680,11 +703,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     if (!hadExisting) {
       setSelectedPatternId(created[0].id);
       setCorridorLineId(firstLineId);
-      message.success(`已为全网各主支线及区段生成 ${created.length} 条普通车交路`);
+      message.success(
+        isEn
+          ? `Generated ${created.length} local service patterns across the network`
+          : `已为全网各主支线及区段生成 ${created.length} 条普通车交路`
+      );
     } else {
       setSelectedPatternId((prev) => prev || created[0].id);
       setCorridorLineId((prev) => prev || firstLineId);
-      message.success(`已为其余 ${coveredLineCount} 条线路补齐 ${created.length} 条普通车交路`);
+      message.success(
+        isEn
+          ? `Added ${created.length} local patterns for the remaining ${coveredLineCount} lines`
+          : `已为其余 ${coveredLineCount} 条线路补齐 ${created.length} 条普通车交路`
+      );
     }
   };
 
@@ -692,20 +723,20 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     if (!targetLineId) return;
     const p = createLineAllStopPattern(graph, targetLineId, targetVariantKey || undefined);
     if (!p) {
-      message.warning('该线路尚无有效连接区间');
+      message.warning(isEn ? 'This line has no connected sections yet' : '该线路尚无有效连接区间');
       return;
     }
     commitDoc((prev) => ({ ...prev, servicePatterns: [...prev.servicePatterns, p] }));
     setSelectedPatternId(p.id);
     setCorridorLineId(targetLineId);
-    message.success(`已创建「${p.name}」`);
+    message.success(isEn ? `Created "${p.name}"` : `已创建「${p.name}」`);
   };
 
   const handleAddExpressPattern = () => {
     if (!targetLineId) return;
     const rawExpress = createLineExpressPattern(graph, targetLineId, targetVariantKey || undefined);
     if (!rawExpress) {
-      message.warning('该线路尚无有效连接区间');
+      message.warning(isEn ? 'This line has no connected sections yet' : '该线路尚无有效连接区间');
       return;
     }
     // 新建快车时自动结合本线既有交路计算最优错峰发车秒数，避免与普通车 0 秒同发撞车
@@ -739,7 +770,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     commitDoc((prev) => ({ ...prev, servicePatterns: [...prev.servicePatterns, p] }));
     setSelectedPatternId(p.id);
     setCorridorLineId(targetLineId);
-    message.success(`已创建「${p.name}」（自动错峰 +${opt.bestOffsetSec}s）`);
+    message.success(
+      isEn
+        ? `Created "${p.name}" (auto phase offset +${opt.bestOffsetSec}s)`
+        : `已创建「${p.name}」（自动错峰 +${opt.bestOffsetSec}s）`
+    );
   };
 
   const handleAutoResolveCorridor = (lineIdOverride?: string) => {
@@ -754,16 +789,26 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     commitDoc(res.nextProOps);
     const actions: string[] = [];
     if (res.addedPassingStationNames.length > 0) {
-      actions.push(`已在「${res.addedPassingStationNames.join('、')}」启用越行配线`);
+      actions.push(
+        isEn
+          ? `Enabled passing loops at ${res.addedPassingStationNames.join(', ')}`
+          : `已在「${res.addedPassingStationNames.join('、')}」启用越行配线`
+      );
     }
     if (res.adjustedPatternNames.length > 0) {
-      actions.push(`已优化快慢车错峰相位`);
+      actions.push(isEn ? 'Optimized departure phases' : `已优化快慢车错峰相位`);
     }
     if (res.remainingConflicts === 0) {
-      message.success(`${actions.length ? actions.join('，') + ' · ' : ''}走廊运行图冲突已全部消除！`);
+      message.success(
+        isEn
+          ? `${actions.length ? actions.join('; ') + ' · ' : ''}All corridor timetable conflicts resolved!`
+          : `${actions.length ? actions.join('，') + ' · ' : ''}走廊运行图冲突已全部消除！`
+      );
     } else {
       message.info(
-        `${actions.length ? actions.join('，') + ' · ' : ''}剩余 ${res.remainingConflicts} 处冲突（可能已超出信号最小追踪容量上限，建议适当拉大发车间隔）`
+        isEn
+          ? `${actions.length ? actions.join('; ') + ' · ' : ''}${res.remainingConflicts} conflict(s) remain (may exceed minimum signaling headway; consider widening headways)`
+          : `${actions.length ? actions.join('，') + ' · ' : ''}剩余 ${res.remainingConflicts} 处冲突（可能已超出信号最小追踪容量上限，建议适当拉大发车间隔）`
       );
     }
   };
@@ -784,13 +829,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       )
     }));
     message.success(
-      `已推荐最优错峰相位 +${rec.bestOffsetSec}s（剩余冲突 ${rec.conflictCount} 处）`
+      isEn
+        ? `Optimal phase offset +${rec.bestOffsetSec}s applied (${rec.conflictCount} conflicts remaining)`
+        : `已推荐最优错峰相位 +${rec.bestOffsetSec}s（剩余冲突 ${rec.conflictCount} 处）`
     );
   };
 
   // 运行图纵轴「越」按钮 / 冲突一键修复：在「不能越行」与「2 面 4 线待避站」之间切换站型（保留折返能力）
   const handleToggleStationPassingTrack = (stationId: string, explicitValue?: boolean) => {
-    const stName = stations.find((s) => s.id === stationId)?.name || '车站';
+    const stName = stations.find((s) => s.id === stationId)?.name || (isEn ? 'Station' : '车站');
     const canNow = stationCanOvertake(docRef.current.stationProfiles[stationId]);
     const nextVal = explicitValue !== undefined ? explicitValue : !canNow;
     if (nextVal === canNow) return;
@@ -805,7 +852,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       }
     }));
     if (nextVal) {
-      message.success(`已将「${stName}」设为 2 面 4 线待避站，前序慢车已自动让行快车`);
+      message.success(
+        isEn
+          ? `Upgraded "${stName}" to a 4-track passing loop; locals now hold for express trains`
+          : `已将「${stName}」设为 2 面 4 线待避站，前序慢车已自动让行快车`
+      );
     }
   };
 
@@ -835,7 +886,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   const openShortTurnBuilder = () => {
     const line = lines.find((l) => l.id === targetLineId);
     if (!line || line.stationIds.length < 2) {
-      message.warning('请先选择一条至少含 2 座车站的线路');
+      message.warning(
+        isEn ? 'Select a line with at least 2 stations first' : '请先选择一条至少含 2 座车站的线路'
+      );
       return;
     }
     setStStartId(line.stationIds[0]);
@@ -853,19 +906,27 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       endStationId: stEndId
     });
     if (steps.length === 0) {
-      message.error('所选起止站在本线上处于不连通分段或无法连通，请选择同一连通区段内的车站');
+      message.error(
+        isEn
+          ? 'Selected endpoints are not connected on this line. Pick stations within the same connected segment.'
+          : '所选起止站在本线上处于不连通分段或无法连通，请选择同一连通区段内的车站'
+      );
       return;
     }
     const stationMap = new Map(stations.map((s) => [s.id, s]));
-    const sName = stationMap.get(stStartId)?.name || '起点';
-    const eName = stationMap.get(stEndId)?.name || '终点';
+    const sName = stationMap.get(stStartId)?.name || (isEn ? 'Origin' : '起点');
+    const eName = stationMap.get(stEndId)?.name || (isEn ? 'Terminus' : '终点');
     const pattern: ProServicePattern = {
       id: createId(),
       name:
         stStartId === stEndId
-          ? `${line.name} 双向环行 (${sName}始发)`
-          : `${line.name} 区间 (${sName}-${eName})`,
-      code: stStartId === stEndId ? '环行' : '区间',
+          ? isEn
+            ? `${line.name} Loop (from ${sName})`
+            : `${line.name} 双向环行 (${sName}始发)`
+          : isEn
+            ? `${line.name} Short-turn (${sName}-${eName})`
+            : `${line.name} 区间 (${sName}-${eName})`,
+      code: stStartId === stEndId ? (isEn ? 'Loop' : '环行') : isEn ? 'Short' : '区间',
       color: line.color,
       category: stStartId === stEndId ? 'local' : 'short_turn',
       stopAtStart: true,
@@ -890,14 +951,18 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     setSelectedPatternId(pattern.id);
     setCorridorLineId(line.id);
     setShortTurnModalOpen(false);
-    message.success(`已创建交路「${pattern.name}」`);
+    message.success(isEn ? `Created pattern "${pattern.name}"` : `已创建交路「${pattern.name}」`);
   };
 
   const quadZones = useMemo(() => listQuadTrackZones(graph, reconciledState.proOps), [graph, reconciledState.proOps]);
 
   const handleApplyQuadRange = (tracksPerDirection: number) => {
     if (!quadLineId || !quadFromId || !quadToId || quadFromId === quadToId) {
-      message.warning('请选择同一条线上的两座不同车站作为复复线区段起止');
+      message.warning(
+        isEn
+          ? 'Select two different stations on the same line for the quad-track range'
+          : '请选择同一条线上的两座不同车站作为复复线区段起止'
+      );
       return;
     }
     const res = applyQuadTrackRange(graph, docRef.current, {
@@ -908,7 +973,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       fastTrackCategories: quadFastCats
     });
     if (!res) {
-      message.error('所选两站在本线上不连通');
+      message.error(
+        isEn ? 'Selected stations are not connected on this line' : '所选两站在本线上不连通'
+      );
       return;
     }
     commitDoc(res.next);
@@ -916,8 +983,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     const toName = stations.find((st) => st.id === quadToId)?.name || '';
     message.success(
       tracksPerDirection >= 2
-        ? `已将「${fromName} — ${toName}」${res.sectionIds.length} 个区间设为方向别复复线`
-        : `已将「${fromName} — ${toName}」恢复为普通复线`
+        ? isEn
+          ? `Set ${res.sectionIds.length} sections (${fromName} — ${toName}) to directional quad-track`
+          : `已将「${fromName} — ${toName}」${res.sectionIds.length} 个区间设为方向别复复线`
+        : isEn
+          ? `Reverted "${fromName} — ${toName}" to standard double-track`
+          : `已将「${fromName} — ${toName}」恢复为普通复线`
     );
   };
 
@@ -965,8 +1036,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           .filter(Boolean);
         const sampleRangeText =
           stNames.length >= 2
-            ? `${stNames[0]} — ${stNames[stNames.length - 1]}（重叠 ${overlapCount} 区间）`
-            : `重叠 ${overlapCount} 区间`;
+            ? isEn
+              ? `${stNames[0]} — ${stNames[stNames.length - 1]} (${overlapCount} shared sections)`
+              : `${stNames[0]} — ${stNames[stNames.length - 1]}（重叠 ${overlapCount} 区间）`
+            : isEn
+              ? `${overlapCount} shared sections`
+              : `重叠 ${overlapCount} 区间`;
         const pk = makeCanonicalLinePairKey(lines[i].id, lines[j].id);
         items.push({
           pairKey: pk,
@@ -979,7 +1054,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       }
     }
     return items;
-  }, [lines, sections, stations, reconciledState.proOps.sharedTrackLinePairs]);
+  }, [lines, sections, stations, reconciledState.proOps.sharedTrackLinePairs, isEn]);
 
   const handleToggleSharedTrackPair = (pairKeyStr: string, lineAName: string, lineBName: string) => {
     const currentlyShared = Boolean(reconciledState.proOps.sharedTrackLinePairs?.includes(pairKeyStr));
@@ -994,8 +1069,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     });
     message.success(
       currentlyShared
-        ? `已将「${lineAName} ∥ ${lineBName}」恢复为各自独立双隧（运行图互不混入）`
-        : `已将「${lineAName} ∥ ${lineBName}」设为共线共轨运行（合并运行图与追踪检算）`
+        ? isEn
+          ? `Set "${lineAName} ∥ ${lineBName}" to independent twin tunnels (separate diagrams)`
+          : `已将「${lineAName} ∥ ${lineBName}」恢复为各自独立双隧（运行图互不混入）`
+        : isEn
+          ? `Set "${lineAName} ∥ ${lineBName}" to shared tracks (merged timetable & headway check)`
+          : `已将「${lineAName} ∥ ${lineBName}」设为共线共轨运行（合并运行图与追踪检算）`
     );
   };
 
@@ -1069,16 +1148,26 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       ...prev,
       trackConnections: [...prev.trackConnections, conn]
     }));
-    message.success(`已启用跨线道岔「${conn.name}」`);
+    message.success(
+      isEn ? `Enabled track junction "${conn.name}"` : `已启用跨线道岔「${conn.name}」`
+    );
   };
 
   const handleCreateCustomConnection = () => {
     if (!connFromLineId || !connFromStationId || !connToLineId || !connToStationId) {
-      message.warning('请完整选择跨线连接的两端线路与车站');
+      message.warning(
+        isEn
+          ? 'Select both origin and target lines and stations'
+          : '请完整选择跨线连接的两端线路与车站'
+      );
       return;
     }
     if (connFromLineId === connToLineId && connFromStationId === connToStationId) {
-      message.warning('跨线连接两端不能是同一条线路的同一车站');
+      message.warning(
+        isEn
+          ? 'Both ends cannot be the same station on the same line'
+          : '跨线连接两端不能是同一条线路的同一车站'
+      );
       return;
     }
     const stationMap = new Map(stations.map((s) => [s.id, s]));
@@ -1092,7 +1181,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       id: createId(),
       name: isSameSt
         ? `${sFrom?.name || ''} (${lFrom?.name || ''}⇄${lTo?.name || ''})`
-        : `${sFrom?.name || ''}—${sTo?.name || ''} 联络线`,
+        : isEn
+          ? `${sFrom?.name || ''}—${sTo?.name || ''} Link`
+          : `${sFrom?.name || ''}—${sTo?.name || ''} 联络线`,
       kind: isSameSt ? 'same_station_junction' : 'inter_station_link',
       fromLineId: connFromLineId,
       fromStationId: connFromStationId,
@@ -1108,7 +1199,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       ...prev,
       trackConnections: [...prev.trackConnections, conn]
     }));
-    message.success(`已添加轨行连接「${conn.name}」`);
+    message.success(
+      isEn ? `Added track connection "${conn.name}"` : `已添加轨行连接「${conn.name}」`
+    );
   };
 
   // ==================== 多段直通交路编排（跨线直通 / 途中变更车种） ====================
@@ -1197,13 +1290,14 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     if (first) {
       const fromLine = lines.find((l) => l.id === first.fromLineId);
       const start = fromLine ? farthestLineEnd(first.fromLineId, first.fromStationId) : first.fromStationId;
+      const defaultThroughCode = isEn ? 'Through' : '直通';
       setThSegments([
-        { lineId: first.fromLineId, fromStationId: start, toStationId: first.fromStationId, code: '直通', category: 'through', stopRule: 'all' },
+        { lineId: first.fromLineId, fromStationId: start, toStationId: first.fromStationId, code: defaultThroughCode, category: 'through', stopRule: 'all' },
         {
           lineId: first.toLineId,
           fromStationId: first.toStationId,
           toStationId: farthestLineEnd(first.toLineId, first.toStationId),
-          code: '直通',
+          code: defaultThroughCode,
           category: 'through',
           stopRule: 'all',
           viaConnectionId: first.id
@@ -1214,7 +1308,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       const line = lines.find((l) => l.id === targetLineId) || lines[0];
       if (!line || line.stationIds.length < 3) {
         setActiveTab('connections');
-        message.info('共站换乘不等于轨道连通：跨线直通请先在「跨线连接」页启用跨线道岔或联络线');
+        message.info(
+          isEn
+            ? 'Shared stations are not track-connected: enable a track junction or link under Connections first.'
+            : '共站换乘不等于轨道连通：跨线直通请先在「跨线连接」页启用跨线道岔或联络线'
+        );
         return;
       }
       const start = line.stationIds[0];
@@ -1222,8 +1320,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       const mid = findLineStationPath(graph, line.id, start, end);
       const midId = mid && mid.length >= 2 ? mid[Math.floor(mid.length / 2) - 1].toId : line.stationIds[1];
       setThSegments([
-        { lineId: line.id, fromStationId: start, toStationId: midId, code: '急行', category: 'express', stopRule: 'major' },
-        { lineId: line.id, fromStationId: midId, toStationId: end, code: '各停', category: 'local', stopRule: 'all' }
+        { lineId: line.id, fromStationId: start, toStationId: midId, code: isEn ? 'Express' : '急行', category: 'express', stopRule: 'major' },
+        { lineId: line.id, fromStationId: midId, toStationId: end, code: isEn ? 'Local' : '各停', category: 'local', stopRule: 'all' }
       ]);
     }
     setThroughModalOpen(true);
@@ -1273,10 +1371,16 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     });
     const issues = compiled.issues.map((iss) => iss.message);
     thSegments.forEach((d, k) => {
-      if (d.fromStationId === d.toStationId) issues.push(`第 ${k + 1} 段起止站相同`);
+      if (d.fromStationId === d.toStationId) {
+        issues.push(
+          isEn
+            ? `Segment ${k + 1} has identical origin and destination`
+            : `第 ${k + 1} 段起止站相同`
+        );
+      }
     });
     return { routeSteps: compiled.routeSteps, issues };
-  }, [throughModalOpen, thSegments, draftToSegments, graph, validConnections]);
+  }, [throughModalOpen, thSegments, draftToSegments, graph, validConnections, isEn]);
 
   const patchThroughSegment = (k: number, patch: Partial<ThroughDraftSegment>) => {
     setThSegments((prev) => {
@@ -1328,7 +1432,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           lineId: last.lineId,
           fromStationId: last.toStationId,
           toStationId: farthestLineEnd(last.lineId, last.toStationId, stationBeforeSegmentEnd(last)),
-          code: '各停',
+          code: isEn ? 'Local' : '各停',
           category: 'local',
           stopRule: 'all'
         }
@@ -1369,7 +1473,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     setSelectedPatternId(pattern.id);
     setAxisMode('pattern');
     setThroughModalOpen(false);
-    message.success(`已创建${crossesLines ? '跨线直通' : '多段'}交路「${pattern.name}」`);
+    message.success(
+      isEn
+        ? `Created ${crossesLines ? 'through-service' : 'multi-segment'} pattern "${pattern.name}"`
+        : `已创建${crossesLines ? '跨线直通' : '多段'}交路「${pattern.name}」`
+    );
   };
 
   const patchPatternSegment = (patternId: string, segIdx: number, patch: Partial<ProServiceSegment>) => {
@@ -1451,13 +1559,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           : p
       )
     }));
-    message.success('已反转交路运行方向');
+    message.success(isEn ? 'Reversed service pattern direction' : '已反转交路运行方向');
   };
 
   const handleRepairBrokenPattern = (pattern: ProServicePattern) => {
     if (pattern.segments && pattern.segments.length > 0) {
       // 多段直通每次都按段重新编译路径；仍断链说明段的起止站或跨线连接本身失效，需要人工确认
-      message.info('多段直通交路已按段自动重新接续；仍断链时请检查各段起止站，或在「跨线连接」页补齐两段之间的道岔 / 联络线');
+      message.info(
+        isEn
+          ? 'Multi-segment routes auto-recompile from segments. Check segment endpoints or restore track connections under Connections.'
+          : '多段直通交路已按段自动重新接续；仍断链时请检查各段起止站，或在「跨线连接」页补齐两段之间的道岔 / 联络线'
+      );
       return;
     }
     const firstSectionStep = pattern.routeSteps.find((s) => s.kind === 'section');
@@ -1487,7 +1599,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     });
 
     if (rebuilt.length === 0) {
-      message.error('当前物理线路尚无有效连通区间，请先返回「线网绘制」补全连线');
+      message.error(
+        isEn
+          ? 'This line has no connected sections. Return to Studio to reconnect stations first.'
+          : '当前物理线路尚无有效连通区间，请先返回「线网绘制」补全连线'
+      );
       return;
     }
 
@@ -1497,13 +1613,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         p.id === pattern.id ? { ...p, routeSteps: rebuilt } : p
       )
     }));
-    message.success(`已沿最新线路拓扑重新接续「${pattern.name}」`);
+    message.success(
+      isEn
+        ? `Reconnected "${pattern.name}" to latest topology`
+        : `已沿最新线路拓扑重新接续「${pattern.name}」`
+    );
   };
 
   const handleApplyRulerCalibration = () => {
     if (rulerStations.length < 2) return;
     if (!Number.isFinite(rulerKmVal) || rulerKmVal <= 0) {
-      message.warning('请输入大于 0 的实际距离（公里）');
+      message.warning(
+        isEn ? 'Enter a real-world distance greater than 0 km' : '请输入大于 0 的实际距离（公里）'
+      );
       return;
     }
     const nextMpu = calibrateMetersPerUnitBetweenPoints(
@@ -1512,7 +1634,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       rulerKmVal * 1000
     );
     if (!nextMpu) {
-      message.warning('所选两站坐标重合，请选择相距一定距离的两座车站');
+      message.warning(
+        isEn
+          ? 'Selected stations share the same position; pick two separated stations'
+          : '所选两站坐标重合，请选择相距一定距离的两座车站'
+      );
       return;
     }
     commitDoc((prev) => ({
@@ -1524,7 +1650,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     }));
     setRulerMode(false);
     setRulerStations([]);
-    message.success(`标尺已校准：1 画布单位 = ${nextMpu} 米`);
+    message.success(
+      isEn
+        ? `Scale calibrated: 1 canvas unit = ${nextMpu} m`
+        : `标尺已校准：1 画布单位 = ${nextMpu} 米`
+    );
   };
 
   const saveExportBlob = async (blob: Blob, filename: string) => {
@@ -1534,7 +1664,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     }
     if (hasDesktopBridge()) {
       const saved = await saveDesktopExport(blob, filename);
-      if (saved) message.success(`已导出「${filename}」`);
+      if (saved) message.success(isEn ? `Exported "${filename}"` : `已导出「${filename}」`);
       return;
     }
     const url = URL.createObjectURL(blob);
@@ -1545,30 +1675,38 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    message.success(`已导出「${filename}」`);
+    message.success(isEn ? `Exported "${filename}"` : `已导出「${filename}」`);
   };
 
   const handleExportCurrentBottomSvg = async () => {
     if (bottomView === 'marey') {
       if (mareyModel.stations.length < 2) {
-        message.warning('当前线路尚无可导出的运行图');
+        message.warning(
+          isEn ? 'No diagram available to export for this line' : '当前线路尚无可导出的运行图'
+        );
         return;
       }
       const svg = buildMareyDiagramSvg(mareyModel, {
         theme: mapSettings.canvasTheme,
         zoomX: mareyZoomX
       });
-      const base = sanitizeProjectFilename(`${mapDisplayName}-${mareyModel.line?.name || ''}-斜线运行图`);
+      const base = sanitizeProjectFilename(
+        `${mapDisplayName}-${mareyModel.line?.name || ''}-${isEn ? 'timetable' : '斜线运行图'}`
+      );
       await saveExportBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${base}.svg`);
       return;
     }
 
     if (diagramModel.columns.length === 0) {
-      message.warning('当前没有可导出的走廊站点');
+      message.warning(
+        isEn ? 'No corridor stations available to export' : '当前没有可导出的走廊站点'
+      );
       return;
     }
-    const svg = buildServiceDiagramSvg(diagramModel, mapSettings.canvasTheme);
-    const base = sanitizeProjectFilename(`${mapDisplayName}-运行体系导乘图`);
+    const svg = buildServiceDiagramSvg(diagramModel, mapSettings.canvasTheme, language);
+    const base = sanitizeProjectFilename(
+      `${mapDisplayName}-${isEn ? 'service-diagram' : '运行体系导乘图'}`
+    );
     await saveExportBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${base}.svg`);
   };
 
@@ -1576,7 +1714,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     try {
       if (bottomView === 'marey') {
         if (mareyModel.stations.length < 2) {
-          message.warning('当前线路尚无可导出的运行图');
+          message.warning(
+            isEn ? 'No diagram available to export for this line' : '当前线路尚无可导出的运行图'
+          );
           return;
         }
         const svg = buildMareyDiagramSvg(mareyModel, {
@@ -1584,21 +1724,27 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           zoomX: mareyZoomX
         });
         const pngBlob = await rasterizeSvgToPngBlob(svg, 2);
-        const base = sanitizeProjectFilename(`${mapDisplayName}-${mareyModel.line?.name || ''}-斜线运行图`);
+        const base = sanitizeProjectFilename(
+          `${mapDisplayName}-${mareyModel.line?.name || ''}-${isEn ? 'timetable' : '斜线运行图'}`
+        );
         await saveExportBlob(pngBlob, `${base}.png`);
         return;
       }
 
       if (diagramModel.columns.length === 0) {
-        message.warning('当前没有可导出的走廊站点');
+        message.warning(
+          isEn ? 'No corridor stations available to export' : '当前没有可导出的走廊站点'
+        );
         return;
       }
-      const svg = buildServiceDiagramSvg(diagramModel, mapSettings.canvasTheme);
+      const svg = buildServiceDiagramSvg(diagramModel, mapSettings.canvasTheme, language);
       const pngBlob = await rasterizeSvgToPngBlob(svg, 2);
-      const base = sanitizeProjectFilename(`${mapDisplayName}-运行体系导乘图`);
+      const base = sanitizeProjectFilename(
+        `${mapDisplayName}-${isEn ? 'service-diagram' : '运行体系导乘图'}`
+      );
       await saveExportBlob(pngBlob, `${base}.png`);
     } catch (err: any) {
-      message.error(err?.message || '导出 PNG 失败');
+      message.error(err?.message || (isEn ? 'Failed to export PNG' : '导出 PNG 失败'));
     }
   };
 
@@ -1654,10 +1800,10 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           <div className="pro-sider-shell">
             <div className="pro-sider-header">
               <div className="pro-sider-header__title">
-                <span>专业运营</span>
+                <span>{isEn ? 'Pro Ops' : '专业运营'}</span>
               </div>
               <button type="button" className="pro-btn pro-btn--sm" onClick={onExitProMode}>
-                返回绘制
+                {isEn ? 'Back to Studio' : '返回绘制'}
               </button>
             </div>
 
@@ -1665,13 +1811,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
               <ElasticCapsuleTabs
                 size="sm"
                 block
-                ariaLabel="专业运营功能分栏"
+                ariaLabel={isEn ? 'Pro Ops sections' : '专业运营功能分栏'}
                 value={activeTab}
                 onChange={setActiveTab}
                 options={[
-                  { value: 'services', label: '运行体系' },
-                  { value: 'scale', label: '标尺制式' },
-                  { value: 'connections', label: '跨线连接' }
+                  { value: 'services', label: isEn ? 'Services' : '运行体系' },
+                  { value: 'scale', label: isEn ? 'Specs' : '标尺制式' },
+                  { value: 'connections', label: isEn ? 'Links' : '跨线连接' }
                 ]}
               />
             </div>
@@ -1682,72 +1828,76 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   {reconciledState.proOps.servicePatterns.length === 0 && lines.length > 0 && (
                     <div className="pro-card">
                       <div className="pro-card__title">
-                        <span>快速开启运行体系</span>
+                        <span>{isEn ? 'Quick Start Service Patterns' : '快速开启运行体系'}</span>
                       </div>
                       <div className="pro-card__hint">
-                        越站快车、大小交路与跨线直通均作为独立交路挂载，不增加物理线路数。
+                        {isEn
+                          ? 'Express, short-turn, and through-running services attach as separate patterns without adding physical lines.'
+                          : '越站快车、大小交路与跨线直通均作为独立交路挂载，不增加物理线路数。'}
                       </div>
                       <button
                         type="button"
                         className="pro-btn pro-btn--primary"
                         onClick={handleBootstrapAllLinesLocal}
                       >
-                        一键生成各线普通车
+                        {isEn ? 'Generate local service for all lines' : '一键生成各线普通车'}
                       </button>
                     </div>
                   )}
 
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>新建运行交路</span>
+                      <span>{isEn ? 'New Service Pattern' : '新建运行交路'}</span>
                     </div>
                     <div className="pro-field">
-                      <label>基准物理线路</label>
-                      <select
-                        className="pro-select"
+                      <label>{isEn ? 'Base Physical Line' : '基准物理线路'}</label>
+                      <ProSelect
                         value={targetLineId}
-                        onChange={(e) => setTargetLineId(e.target.value)}
-                      >
-                        {lines.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}（{l.stationIds.length}站）
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(v) => setTargetLineId(v)}
+                        ariaLabel={isEn ? 'Base Physical Line' : '基准物理线路'}
+                        options={lines.map((l) => ({
+                          value: l.id,
+                          label: isEn
+                            ? `${l.name} (${l.stationIds.length} stops)`
+                            : `${l.name}（${l.stationIds.length}站）`
+                        }))}
+                      />
                     </div>
                     {lineVariants.length > 1 && (
                       <div className="pro-field">
-                        <label>走廊路径（主支线 / 独立区段）</label>
-                        <select
-                          className="pro-select"
+                        <label>{isEn ? 'Corridor Path (Trunk / Branch / Segment)' : '走廊路径（主支线 / 独立区段）'}</label>
+                        <ProSelect
                           value={targetVariantKey}
-                          onChange={(e) => setTargetVariantKey(e.target.value)}
-                        >
-                          {lineVariants.map((v) => (
-                            <option key={v.key} value={v.key}>
-                              {v.label}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(v) => setTargetVariantKey(v)}
+                          ariaLabel={isEn ? 'Corridor Path' : '走廊路径'}
+                          options={lineVariants.map((v) => ({
+                            value: v.key,
+                            label: v.label
+                          }))}
+                        />
                       </div>
                     )}
                     <div className="pro-quick-grid">
                       <button type="button" className="pro-btn" onClick={handleAddLocalPattern}>
-                        + 全程普通车
+                        {isEn ? '+ All-Stop Local' : '+ 全程普通车'}
                       </button>
                       <button type="button" className="pro-btn" onClick={handleAddExpressPattern}>
-                        + 大站快车
+                        {isEn ? '+ Express' : '+ 大站快车'}
                       </button>
                       <button type="button" className="pro-btn" onClick={openShortTurnBuilder}>
-                        + 区间 / 环行
+                        {isEn ? '+ Short / Loop' : '+ 区间 / 环行'}
                       </button>
                       <button
                         type="button"
                         className="pro-btn"
                         onClick={openThroughRunningBuilder}
-                        title="跨线直通、或在途中变更车种（特急 → 急行 → 各停）"
+                        title={
+                          isEn
+                            ? 'Through-running across lines or mid-route service tier change (Ltd Exp → Express → Local)'
+                            : '跨线直通、或在途中变更车种（特急 → 急行 → 各停）'
+                        }
                       >
-                        + 多段直通
+                        {isEn ? '+ Multi-Segment' : '+ 多段直通'}
                       </button>
                     </div>
                     {reconciledState.proOps.servicePatterns.length > 0 && missingLocalLines.length > 0 && (
@@ -1756,9 +1906,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                         className="pro-btn"
                         style={{ width: '100%' }}
                         onClick={handleBootstrapAllLinesLocal}
-                        title="为尚未配置普通车交路的物理线路批量补齐普通车，已配置普通车的线路会自动跳过"
+                        title={
+                          isEn
+                            ? 'Add default local service for physical lines that do not yet have one'
+                            : '为尚未配置普通车交路的物理线路批量补齐普通车，已配置普通车的线路会自动跳过'
+                        }
                       >
-                        一键补齐其余 {missingLocalLines.length} 线普通车
+                        {isEn
+                          ? `Fill Local for Remaining ${missingLocalLines.length} Line(s)`
+                          : `一键补齐其余 ${missingLocalLines.length} 线普通车`}
                       </button>
                     )}
                   </div>
@@ -1766,7 +1922,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   {reconciledState.proOps.servicePatterns.length > 0 && (
                     <div className="pro-card">
                       <div className="pro-card__title">
-                        <span>已编排交路（{reconciledState.proOps.servicePatterns.length}）</span>
+                        <span>
+                          {isEn
+                            ? `Service Patterns (${reconciledState.proOps.servicePatterns.length})`
+                            : `已编排交路（${reconciledState.proOps.servicePatterns.length}）`}
+                        </span>
                       </div>
                       <div className="pro-pattern-list">
                         {reconciledState.proOps.servicePatterns.map((p) => {
@@ -1788,19 +1948,34 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 </span>
                                 <span className="pro-pattern-item__name">{p.name}</span>
                                 {isBroken ? (
-                                  <span className="pro-status-tag pro-status-tag--broken">断链待修复</span>
+                                  <span className="pro-status-tag pro-status-tag--broken">
+                                    {isEn ? 'Broken' : '断链待修复'}
+                                  </span>
                                 ) : null}
                               </div>
                               {!isBroken && kin ? (
                                 <div className="pro-pattern-item__metrics">
-                                  <span>每 {(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')} 分</span>
-                                  <span>{(kin.oneWayTravelSec / 60).toFixed(1)} 分</span>
+                                  <span>
+                                    {isEn
+                                      ? `Every ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')}m`
+                                      : `每 ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')} 分`}
+                                  </span>
+                                  <span>
+                                    {isEn
+                                      ? `${(kin.oneWayTravelSec / 60).toFixed(1)} min`
+                                      : `${(kin.oneWayTravelSec / 60).toFixed(1)} 分`}
+                                  </span>
                                   <span>{kin.commercialSpeedKmh} km/h</span>
-                                  <span>配车 {kin.activeTrains} 列</span>
+                                  <span>
+                                    {isEn ? `${kin.activeTrains} trains` : `配车 ${kin.activeTrains} 列`}
+                                  </span>
                                 </div>
                               ) : (
                                 <div className="pro-pattern-item__metrics" style={{ color: '#d97706' }}>
-                                  <span>{val?.issues[0]?.message || '区间拓扑已变更，点击修复'}</span>
+                                  <span>
+                                    {val?.issues[0]?.message ||
+                                      (isEn ? 'Topology changed; click to repair' : '区间拓扑已变更，点击修复')}
+                                  </span>
                                 </div>
                               )}
                             </div>
@@ -1822,15 +1997,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     return (
                       <div className={`pro-card${isBroken ? ' pro-card--warn' : ''}`}>
                         <div className="pro-card__title">
-                          <span>交路参数与停靠</span>
+                          <span>{isEn ? 'Pattern Settings & Stops' : '交路参数与停靠'}</span>
                           <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                             <button
                               type="button"
                               className="pro-btn pro-btn--sm"
                               onClick={() => handleReversePattern(activePattern)}
-                              title="反转上下行方向"
+                              title={isEn ? 'Reverse running direction' : '反转上下行方向'}
                             >
-                              反转
+                              {isEn ? 'Reverse' : '反转'}
                             </button>
                             <button
                               type="button"
@@ -1844,7 +2019,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 }));
                               }}
                             >
-                              删除
+                              {isEn ? 'Delete' : '删除'}
                             </button>
                           </div>
                         </div>
@@ -1852,7 +2027,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                         {isBroken && val && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                             <div className="pro-card__hint" style={{ color: '#b45309', fontWeight: 600 }}>
-                              检测到线网拓扑修改导致断链（未静默删除交路）：
+                              {isEn
+                                ? 'Topology edits broke this route (preserved without silent deletion):'
+                                : '检测到线网拓扑修改导致断链（未静默删除交路）：'}
                             </div>
                             {val.issues.slice(0, 3).map((iss, idx) => (
                               <div key={idx} className="pro-card__hint" style={{ color: '#b45309' }}>
@@ -1864,14 +2041,14 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               className="pro-btn pro-btn--primary pro-btn--sm"
                               onClick={() => handleRepairBrokenPattern(activePattern)}
                             >
-                              沿当前线路首尾重新接续
+                              {isEn ? 'Reconnect Along Current Line' : '沿当前线路首尾重新接续'}
                             </button>
                           </div>
                         )}
 
                         <div className="pro-field-row">
                           <div className="pro-field">
-                            <label>交路名称</label>
+                            <label>{isEn ? 'Pattern Name' : '交路名称'}</label>
                             <input
                               className="pro-input"
                               value={activePattern.name}
@@ -1887,7 +2064,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             />
                           </div>
                           <div className="pro-field">
-                            <label>种别简称</label>
+                            <label>{isEn ? 'Tier Code' : '种别简称'}</label>
                             <input
                               className="pro-input"
                               maxLength={8}
@@ -1907,12 +2084,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
                         <div className="pro-field-row">
                           <div className="pro-field">
-                            <label>发车间隔</label>
+                            <label>{isEn ? 'Headway' : '发车间隔'}</label>
                             <ProNumberInput
                               value={activePattern.headwaySec}
                               min={60}
                               max={3600}
-                              unitSuffix="秒"
+                              unitSuffix={isEn ? 's' : '秒'}
                               onChange={(sec) => {
                                 commitDoc((prev) => ({
                                   ...prev,
@@ -1924,13 +2101,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             />
                           </div>
                           <div className="pro-field">
-                            <label>首班相位偏移</label>
+                            <label>{isEn ? 'Phase Offset' : '首班相位偏移'}</label>
                             <ProNumberInput
                               value={activePattern.firstDepartureOffsetSec || 0}
                               min={0}
                               max={3599}
                               allowZero
-                              unitSuffix="秒"
+                              unitSuffix={isEn ? 's' : '秒'}
                               onChange={(offset) => {
                                 commitDoc((prev) => ({
                                   ...prev,
@@ -1957,17 +2134,31 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 )
                               }))
                             }
-                            title="开启后同时铺画上下行（环线同时铺画顺时针内环与逆时针外环）；关闭则为单向环行或单向车"
+                            title={
+                              isEn
+                                ? 'When enabled, schedules both directions (both inner & outer loops); off = one-way'
+                                : '开启后同时铺画上下行（环线同时铺画顺时针内环与逆时针外环）；关闭则为单向环行或单向车'
+                            }
                           >
-                            {activePattern.bidirectional ? '双向对开' : '单向开行'}
+                            {activePattern.bidirectional
+                              ? isEn
+                                ? 'Two-way'
+                                : '双向对开'
+                              : isEn
+                                ? 'One-way'
+                                : '单向开行'}
                           </button>
                           <button
                             type="button"
                             className="pro-btn pro-btn--sm"
                             onClick={() => handleAutoOptimizeOffset(activePattern)}
-                            title="自动搜索最小化运行图追踪冲突与待避延时的首班发车错峰秒数"
+                            title={
+                              isEn
+                                ? 'Automatically find the departure phase offset that minimizes timetable conflicts and holds'
+                                : '自动搜索最小化运行图追踪冲突与待避延时的首班发车错峰秒数'
+                            }
                           >
-                            智能错峰
+                            {isEn ? 'Auto Phase' : '智能错峰'}
                           </button>
                           <button
                             type="button"
@@ -1980,26 +2171,43 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 )
                               }))
                             }
-                            title="开启后，该交路列车在设有越行配线的车站被后方快车追近时会自动延长停站让行"
+                            title={
+                              isEn
+                                ? 'When enabled, trains on this pattern hold at passing-loop stations to let faster trains overtake'
+                                : '开启后，该交路列车在设有越行配线的车站被后方快车追近时会自动延长停站让行'
+                            }
                           >
-                            {autoOvertakeOn ? '自动让行' : '不让行'}
+                            {autoOvertakeOn
+                              ? isEn
+                                ? 'Auto Yield'
+                                : '自动让行'
+                              : isEn
+                                ? 'No Yield'
+                                : '不让行'}
                           </button>
                         </div>
 
                         {activePattern.segments && activePattern.segments.length > 0 && (
                           <div className="pro-segment-list">
                             <div className="pro-card__hint" style={{ fontWeight: 600, color: 'var(--color-text)' }}>
-                              分段车种（{activePattern.segments.length} 段）
+                              {isEn
+                                ? `Segments (${activePattern.segments.length})`
+                                : `分段车种（${activePattern.segments.length} 段）`}
                             </div>
                             {activePattern.segments.map((sg, idx) => {
                               const prevSg = idx > 0 ? activePattern.segments![idx - 1] : null;
                               const via = prevSg
                                 ? isSameLineContinuation(prevSg, sg)
-                                  ? '同线变更车种'
-                                  : `经 ${
-                                      reconciledState.proOps.trackConnections.find((c) => c.id === sg.viaConnectionId)?.name || '跨线连接'
+                                  ? isEn
+                                    ? 'Same-line tier change'
+                                    : '同线变更车种'
+                                  : `${isEn ? 'Via ' : '经 '}${
+                                      reconciledState.proOps.trackConnections.find((c) => c.id === sg.viaConnectionId)
+                                        ?.name || (isEn ? 'Track link' : '跨线连接')
                                     }`
-                                : '始发';
+                                : isEn
+                                  ? 'Origin'
+                                  : '始发';
                               return (
                                 <div key={`pseg_${idx}`} className="pro-segment-row">
                                   <div className="pro-segment-row__meta">
@@ -2009,7 +2217,14 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                     {stationMap.get(sg.fromStationId)?.name || sg.fromStationNameHint} →{' '}
                                     {stationMap.get(sg.toStationId)?.name || sg.toStationNameHint}
                                     <span className="pro-segment-row__via">
-                                      {via} · {sg.stopMode === 'all' ? '站站停' : `停 ${sg.stopStationIds.length} 站`}
+                                      {via} ·{' '}
+                                      {sg.stopMode === 'all'
+                                        ? isEn
+                                          ? 'All stops'
+                                          : '站站停'
+                                        : isEn
+                                          ? `${sg.stopStationIds.length} stops`
+                                          : `停 ${sg.stopStationIds.length} 站`}
                                     </span>
                                   </div>
                                   <div className="pro-segment-row__edit">
@@ -2019,29 +2234,28 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                       value={sg.code}
                                       onChange={(e) => patchPatternSegment(activePattern.id, idx, { code: e.target.value })}
                                     />
-                                    <select
-                                      className="pro-select"
+                                    <ProSelect
                                       value={sg.category}
-                                      onChange={(e) =>
-                                        patchPatternSegment(activePattern.id, idx, { category: e.target.value as ProServiceCategory })
+                                      searchable={false}
+                                      ariaLabel={isEn ? 'Segment service category' : '分段车种类别'}
+                                      onChange={(v) =>
+                                        patchPatternSegment(activePattern.id, idx, { category: v as ProServiceCategory })
                                       }
-                                    >
-                                      {SERVICE_CATEGORY_ORDER.map((c) => (
-                                        <option key={c} value={c}>
-                                          {SERVICE_CATEGORY_LABEL[c]}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      options={SERVICE_CATEGORY_ORDER.map((c) => ({
+                                        value: c,
+                                        label: getServiceCategoryLabel(c, language)
+                                      }))}
+                                    />
                                     <button
                                       type="button"
                                       className="pro-btn pro-btn--sm"
-                                      title="本段改为站站停"
+                                      title={isEn ? 'Set segment to all-stop' : '本段改为站站停'}
                                       disabled={sg.stopMode === 'all'}
                                       onClick={() =>
                                         patchPatternSegment(activePattern.id, idx, { stopMode: 'all', stopStationIds: [] })
                                       }
                                     >
-                                      站站停
+                                      {isEn ? 'All-stop' : '站站停'}
                                     </button>
                                   </div>
                                 </div>
@@ -2053,10 +2267,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                         {!isBroken && kin && kin.visits.length >= 2 && (
                           <>
                             <div className="pro-card__hint">
-                              全程 <strong>{kin.totalDistanceKm} km</strong> · 纯运行{' '}
-                              <strong>{(kin.pureRunSec / 60).toFixed(1)} 分</strong> + 停站{' '}
-                              <strong>{(kin.totalIntermediateDwellSec / 60).toFixed(1)} 分</strong> · 运能{' '}
-                              <strong>{kin.hourlyCapacityPphpd.toLocaleString()} 人/h</strong>
+                              {isEn ? 'Total ' : '全程 '}
+                              <strong>{kin.totalDistanceKm} km</strong> · {isEn ? 'Run ' : '纯运行 '}
+                              <strong>
+                                {(kin.pureRunSec / 60).toFixed(1)} {isEn ? 'm' : '分'}
+                              </strong>{' '}
+                              + {isEn ? 'Dwell ' : '停站 '}
+                              <strong>
+                                {(kin.totalIntermediateDwellSec / 60).toFixed(1)} {isEn ? 'm' : '分'}
+                              </strong>{' '}
+                              · {isEn ? 'Cap ' : '运能 '}
+                              <strong>
+                                {kin.hourlyCapacityPphpd.toLocaleString()} {isEn ? 'pphpd' : '人/h'}
+                              </strong>
                             </div>
                             <div className="pro-visit-list">
                               <div className="pro-visit-row">
@@ -2064,7 +2287,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                   <span className="pro-visit-row__idx">1</span>
                                   <span className="pro-visit-row__name">{kin.visits[0].stationName}</span>
                                 </div>
-                                <span className="pro-stop-toggle is-endpoint">始发 0.0&apos;</span>
+                                <span className="pro-stop-toggle is-endpoint">
+                                  {isEn ? "Orig 0.0'" : "始发 0.0'"}
+                                </span>
                               </div>
 
                               {activePattern.routeSteps.map((step, sIdx) => {
@@ -2078,8 +2303,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                         {segs[segIdx].code}
                                       </span>
                                       <span>
-                                        第 {segIdx + 1} 段 · {lineMap.get(segs[segIdx].lineId)?.name || segs[segIdx].lineId} ·{' '}
-                                        {SERVICE_CATEGORY_LABEL[segs[segIdx].category]}
+                                        {isEn ? `Seg ${segIdx + 1}` : `第 ${segIdx + 1} 段`} ·{' '}
+                                        {lineMap.get(segs[segIdx].lineId)?.name || segs[segIdx].lineId} ·{' '}
+                                        {getServiceCategoryLabel(segs[segIdx].category, language)}
                                       </span>
                                     </div>
                                   ) : null;
@@ -2093,10 +2319,14 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                       <div className="pro-visit-row__left">
                                         <span className="pro-visit-row__idx">⇄</span>
                                         <span className="pro-visit-row__name" style={{ color: '#0284c7' }}>
-                                          道岔转入 {toL?.name || step.toLineId}
+                                          {isEn
+                                            ? `Switch to ${toL?.name || step.toLineId}`
+                                            : `道岔转入 ${toL?.name || step.toLineId}`}
                                         </span>
                                       </div>
-                                      <span className="pro-stop-toggle is-endpoint">跨线轨行</span>
+                                      <span className="pro-stop-toggle is-endpoint">
+                                        {isEn ? 'Track link' : '跨线轨行'}
+                                      </span>
                                     </div>
                                   );
                                 }
@@ -2117,7 +2347,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                     </div>
                                     {isLast ? (
                                       <span className="pro-stop-toggle is-endpoint">
-                                        终到 {visitTiming ? `${(visitTiming.arrivalSec / 60).toFixed(1)}'` : ''}
+                                        {isEn ? 'Term ' : '终到 '}
+                                        {visitTiming ? `${(visitTiming.arrivalSec / 60).toFixed(1)}'` : ''}
                                       </span>
                                     ) : (
                                       <button
@@ -2126,8 +2357,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                         onClick={() => handleToggleStepStop(activePattern.id, sIdx)}
                                       >
                                         {step.stopAtEnd
-                                          ? `● 停靠 ${visitTiming ? `${(visitTiming.arrivalSec / 60).toFixed(1)}'` : ''}`
-                                          : `○ 越站 ${visitTiming?.passSpeedKmh ? `${Math.round(visitTiming.passSpeedKmh)}km/h` : ''}`}
+                                          ? `${isEn ? '● Stop ' : '● 停靠 '}${visitTiming ? `${(visitTiming.arrivalSec / 60).toFixed(1)}'` : ''}`
+                                          : `${isEn ? '○ Pass ' : '○ 越站 '}${visitTiming?.passSpeedKmh ? `${Math.round(visitTiming.passSpeedKmh)}km/h` : ''}`}
                                       </button>
                                     )}
                                   </div>
@@ -2162,11 +2393,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     return (
                       <div className="pro-card">
                         <div className="pro-card__title">
-                          <span>沿线站型（越行 / 折返配线）</span>
-                          <span className="pro-sider-header__badge">可越行 {passingCount} 站</span>
+                          <span>{isEn ? 'Station Layouts (Passing / Turnback)' : '沿线站型（越行 / 折返配线）'}</span>
+                          <span className="pro-sider-header__badge">
+                            {isEn ? `${passingCount} overtaking` : `可越行 ${passingCount} 站`}
+                          </span>
                         </div>
                         <div className="pro-card__hint">
-                          慢车只在「可越行」站型的车站自动待避；带中间通过线的车站要求快车通过不停。
+                          {isEn
+                            ? 'Locals auto-hold only at overtaking stations; center-through stations require express trains to pass non-stop.'
+                            : '慢车只在「可越行」站型的车站自动待避；带中间通过线的车站要求快车通过不停。'}
                         </div>
                         <div className="pro-station-type-list">
                           {rows.map((v) => {
@@ -2177,18 +2412,20 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                   <span className={`pro-stype-dot${cap.canOvertake ? ' is-on' : ''}`} />
                                   <span className="pro-visit-row__name">{v.stationName}</span>
                                 </div>
-                                <select
-                                  className="pro-select pro-select--compact"
+                                <ProSelect
+                                  compact
+                                  searchable={false}
                                   value={cap.stationType}
-                                  title={cap.displayLabel}
-                                  onChange={(e) => handleSetStationType(v.stationId, e.target.value as ProStationType)}
-                                >
-                                  {STATION_TYPE_ORDER.map((t) => (
-                                    <option key={t} value={t}>
-                                      {STATION_TYPE_TEMPLATES[t].shortLabel}
-                                    </option>
-                                  ))}
-                                </select>
+                                  title={getStationDisplayLabel(cap.stationType, cap.turnback, language)}
+                                  ariaLabel={`${v.stationName} ${isEn ? 'station layout' : '站型'}`}
+                                  onChange={(nextVal) =>
+                                    handleSetStationType(v.stationId, nextVal as ProStationType)
+                                  }
+                                  options={STATION_TYPE_ORDER.map((t) => ({
+                                    value: t,
+                                    label: getStationTypeInfo(t, language).shortLabel
+                                  }))}
+                                />
                               </div>
                             );
                           })}
@@ -2203,14 +2440,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 <>
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>标尺与全网里程</span>
+                      <span>{isEn ? 'Scale & Network Mileage' : '标尺与全网里程'}</span>
                       <span className="pro-sider-header__badge">
                         {mileageSummary.totalLineKm} km
                       </span>
                     </div>
                     <div className="pro-card__hint">
-                      示意图通常不按比例画，里程按可信度从高到低取：区间手填 → 整线全长标定 → 车站经纬度 → 画布比例尺估算。
-                      标「示意估算」的线路建议在下方「车辆制式与信号追踪」里填一个全长。
+                      {isEn
+                        ? 'Schematic maps are often not to scale. Distance priority: Manual section override → Line total calibration → Geo coords → Canvas scale estimate. Consider setting a total length below for estimated lines.'
+                        : '示意图通常不按比例画，里程按可信度从高到低取：区间手填 → 整线全长标定 → 车站经纬度 → 画布比例尺估算。标「示意估算」的线路建议在下方「车辆制式与信号追踪」里填一个全长。'}
                     </div>
                     <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
                       <input
@@ -2224,19 +2462,27 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                           }));
                         }}
                       />
-                      <span>车站有经纬度时按真实距离计算（与底图无关）</span>
+                      <span>
+                        {isEn
+                          ? 'Use real geodesic distance when stations have geo coordinates'
+                          : '车站有经纬度时按真实距离计算（与底图无关）'}
+                      </span>
                     </label>
                     {!isGeoMode && (
                       <>
                         <div className="pro-field">
-                          <label>画布比例尺：1 世界单位对应实际距离（仅用于示意估算）</label>
+                          <label>
+                            {isEn
+                              ? 'Canvas Scale: 1 world unit equals (for estimates)'
+                              : '画布比例尺：1 世界单位对应实际距离（仅用于示意估算）'}
+                          </label>
                           <ProNumberInput
                             value={reconciledState.proOps.scaleConfig.metersPerUnit}
                             min={0}
                             max={10000}
                             allowDecimal
                             allowZero
-                            unitSuffix="米"
+                            unitSuffix={isEn ? 'm' : '米'}
                             onChange={(v) => {
                               commitDoc((prev) => ({
                                 ...prev,
@@ -2253,7 +2499,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             setRulerStations([]);
                           }}
                         >
-                          {rulerMode ? '退出两点标尺校准' : '画布两点标尺校准'}
+                          {rulerMode
+                            ? isEn
+                              ? 'Exit 2-Point Ruler Calibration'
+                              : '退出两点标尺校准'
+                            : isEn
+                              ? '2-Point Canvas Ruler Calibration'
+                              : '画布两点标尺校准'}
                         </button>
                       </>
                     )}
@@ -2276,14 +2528,24 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             </div>
                             <span
                               style={{ fontSize: 11, color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}
-                              title={`${lm.stationCount} 站 · ${lm.sectionCount} 个区间`}
+                              title={
+                                isEn
+                                  ? `${lm.stationCount} stops · ${lm.sectionCount} sections`
+                                  : `${lm.stationCount} 站 · ${lm.sectionCount} 个区间`
+                              }
                             >
                               {lm.lengthKm} km ·{' '}
                               <span
                                 style={{ color: lm.source === 'canvas_scale' ? '#b45309' : 'var(--color-text-muted)' }}
-                                title={lm.hasEstimated && lm.source !== 'canvas_scale' ? '部分区间仍为示意估算' : undefined}
+                                title={
+                                  lm.hasEstimated && lm.source !== 'canvas_scale'
+                                    ? isEn
+                                      ? 'Some sections are still estimated'
+                                      : '部分区间仍为示意估算'
+                                    : undefined
+                                }
                               >
-                                {DISTANCE_SOURCE_LABEL[lm.source]}
+                                {getDistanceSourceLabel(lm.source, language)}
                                 {lm.hasEstimated && lm.source !== 'canvas_scale' ? '*' : ''}
                               </span>
                             </span>
@@ -2295,21 +2557,16 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>车辆制式与信号追踪</span>
+                      <span>{isEn ? 'Rolling Stock & Signaling' : '车辆制式与信号追踪'}</span>
                     </div>
                     <div className="pro-field">
-                      <label>选择物理线路</label>
-                      <select
-                        className="pro-select"
+                      <label>{isEn ? 'Physical Line' : '选择物理线路'}</label>
+                      <ProSelect
                         value={targetLineId}
-                        onChange={(e) => setTargetLineId(e.target.value)}
-                      >
-                        {lines.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(v) => setTargetLineId(v)}
+                        ariaLabel={isEn ? 'Physical Line' : '选择物理线路'}
+                        options={lines.map((l) => ({ value: l.id, label: l.name }))}
+                      />
                     </div>
                     {targetLineId && (() => {
                       const spec =
@@ -2326,26 +2583,29 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       return (
                         <>
                           <div className="pro-field">
-                            <label>列车编组制式</label>
-                            <select
-                              className="pro-select"
+                            <label>{isEn ? 'Rolling Stock Preset' : '列车编组制式'}</label>
+                            <ProSelect
                               value={spec.rollingStock}
-                              onChange={(e) => {
-                                const code = e.target.value as ProRollingStockCode;
+                              searchable={false}
+                              ariaLabel={isEn ? 'Rolling Stock Preset' : '列车编组制式'}
+                              onChange={(v) => {
+                                const code = v as ProRollingStockCode;
                                 patchSpec(createDefaultLineSpec(code));
                               }}
-                            >
-                              {Object.entries(ROLLING_STOCK_PRESETS).map(([code, preset]) => (
-                                <option key={code} value={code}>
-                                  {preset.label}
-                                </option>
-                              ))}
-                              <option value="custom">自定义参数</option>
-                            </select>
+                              options={[
+                                ...(Object.keys(ROLLING_STOCK_PRESETS) as Array<
+                                  Exclude<ProRollingStockCode, 'custom'>
+                                >).map((code) => ({
+                                  value: code,
+                                  label: getRollingStockLabel(code, language)
+                                })),
+                                { value: 'custom', label: getRollingStockLabel('custom', language) }
+                              ]}
+                            />
                           </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
-                              <label>最高时速</label>
+                              <label>{isEn ? 'Max Speed' : '最高时速'}</label>
                               <ProNumberInput
                                 value={spec.maxSpeedKmh}
                                 min={25}
@@ -2360,12 +2620,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               />
                             </div>
                             <div className="pro-field">
-                              <label>额定定员</label>
+                              <label>{isEn ? 'Train Capacity' : '额定定员'}</label>
                               <ProNumberInput
                                 value={spec.carCapacity}
                                 min={100}
                                 max={5000}
-                                unitSuffix="人"
+                                unitSuffix={isEn ? 'pax' : '人'}
                                 onChange={(v) =>
                                   patchSpec({
                                     rollingStock: 'custom',
@@ -2376,7 +2636,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             </div>
                           </div>
                           <div className="pro-field">
-                            <label>整线全长标定（0 = 不标定）</label>
+                            <label>
+                              {isEn ? 'Total Line Length Override (0 = auto)' : '整线全长标定（0 = 不标定）'}
+                            </label>
                             <ProNumberInput
                               value={spec.lengthMetersOverride ? Math.round(spec.lengthMetersOverride / 10) / 100 : 0}
                               min={0}
@@ -2400,30 +2662,31 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               const lm = mileageSummary.lines.find((item) => item.lineId === targetLineId);
                               return lm ? (
                                 <div className="pro-card__hint">
-                                  当前按「{DISTANCE_SOURCE_LABEL[lm.source]}」计 {lm.lengthKm} km。填入官方或规划全长后，
-                                  未手填的区间按相对长度分摊，运行时分随之更新。
+                                  {isEn
+                                    ? `Currently ${lm.lengthKm} km (${getDistanceSourceLabel(lm.source, language)}). Entering an official total length proportionally calibrates unedited sections and updates runtimes.`
+                                    : `当前按「${getDistanceSourceLabel(lm.source, language)}」计 ${lm.lengthKm} km。填入官方或规划全长后，未手填的区间按相对长度分摊，运行时分随之更新。`}
                                 </div>
                               ) : null;
                             })()}
                           </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
-                              <label>最小追踪间隔</label>
+                              <label>{isEn ? 'Min Headway' : '最小追踪间隔'}</label>
                               <ProNumberInput
                                 value={spec.minHeadwaySec || 120}
                                 min={45}
                                 max={900}
-                                unitSuffix="秒"
+                                unitSuffix={isEn ? 's' : '秒'}
                                 onChange={(v) => patchSpec({ minHeadwaySec: v })}
                               />
                             </div>
                             <div className="pro-field">
-                              <label>折返时间</label>
+                              <label>{isEn ? 'Turnback Time' : '折返时间'}</label>
                               <ProNumberInput
                                 value={spec.turnbackSec}
                                 min={30}
                                 max={600}
-                                unitSuffix="秒"
+                                unitSuffix={isEn ? 's' : '秒'}
                                 onChange={(v) => patchSpec({ turnbackSec: v })}
                               />
                             </div>
@@ -2435,17 +2698,28 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>点选配线与限速</span>
+                      <span>{isEn ? 'Inspect Station / Section' : '点选配线与限速'}</span>
                     </div>
                     {!inspectedStation && !inspectedSection && (
                       <div className="pro-card__hint">
-                        在右侧画布点击<strong>车站</strong>（选站型：越行 / 折返配线、停站时分）或<strong>区间</strong>（覆写里程 / 限速 / 复复线）。
+                        {isEn ? (
+                          <>
+                            Click a <strong>station</strong> on the canvas (layout, passing/turnback, dwell) or a{' '}
+                            <strong>section</strong> (distance override, speed limit, quad-track).
+                          </>
+                        ) : (
+                          <>
+                            在右侧画布点击<strong>车站</strong>（选站型：越行 / 折返配线、停站时分）或
+                            <strong>区间</strong>（覆写里程 / 限速 / 复复线）。
+                          </>
+                        )}
                       </div>
                     )}
 
                     {inspectedStation && (() => {
                       const prof = reconciledState.proOps.stationProfiles[inspectedStation.id] || {};
                       const cap = resolveStationCapability(prof);
+                      const typeInfo = getStationTypeInfo(cap.stationType, language);
                       const updateProf = (patch: Partial<typeof prof>) => {
                         commitDoc((prev) => ({
                           ...prev,
@@ -2458,58 +2732,72 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       return (
                         <>
                           <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                            车站：{inspectedStation.name}
+                            {isEn ? `Station: ${inspectedStation.name}` : `车站：${inspectedStation.name}`}
                           </div>
                           <div className="pro-field-row pro-field-row--wide-first">
                             <div className="pro-field">
-                              <label>站型（配线形式）</label>
-                              <select
-                                className="pro-select"
+                              <label>{isEn ? 'Station Layout' : '站型（配线形式）'}</label>
+                              <ProSelect
                                 value={cap.stationType}
-                                onChange={(e) => handleSetStationType(inspectedStation.id, e.target.value as ProStationType)}
-                              >
-                                {STATION_TYPE_ORDER.map((t) => (
-                                  <option key={t} value={t}>
-                                    {STATION_TYPE_TEMPLATES[t].label}
-                                  </option>
-                                ))}
-                              </select>
+                                searchable={false}
+                                ariaLabel={isEn ? 'Station Layout' : '站型'}
+                                onChange={(v) => handleSetStationType(inspectedStation.id, v as ProStationType)}
+                                options={STATION_TYPE_ORDER.map((t) => ({
+                                  value: t,
+                                  label: getStationTypeInfo(t, language).label
+                                }))}
+                              />
                             </div>
                             <div className="pro-field">
-                              <label>折返</label>
-                              <select
-                                className="pro-select"
+                              <label>{isEn ? 'Turnback' : '折返'}</label>
+                              <ProSelect
                                 value={cap.turnback}
-                                onChange={(e) => handleSetStationTurnback(inspectedStation.id, e.target.value as ProTurnbackMode)}
-                              >
-                                {(['none', 'front', 'rear'] as ProTurnbackMode[]).map((m) => (
-                                  <option key={m} value={m}>
-                                    {TURNBACK_MODE_LABEL[m]}
-                                  </option>
-                                ))}
-                              </select>
+                                searchable={false}
+                                ariaLabel={isEn ? 'Turnback mode' : '折返方式'}
+                                onChange={(v) => handleSetStationTurnback(inspectedStation.id, v as ProTurnbackMode)}
+                                options={(['none', 'front', 'rear'] as ProTurnbackMode[]).map((m) => ({
+                                  value: m,
+                                  label: getTurnbackModeLabel(m, language)
+                                }))}
+                              />
                             </div>
                           </div>
-                          <div className="pro-card__hint">{cap.hint}</div>
+                          <div className="pro-card__hint">{typeInfo.hint}</div>
                           <div className="pro-cap-chips">
-                            <span className="pro-cap-chip">每方向 {cap.stopTracksPerDirection} 条站台线</span>
+                            <span className="pro-cap-chip">
+                              {isEn
+                                ? `${cap.stopTracksPerDirection} platform track(s)/dir`
+                                : `每方向 ${cap.stopTracksPerDirection} 条站台线`}
+                            </span>
                             <span className={`pro-cap-chip${cap.hasThroughTrack ? ' is-on' : ''}`}>
-                              {cap.hasThroughTrack ? '有通过线' : '无通过线'}
+                              {cap.hasThroughTrack
+                                ? isEn
+                                  ? 'Through track'
+                                  : '有通过线'
+                                : isEn
+                                  ? 'No through track'
+                                  : '无通过线'}
                             </span>
                             <span className={`pro-cap-chip${cap.canOvertake ? ' is-on' : ''}`}>
-                              {cap.canOvertake ? '可越行待避' : '不能越行'}
+                              {cap.canOvertake
+                                ? isEn
+                                  ? 'Can overtake'
+                                  : '可越行待避'
+                                : isEn
+                                  ? 'No overtaking'
+                                  : '不能越行'}
                             </span>
                             <span className={`pro-cap-chip${cap.turnback !== 'none' ? ' is-on' : ''}`}>
-                              {cap.turnback === 'none' ? '不折返' : TURNBACK_MODE_LABEL[cap.turnback]}
+                              {getTurnbackModeLabel(cap.turnback, language)}
                             </span>
                           </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
-                              <label>停站时间 (秒)</label>
+                              <label>{isEn ? 'Dwell Time (s)' : '停站时间 (秒)'}</label>
                               <input
                                 type="number"
                                 className="pro-input"
-                                placeholder="默认 30/45"
+                                placeholder={isEn ? 'Default 30/45' : '默认 30/45'}
                                 value={prof.dwellSec ?? ''}
                                 onChange={(e) => {
                                   const raw = e.target.value.trim();
@@ -2520,11 +2808,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               />
                             </div>
                             <div className="pro-field">
-                              <label>越站限速 (km/h)</label>
+                              <label>{isEn ? 'Pass Speed Limit (km/h)' : '越站限速 (km/h)'}</label>
                               <input
                                 type="number"
                                 className="pro-input"
-                                placeholder="不限速"
+                                placeholder={isEn ? 'Unlimited' : '不限速'}
                                 value={prof.passSpeedLimitKmh ?? ''}
                                 onChange={(e) => {
                                   const raw = e.target.value.trim();
@@ -2558,18 +2846,30 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       return (
                         <>
                           <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                            {line?.name || ''}：{sA?.name || ''} — {sB?.name || ''}
+                            {line?.name || ''}
+                            {isEn ? ': ' : '：'}
+                            {sA?.name || ''} — {sB?.name || ''}
                           </div>
                           <div className="pro-card__hint">
-                            有效里程：<strong>{(measured.meters / 1000).toFixed(2)} km</strong>（{measured.meters} 米 · 来源：{DISTANCE_SOURCE_LABEL[measured.source]}）
+                            {isEn ? (
+                              <>
+                                Effective length: <strong>{(measured.meters / 1000).toFixed(2)} km</strong> (
+                                {measured.meters} m · {getDistanceSourceLabel(measured.source, language)})
+                              </>
+                            ) : (
+                              <>
+                                有效里程：<strong>{(measured.meters / 1000).toFixed(2)} km</strong>（
+                                {measured.meters} 米 · 来源：{getDistanceSourceLabel(measured.source, language)}）
+                              </>
+                            )}
                           </div>
                           <div className="pro-field-row">
                             <div className="pro-field">
-                              <label>里程覆写 (米)</label>
+                              <label>{isEn ? 'Distance Override (m)' : '里程覆写 (米)'}</label>
                               <input
                                 type="number"
                                 className="pro-input"
-                                placeholder="自动测算"
+                                placeholder={isEn ? 'Auto' : '自动测算'}
                                 value={ov.distanceMetersOverride ?? ''}
                                 onChange={(e) => {
                                   const raw = e.target.value.trim();
@@ -2581,11 +2881,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               />
                             </div>
                             <div className="pro-field">
-                              <label>区间限速 (km/h)</label>
+                              <label>{isEn ? 'Speed Limit (km/h)' : '区间限速 (km/h)'}</label>
                               <input
                                 type="number"
                                 className="pro-input"
-                                placeholder="同最高速"
+                                placeholder={isEn ? 'Line max' : '同最高速'}
                                 value={ov.speedLimitKmh ?? ''}
                                 onChange={(e) => {
                                   const raw = e.target.value.trim();
@@ -2615,28 +2915,36 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                             return (
                               <>
                                 <div className="pro-field">
-                                  <label>每方向轨道数</label>
+                                  <label>{isEn ? 'Tracks per Direction' : '每方向轨道数'}</label>
                                   <div className="pro-quick-grid">
                                     <button
                                       type="button"
                                       className={`pro-btn pro-btn--sm${tracks < 2 ? ' pro-btn--primary' : ''}`}
                                       onClick={() => setTracks(1)}
                                     >
-                                      1 条（复线）
+                                      {isEn ? '1 Track (Double)' : '1 条（复线）'}
                                     </button>
                                     <button
                                       type="button"
                                       className={`pro-btn pro-btn--sm${tracks >= 2 ? ' pro-btn--primary' : ''}`}
                                       onClick={() => setTracks(2)}
-                                      title="方向别复复线：每方向快线 + 缓行线，快慢车分轨运行、区间内可随时越行"
+                                      title={
+                                        isEn
+                                          ? 'Directional quad-track: separate fast & local tracks per direction for free overtaking'
+                                          : '方向别复复线：每方向快线 + 缓行线，快慢车分轨运行、区间内可随时越行'
+                                      }
                                     >
-                                      2 条（复复线）
+                                      {isEn ? '2 Tracks (Quad)' : '2 条（复复线）'}
                                     </button>
                                   </div>
                                 </div>
                                 {tracks >= 2 && (
                                   <div className="pro-field">
-                                    <label>走内侧快线的车种（其余走外侧缓行线）</label>
+                                    <label>
+                                      {isEn
+                                        ? 'Inner Fast-Track Services (others use outer local track)'
+                                        : '走内侧快线的车种（其余走外侧缓行线）'}
+                                    </label>
                                     <div className="pro-cap-chips">
                                       {SERVICE_CATEGORY_ORDER.map((c) => {
                                         const on = fastCats.includes(c);
@@ -2651,7 +2959,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                               })
                                             }
                                           >
-                                            {SERVICE_CATEGORY_LABEL[c]}
+                                            {getServiceCategoryLabel(c, language)}
                                           </button>
                                         );
                                       })}
@@ -2668,51 +2976,53 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>方向别复复线区段</span>
-                      {quadZones.length > 0 && <span className="pro-sider-header__badge">{quadZones.length} 段</span>}
+                      <span>{isEn ? 'Directional Quad-Track Zones' : '方向别复复线区段'}</span>
+                      {quadZones.length > 0 && (
+                        <span className="pro-sider-header__badge">
+                          {isEn ? `${quadZones.length} zone(s)` : `${quadZones.length} 段`}
+                        </span>
+                      )}
                     </div>
                     <div className="pro-card__hint">
-                      同一条线在某些区间每方向 2 条轨道：快车走内侧快线、各停走外侧缓行线，快慢车互不检算追踪、区间内可随时越行，
-                      出口并回复线处慢车自动顺延让行（如小田急 代代木上原—登户）。
+                      {isEn
+                        ? 'Assign 2 tracks per direction over a range: express trains use inner fast tracks while locals run on outer tracks, overtaking freely without headway conflicts.'
+                        : '同一条线在某些区间每方向 2 条轨道：快车走内侧快线、各停走外侧缓行线，快慢车互不检算追踪、区间内可随时越行，出口并回复线处慢车自动顺延让行（如小田急 代代木上原—登户）。'}
                     </div>
                     <div className="pro-field">
-                      <label>线路</label>
-                      <select
-                        className="pro-select"
+                      <label>{isEn ? 'Line' : '线路'}</label>
+                      <ProSelect
                         value={quadLineId}
-                        onChange={(e) => {
-                          setQuadLineId(e.target.value);
+                        ariaLabel={isEn ? 'Quad-track line' : '复复线所属线路'}
+                        onChange={(v) => {
+                          setQuadLineId(v);
                           setQuadFromId('');
                           setQuadToId('');
                         }}
-                      >
-                        {lines.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}
-                          </option>
-                        ))}
-                      </select>
+                        options={lines.map((l) => ({ value: l.id, label: l.name }))}
+                      />
                     </div>
                     <div className="pro-field-row">
                       {[
-                        { label: '起点站', value: quadFromId, set: setQuadFromId },
-                        { label: '终点站', value: quadToId, set: setQuadToId }
+                        { label: isEn ? 'From Station' : '起点站', value: quadFromId, set: setQuadFromId },
+                        { label: isEn ? 'To Station' : '终点站', value: quadToId, set: setQuadToId }
                       ].map((f) => (
                         <div key={f.label} className="pro-field">
                           <label>{f.label}</label>
-                          <select className="pro-select" value={f.value} onChange={(e) => f.set(e.target.value)}>
-                            <option value="">请选择车站</option>
-                            {(lines.find((l) => l.id === quadLineId)?.stationIds || []).map((sid) => (
-                              <option key={sid} value={sid}>
-                                {stationMap.get(sid)?.name || sid}
-                              </option>
-                            ))}
-                          </select>
+                          <ProSelect
+                            value={f.value}
+                            placeholder={isEn ? 'Select station' : '请选择车站'}
+                            ariaLabel={f.label}
+                            onChange={(v) => f.set(v)}
+                            options={(lines.find((l) => l.id === quadLineId)?.stationIds || []).map((sid) => ({
+                              value: sid,
+                              label: stationMap.get(sid)?.name || sid
+                            }))}
+                          />
                         </div>
                       ))}
                     </div>
                     <div className="pro-field">
-                      <label>走内侧快线的车种</label>
+                      <label>{isEn ? 'Fast-Track Service Tiers' : '走内侧快线的车种'}</label>
                       <div className="pro-cap-chips">
                         {SERVICE_CATEGORY_ORDER.map((c) => {
                           const on = quadFastCats.includes(c);
@@ -2723,7 +3033,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               className={`pro-cap-chip pro-cap-chip--btn${on ? ' is-on' : ''}`}
                               onClick={() => setQuadFastCats((prev) => (on ? prev.filter((x) => x !== c) : [...prev, c]))}
                             >
-                              {SERVICE_CATEGORY_LABEL[c]}
+                              {getServiceCategoryLabel(c, language)}
                             </button>
                           );
                         })}
@@ -2731,10 +3041,10 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     </div>
                     <div className="pro-quick-grid">
                       <button type="button" className="pro-btn pro-btn--primary pro-btn--sm" onClick={() => handleApplyQuadRange(2)}>
-                        设为复复线
+                        {isEn ? 'Set Quad-Track' : '设为复复线'}
                       </button>
                       <button type="button" className="pro-btn pro-btn--sm" onClick={() => handleApplyQuadRange(1)}>
-                        恢复为复线
+                        {isEn ? 'Revert to Double' : '恢复为复线'}
                       </button>
                     </div>
                     {quadZones.map((zone) => {
@@ -2751,11 +3061,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               <span style={{ color: zl?.color }}>{zl?.name || zone.lineId}</span> {first} — {last}
                             </span>
                             <span style={{ fontSize: 10, color: 'var(--color-text-muted)' }}>
-                              {zone.sectionIds.length} 区间 · 快线：
+                              {isEn
+                                ? `${zone.sectionIds.length} sec · Fast: `
+                                : `${zone.sectionIds.length} 区间 · 快线：`}
                               {zone.fastTrackCategories.length > 0
-                                ? zone.fastTrackCategories.map((c) => SERVICE_CATEGORY_LABEL[c].split(' / ')[0]).join('、')
-                                : '无'}
-                              {zone.mixed ? '（各区间不一致）' : ''}
+                                ? zone.fastTrackCategories
+                                    .map((c) => getServiceCategoryShortLabel(c, language))
+                                    .join(isEn ? ', ' : '、')
+                                : isEn
+                                  ? 'None'
+                                  : '无'}
+                              {zone.mixed ? (isEn ? ' (mixed)' : '（各区间不一致）') : ''}
                             </span>
                           </div>
                           <button
@@ -2776,7 +3092,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               })
                             }
                           >
-                            移除
+                            {isEn ? 'Remove' : '移除'}
                           </button>
                         </div>
                       );
@@ -2789,14 +3105,28 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 <>
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>并行重叠区间：独立双隧 vs 共线共轨</span>
+                      <span>{isEn ? 'Parallel Sections: Twin Tunnels vs Shared Tracks' : '并行重叠区间：独立双隧 vs 共线共轨'}</span>
                     </div>
                     <div className="pro-card__hint">
-                      两条线路经过相同相邻车站时，默认按<strong>「各自独立双隧」</strong>隔离铺画（互不混入对方运行图）；若现实中共用同一对轨道（如上海3/4号线），可切换为<strong>「共线共轨」</strong>合并检算。
+                      {isEn ? (
+                        <>
+                          Lines sharing adjacent stations default to <strong>Independent Twin Tunnels</strong>{' '}
+                          (separate diagrams). Switch to <strong>Shared Tracks</strong> for lines sharing one track pair
+                          to merge timetables and headway checks.
+                        </>
+                      ) : (
+                        <>
+                          两条线路经过相同相邻车站时，默认按<strong>「各自独立双隧」</strong>
+                          隔离铺画（互不混入对方运行图）；若现实中共用同一对轨道（如上海3/4号线），可切换为
+                          <strong>「共线共轨」</strong>合并检算。
+                        </>
+                      )}
                     </div>
                     {parallelOverlapCorridors.length === 0 ? (
                       <div className="pro-card__hint" style={{ opacity: 0.78 }}>
-                        当前线网暂无两线并行重叠区间。
+                        {isEn
+                          ? 'No parallel overlapping sections between lines in this network.'
+                          : '当前线网暂无两线并行重叠区间。'}
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -2825,7 +3155,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 )
                               }
                             >
-                              {item.isSharedTrack ? '✓ 共线共轨' : '独立双隧'}
+                              {item.isSharedTrack
+                                ? isEn
+                                  ? 'Shared Tracks'
+                                  : '共线共轨'
+                                : isEn
+                                  ? 'Twin Tunnels'
+                                  : '独立双隧'}
                             </button>
                           </div>
                         ))}
@@ -2835,16 +3171,20 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>跨线物理轨行连接</span>
+                      <span>{isEn ? 'Inter-Line Track Connections' : '跨线物理轨行连接'}</span>
                     </div>
                     <div className="pro-card__hint">
-                      共站换乘默认无轨道连通；仅添加跨线道岔或联络线后，方可编排跨线直通列车。
+                      {isEn
+                        ? 'Passenger interchange stations are not track-connected by default. Add a junction or connecting track before scheduling through-running trains.'
+                        : '共站换乘默认无轨道连通；仅添加跨线道岔或联络线后，方可编排跨线直通列车。'}
                     </div>
 
                     {terminalThroughCandidates.length > 0 && (
                       <>
                         <div className="pro-card__hint" style={{ fontWeight: 600, color: 'var(--color-text)' }}>
-                          直通候选：两线在同一站终止、方向能接续（{terminalThroughCandidates.length}）
+                          {isEn
+                            ? `Through-service candidates: aligned terminals (${terminalThroughCandidates.length})`
+                            : `直通候选：两线在同一站终止、方向能接续（${terminalThroughCandidates.length}）`}
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {terminalThroughCandidates.slice(0, 12).map((cand) => (
@@ -2853,16 +3193,24 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               type="button"
                               className="pro-btn pro-btn--sm"
                               style={{ justifyContent: 'space-between' }}
-                              title={`两线均以「${cand.stationName}」为终点，进站方向夹角 ${cand.angleDeg}°，无需折返即可贯通`}
+                              title={
+                                isEn
+                                  ? `Both lines terminate at "${cand.stationName}" at ${cand.angleDeg}° — direct through-running without reversal`
+                                  : `两线均以「${cand.stationName}」为终点，进站方向夹角 ${cand.angleDeg}°，无需折返即可贯通`
+                              }
                               onClick={() =>
                                 handleQuickAddSameStationJunction(cand.stationId, cand.stationName, cand.lineA, cand.lineB)
                               }
                             >
                               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {cand.stationName}：{cand.lineA.name} ⇄ {cand.lineB.name}
+                                {cand.stationName}
+                                {isEn ? ': ' : '：'}
+                                {cand.lineA.name} ⇄ {cand.lineB.name}
                                 <span style={{ color: 'var(--color-text-muted)', marginLeft: 6 }}>{cand.angleDeg}°</span>
                               </span>
-                              <span style={{ color: 'var(--color-primary-600)', flexShrink: 0 }}>+ 启用</span>
+                              <span style={{ color: 'var(--color-primary-600)', flexShrink: 0 }}>
+                                {isEn ? '+ Enable' : '+ 启用'}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -2872,7 +3220,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     {sharedJunctionCandidates.length > 0 && (
                       <>
                         <div className="pro-card__hint" style={{ fontWeight: 600, color: 'var(--color-text)' }}>
-                          其他共站枢纽（一键启用同站道岔）：
+                          {isEn
+                            ? 'Other shared stations (one-click track junction):'
+                            : '其他共站枢纽（一键启用同站道岔）：'}
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {sharedJunctionCandidates.slice(0, 8).map((cand, idx) => (
@@ -2891,9 +3241,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               }
                             >
                               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {cand.stationName}：{cand.lineA.name} ⇄ {cand.lineB.name}
+                                {cand.stationName}
+                                {isEn ? ': ' : '：'}
+                                {cand.lineA.name} ⇄ {cand.lineB.name}
                               </span>
-                              <span style={{ color: 'var(--color-primary-600)', flexShrink: 0 }}>+ 启用</span>
+                              <span style={{ color: 'var(--color-primary-600)', flexShrink: 0 }}>
+                                {isEn ? '+ Enable' : '+ 启用'}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -2903,93 +3257,79 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
                   <div className="pro-card">
                     <div className="pro-card__title">
-                      <span>自定义道岔 / 联络线</span>
+                      <span>{isEn ? 'Custom Junction / Connecting Track' : '自定义道岔 / 联络线'}</span>
                     </div>
                     <div className="pro-field-row">
                       <div className="pro-field">
-                        <label>引出线路</label>
-                        <select
-                          className="pro-select"
+                        <label>{isEn ? 'From Line' : '引出线路'}</label>
+                        <ProSelect
                           value={connFromLineId}
-                          onChange={(e) => {
-                            setConnFromLineId(e.target.value);
-                            const l = lines.find((item) => item.id === e.target.value);
+                          ariaLabel={isEn ? 'From Line' : '引出线路'}
+                          onChange={(v) => {
+                            setConnFromLineId(v);
+                            const l = lines.find((item) => item.id === v);
                             setConnFromStationId(l?.stationIds[0] || '');
                           }}
-                        >
-                          {lines.map((l) => (
-                            <option key={l.id} value={l.id}>
-                              {l.name}
-                            </option>
-                          ))}
-                        </select>
+                          options={lines.map((l) => ({ value: l.id, label: l.name }))}
+                        />
                       </div>
                       <div className="pro-field">
-                        <label>引出车站</label>
-                        <select
-                          className="pro-select"
+                        <label>{isEn ? 'From Station' : '引出车站'}</label>
+                        <ProSelect
                           value={connFromStationId}
-                          onChange={(e) => setConnFromStationId(e.target.value)}
-                        >
-                          <option value="">请选择车站</option>
-                          {(lines.find((l) => l.id === connFromLineId)?.stationIds || []).map((sid) => (
-                            <option key={sid} value={sid}>
-                              {stationMap.get(sid)?.name || sid}
-                            </option>
-                          ))}
-                        </select>
+                          placeholder={isEn ? 'Select station' : '请选择车站'}
+                          ariaLabel={isEn ? 'From Station' : '引出车站'}
+                          onChange={(v) => setConnFromStationId(v)}
+                          options={(lines.find((l) => l.id === connFromLineId)?.stationIds || []).map((sid) => ({
+                            value: sid,
+                            label: stationMap.get(sid)?.name || sid
+                          }))}
+                        />
                       </div>
                     </div>
 
                     <div className="pro-field-row">
                       <div className="pro-field">
-                        <label>接入线路</label>
-                        <select
-                          className="pro-select"
+                        <label>{isEn ? 'To Line' : '接入线路'}</label>
+                        <ProSelect
                           value={connToLineId}
-                          onChange={(e) => {
-                            setConnToLineId(e.target.value);
-                            const l = lines.find((item) => item.id === e.target.value);
+                          ariaLabel={isEn ? 'To Line' : '接入线路'}
+                          onChange={(v) => {
+                            setConnToLineId(v);
+                            const l = lines.find((item) => item.id === v);
                             setConnToStationId(l?.stationIds[0] || '');
                           }}
-                        >
-                          {lines.map((l) => (
-                            <option key={l.id} value={l.id}>
-                              {l.name}
-                            </option>
-                          ))}
-                        </select>
+                          options={lines.map((l) => ({ value: l.id, label: l.name }))}
+                        />
                       </div>
                       <div className="pro-field">
-                        <label>接入车站</label>
-                        <select
-                          className="pro-select"
+                        <label>{isEn ? 'To Station' : '接入车站'}</label>
+                        <ProSelect
                           value={connToStationId}
-                          onChange={(e) => setConnToStationId(e.target.value)}
-                        >
-                          <option value="">请选择车站</option>
-                          {(lines.find((l) => l.id === connToLineId)?.stationIds || []).map((sid) => (
-                            <option key={sid} value={sid}>
-                              {stationMap.get(sid)?.name || sid}
-                            </option>
-                          ))}
-                        </select>
+                          placeholder={isEn ? 'Select station' : '请选择车站'}
+                          ariaLabel={isEn ? 'To Station' : '接入车站'}
+                          onChange={(v) => setConnToStationId(v)}
+                          options={(lines.find((l) => l.id === connToLineId)?.stationIds || []).map((sid) => ({
+                            value: sid,
+                            label: stationMap.get(sid)?.name || sid
+                          }))}
+                        />
                       </div>
                     </div>
 
                     <div className="pro-field-row">
                       <div className="pro-field">
-                        <label>轨道长度</label>
+                        <label>{isEn ? 'Track Length' : '轨道长度'}</label>
                         <ProNumberInput
                           value={connDistanceM}
                           min={15}
                           max={30000}
-                          unitSuffix="米"
+                          unitSuffix={isEn ? 'm' : '米'}
                           onChange={setConnDistanceM}
                         />
                       </div>
                       <div className="pro-field">
-                        <label>连接限速</label>
+                        <label>{isEn ? 'Speed Limit' : '连接限速'}</label>
                         <ProNumberInput
                           value={connSpeedKmh}
                           min={15}
@@ -3005,14 +3345,18 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       className="pro-btn pro-btn--primary"
                       onClick={handleCreateCustomConnection}
                     >
-                      + 添加轨行连接
+                      {isEn ? '+ Add Track Connection' : '+ 添加轨行连接'}
                     </button>
                   </div>
 
                   {reconciledState.proOps.trackConnections.length > 0 && (
                     <div className="pro-card">
                       <div className="pro-card__title">
-                        <span>已启用连接（{reconciledState.proOps.trackConnections.length}）</span>
+                        <span>
+                          {isEn
+                            ? `Active Connections (${reconciledState.proOps.trackConnections.length})`
+                            : `已启用连接（${reconciledState.proOps.trackConnections.length}）`}
+                        </span>
                       </div>
                       {reconciledState.proOps.trackConnections.map((conn) => {
                         const isBroken = reconciledState.brokenConnectionIds.has(conn.id);
@@ -3030,8 +3374,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 }}
                               >
                                 {isBroken
-                                  ? '两端车站已变动'
-                                  : `${conn.distanceMeters}m · 限速 ${conn.speedLimitKmh}km/h`}
+                                  ? isEn
+                                    ? 'Endpoints changed'
+                                    : '两端车站已变动'
+                                  : isEn
+                                    ? `${conn.distanceMeters}m · max ${conn.speedLimitKmh} km/h`
+                                    : `${conn.distanceMeters}m · 限速 ${conn.speedLimitKmh}km/h`}
                               </span>
                             </div>
                             <button
@@ -3044,7 +3392,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 }))
                               }
                             >
-                              移除
+                              {isEn ? 'Remove' : '移除'}
                             </button>
                           </div>
                         );
@@ -3064,15 +3412,26 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     rulerMode && stageHost
       ? createPortal(
           <div className="pro-stage-top-hud">
-            <span style={{ fontWeight: 700, color: 'var(--color-primary-600)' }}>两点标尺校准：</span>
-            {rulerStations.length === 0 && <span>请依次在画布上点击两座车站（1/2）</span>}
+            <span style={{ fontWeight: 700, color: 'var(--color-primary-600)' }}>
+              {isEn ? '2-Point Ruler: ' : '两点标尺校准：'}
+            </span>
+            {rulerStations.length === 0 && (
+              <span>
+                {isEn ? 'Click two stations on the canvas (1/2)' : '请依次在画布上点击两座车站（1/2）'}
+              </span>
+            )}
             {rulerStations.length === 1 && (
-              <span>已选点 A「{rulerStations[0].name}」，请点击点 B 车站（2/2）</span>
+              <span>
+                {isEn
+                  ? `Point A "${rulerStations[0].name}" selected; click point B (2/2)`
+                  : `已选点 A「${rulerStations[0].name}」，请点击点 B 车站（2/2）`}
+              </span>
             )}
             {rulerStations.length === 2 && (
               <>
                 <span>
-                  {rulerStations[0].name} → {rulerStations[1].name} 实际距离：
+                  {rulerStations[0].name} → {rulerStations[1].name}{' '}
+                  {isEn ? 'distance:' : '实际距离：'}
                 </span>
                 <ProNumberInput
                   value={rulerKmVal}
@@ -3088,7 +3447,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   className="pro-btn pro-btn--primary pro-btn--sm"
                   onClick={handleApplyRulerCalibration}
                 >
-                  确认校准
+                  {isEn ? 'Apply Scale' : '确认校准'}
                 </button>
               </>
             )}
@@ -3100,7 +3459,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 setRulerStations([]);
               }}
             >
-              取消
+              {isEn ? 'Cancel' : '取消'}
             </button>
           </div>,
           stageHost
@@ -3117,7 +3476,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           {!dockCollapsed && (
             <div
               className="pro-strip-dock__resizer"
-              title="上下拖拽调节运营面板高度"
+              title={isEn ? 'Drag vertically to resize operations panel' : '上下拖拽调节运营面板高度'}
               onPointerDown={handleStartResizeDock}
             />
           )}
@@ -3126,25 +3485,24 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             <div className="pro-strip-dock__bar-left">
               <ElasticCapsuleTabs
                 size="sm"
-                ariaLabel="底部看板视图切换"
+                ariaLabel={isEn ? 'Bottom panel view' : '底部看板视图切换'}
                 value={bottomView}
                 onChange={(v) => {
                   setBottomView(v);
                   if (dockCollapsed) setDockCollapsed(false);
                 }}
                 options={[
-                  { value: 'strip', label: '导乘图' },
-                  { value: 'marey', label: '运行图' }
+                  { value: 'strip', label: isEn ? 'Service Map' : '导乘图' },
+                  { value: 'marey', label: isEn ? 'Timetable' : '运行图' }
                 ]}
               />
 
               {!dockCollapsed && bottomView === 'strip' && (
-                <select
-                  className="pro-select"
-                  style={{ width: 'auto', height: 28 }}
+                <ProSelect
+                  dock
                   value={axisMode === 'pattern' ? '__pattern__' : corridorLineId}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  ariaLabel={isEn ? 'Corridor axis' : '导乘图走廊轴'}
+                  onChange={(val) => {
                     if (val === '__pattern__') {
                       setAxisMode('pattern');
                     } else {
@@ -3152,61 +3510,83 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       setCorridorLineId(val);
                     }
                   }}
-                >
-                  {lines.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      全拓扑走廊：{l.name}
-                    </option>
-                  ))}
-                  {activePattern ? (
-                    <option value="__pattern__">交路全程轴：「{activePattern.name}」</option>
-                  ) : null}
-                </select>
+                  options={[
+                    ...lines.map((l) => ({
+                      value: l.id,
+                      label: isEn ? `Corridor: ${l.name}` : `全拓扑走廊：${l.name}`
+                    })),
+                    ...(activePattern
+                      ? [
+                          {
+                            value: '__pattern__',
+                            label: isEn
+                              ? `Pattern axis: ${activePattern.name}`
+                              : `交路全程轴：「${activePattern.name}」`
+                          }
+                        ]
+                      : [])
+                  ]}
+                />
               )}
 
               {!dockCollapsed && bottomView === 'marey' && (
                 <>
-                  <select
-                    className="pro-select"
-                    style={{ width: 'auto', height: 28 }}
+                  <ProSelect
+                    dock
                     value={corridorLineId}
-                    onChange={(e) => {
-                      setCorridorLineId(e.target.value);
+                    ariaLabel={isEn ? 'Timetable corridor' : '运行图走廊'}
+                    onChange={(val) => {
+                      setCorridorLineId(val);
                       setMareySubCorridorId('');
                     }}
-                  >
-                    {lines.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        走廊：{l.name}
-                      </option>
-                    ))}
-                  </select>
+                    options={lines.map((l) => ({
+                      value: l.id,
+                      label: isEn ? `Corridor: ${l.name}` : `走廊：${l.name}`
+                    }))}
+                  />
 
                   {mareyModel.subCorridors.length > 1 && (
-                    <select
-                      className="pro-select"
-                      style={{ width: 'auto', height: 28 }}
+                    <ProSelect
+                      dock
+                      searchable={false}
                       value={mareyModel.activeSubCorridorId}
-                      onChange={(e) => setMareySubCorridorId(e.target.value)}
-                    >
-                      {mareyModel.subCorridors.map((sc) => (
-                        <option key={sc.id} value={sc.id}>
-                          {sc.label}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel={isEn ? 'Sub-corridor' : '子走廊选择'}
+                      onChange={(val) => setMareySubCorridorId(val)}
+                      options={mareyModel.subCorridors.map((sc) => ({
+                        value: sc.id,
+                        label: sc.label
+                      }))}
+                    />
                   )}
 
                   {!isMobileCompact && (
                     <ElasticCapsuleTabs
                       size="sm"
-                      ariaLabel="运行图上下行筛选"
+                      ariaLabel={isEn ? 'Timetable direction filter' : '运行图上下行筛选'}
                       value={mareyDirection}
                       onChange={setMareyDirection}
                       options={[
-                        { value: 'both', label: '双向' },
-                        { value: 'up', label: mareyModel.isClosedLoop ? '顺向(内环)' : '上行' },
-                        { value: 'down', label: mareyModel.isClosedLoop ? '逆向(外环)' : '下行' }
+                        { value: 'both', label: isEn ? 'Both' : '双向' },
+                        {
+                          value: 'up',
+                          label: mareyModel.isClosedLoop
+                            ? isEn
+                              ? 'Inner (CW)'
+                              : '顺向(内环)'
+                            : isEn
+                              ? 'Up'
+                              : '上行'
+                        },
+                        {
+                          value: 'down',
+                          label: mareyModel.isClosedLoop
+                            ? isEn
+                              ? 'Outer (CCW)'
+                              : '逆向(外环)'
+                            : isEn
+                              ? 'Down'
+                              : '下行'
+                        }
                       ]}
                     />
                   )}
@@ -3215,18 +3595,23 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     type="button"
                     className="pro-btn pro-btn--sm"
                     onClick={() => setMareyZoomX((z) => (z >= 2.5 ? 1 : Math.round((z + 0.75) * 100) / 100))}
-                    title="切换时间横轴缩放倍率"
+                    title={isEn ? 'Cycle time-axis horizontal zoom' : '切换时间横轴缩放倍率'}
                   >
-                    {mareyZoomX}x 展开
+                    {mareyZoomX}x {isEn ? 'Zoom' : '展开'}
                   </button>
 
                   {corridorCapacitySummary && corridorCapacitySummary.maxTph > 0 && (
                     <span
                       className={`pro-kpi-chip${corridorCapacitySummary.overCap ? ' pro-kpi-chip--conflict' : ''}`}
-                      title={`信号最小追踪上限约 ${corridorCapacitySummary.signalMax} 对/h`}
+                      title={
+                        isEn
+                          ? `Minimum signaling headway cap ~${corridorCapacitySummary.signalMax} tph`
+                          : `信号最小追踪上限约 ${corridorCapacitySummary.signalMax} 对/h`
+                      }
                     >
-                      峰值 {corridorCapacitySummary.maxTph} 对/h ·{' '}
-                      {(corridorCapacitySummary.maxPphpd / 10000).toFixed(2)} 万人/h
+                      {isEn
+                        ? `Peak ${corridorCapacitySummary.maxTph} tph · ${(corridorCapacitySummary.maxPphpd / 1000).toFixed(1)}k pphpd`
+                        : `峰值 ${corridorCapacitySummary.maxTph} 对/h · ${(corridorCapacitySummary.maxPphpd / 10000).toFixed(2)} 万人/h`}
                     </span>
                   )}
 
@@ -3236,16 +3621,22 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       title={mareyModel.bottlenecks.map((b) => b.summary).join('\n')}
                       onClick={() => handleAutoResolveCorridor(corridorLineId)}
                     >
-                      瓶颈 {mareyModel.bottlenecks.length} 站（涉 {mareyModel.markers.filter((m) => m.kind === 'conflict').length} 车次）· 一键配越行错峰
+                      {isEn
+                        ? `${mareyModel.bottlenecks.length} bottleneck(s) (${mareyModel.markers.filter((m) => m.kind === 'conflict').length} conflicts) · Auto-fix`
+                        : `瓶颈 ${mareyModel.bottlenecks.length} 站（涉 ${mareyModel.markers.filter((m) => m.kind === 'conflict').length} 车次）· 一键配越行错峰`}
                     </span>
                   ) : mareyModel.threads.length > 0 ? (
                     <span className="pro-kpi-chip pro-kpi-chip--ok">
-                      本线零冲突
+                      {isEn ? 'Zero conflicts' : '本线零冲突'}
                       {mareyModel.markers.filter((m) => m.kind === 'overtake').length > 0
-                        ? ` · 自动待避 ${mareyModel.markers.filter((m) => m.kind === 'overtake').length} 次`
+                        ? isEn
+                          ? ` · ${mareyModel.markers.filter((m) => m.kind === 'overtake').length} hold(s)`
+                          : ` · 自动待避 ${mareyModel.markers.filter((m) => m.kind === 'overtake').length} 次`
                         : ''}
                       {mareyModel.markers.filter((m) => m.kind === 'lane_overtake').length > 0
-                        ? ` · 复复线分轨越行 ${mareyModel.markers.filter((m) => m.kind === 'lane_overtake').length} 次`
+                        ? isEn
+                          ? ` · ${mareyModel.markers.filter((m) => m.kind === 'lane_overtake').length} quad pass(es)`
+                          : ` · 复复线分轨越行 ${mareyModel.markers.filter((m) => m.kind === 'lane_overtake').length} 次`
                         : ''}
                     </span>
                   ) : null}
@@ -3266,7 +3657,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       });
                     }}
                   >
-                    {isPlaying ? '暂停' : '发车回放'}
+                    {isPlaying ? (isEn ? 'Pause' : '暂停') : isEn ? 'Simulate' : '发车回放'}
                   </button>
                   <span className="pro-playback-pill__clock">
                     {formatClockSec(simTimeSec, true)}
@@ -3276,7 +3667,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     className="pro-btn pro-btn--sm"
                     style={{ padding: '2px 6px' }}
                     onClick={() => setPlaybackSpeedIdx((idx) => (idx + 1) % PLAYBACK_SPEEDS.length)}
-                    title="切换列车动态仿真倍速"
+                    title={isEn ? 'Cycle live simulation playback speed' : '切换列车动态仿真倍速'}
                   >
                     {playbackSpeed}x
                   </button>
@@ -3290,14 +3681,14 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     className="pro-btn pro-btn--sm"
                     onClick={() => void handleExportCurrentBottomSvg()}
                   >
-                    导出 SVG
+                    {isEn ? 'Export SVG' : '导出 SVG'}
                   </button>
                   <button
                     type="button"
                     className="pro-btn pro-btn--sm"
                     onClick={() => void handleExportCurrentBottomPng()}
                   >
-                    导出 PNG
+                    {isEn ? 'Export PNG' : '导出 PNG'}
                   </button>
                 </>
               )}
@@ -3307,7 +3698,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   className="pro-btn pro-btn--primary pro-btn--sm"
                   onClick={onExitProMode}
                 >
-                  返回绘图
+                  {isEn ? 'Back to Studio' : '返回绘图'}
                 </button>
               )}
               <button
@@ -3315,7 +3706,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 className="pro-btn pro-btn--sm"
                 onClick={() => setDockCollapsed((c) => !c)}
               >
-                {dockCollapsed ? '展开面板' : '收起'}
+                {dockCollapsed ? (isEn ? 'Expand' : '展开面板') : isEn ? 'Collapse' : '收起'}
               </button>
             </div>
           </div>
@@ -3327,6 +3718,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   model={mareyModel}
                   zoomX={mareyZoomX}
                   isDark={mapSettings.canvasTheme === 'dark'}
+                  language={language}
                   simTimeSec={simTimeSec}
                   selectedPatternId={selectedPatternId}
                   onSelectPattern={(pid) => setSelectedPatternId(pid)}
@@ -3340,7 +3732,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 />
               ) : diagramModel.columns.length === 0 ? (
                 <div className="pro-card__hint" style={{ padding: '12px 4px' }}>
-                  当前走廊暂无车站，请先在线网绘制模式绘制线路与车站。
+                  {isEn
+                    ? 'No stations on this corridor yet. Draw lines and stations in Studio first.'
+                    : '当前走廊暂无车站，请先在线网绘制模式绘制线路与车站。'}
                 </div>
               ) : (
                 <div className="pro-strip-matrix">
@@ -3396,18 +3790,18 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                 <span
                                   className="pro-strip-transfer-dot"
                                   style={{ background: '#475569' }}
-                                  title="具备折返线"
+                                  title={isEn ? 'Has turnback track' : '具备折返线'}
                                 >
-                                  折
+                                  {isEn ? 'T' : '折'}
                                 </span>
                               ) : null}
                               {col.hasPassingTrack ? (
                                 <span
                                   className="pro-strip-transfer-dot"
                                   style={{ background: '#0284c7' }}
-                                  title="具备越行线"
+                                  title={isEn ? 'Has passing track' : '具备越行线'}
                                 >
-                                  越
+                                  {isEn ? 'P' : '越'}
                                 </span>
                               ) : null}
                             </div>
@@ -3431,14 +3825,18 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                         gap: 8
                       }}
                     >
-                      <span>尚未给本走廊编排运行交路（普通车 / 快车 / 跨线车）</span>
+                      <span>
+                        {isEn
+                          ? 'No service patterns configured for this corridor yet (Local / Express / Through)'
+                          : '尚未给本走廊编排运行交路（普通车 / 快车 / 跨线车）'}
+                      </span>
                       {!isMobileCompact && lines.length > 0 ? (
                         <button
                           type="button"
                           className="pro-btn pro-btn--primary pro-btn--sm"
                           onClick={handleBootstrapAllLinesLocal}
                         >
-                          一键生成基准交路
+                          {isEn ? 'Generate Base Local Patterns' : '一键生成基准交路'}
                         </button>
                       ) : null}
                     </div>
@@ -3485,16 +3883,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                               }}
                             >
                               {isBroken ? (
-                                <span>断链待修复</span>
+                                <span>{isEn ? 'Broken' : '断链待修复'}</span>
                               ) : (
                                 <>
                                   <span>
-                                    每 {(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')} 分 ·{' '}
-                                    {(kin.oneWayTravelSec / 60).toFixed(1)} 分
+                                    {isEn
+                                      ? `Every ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')}m · ${(kin.oneWayTravelSec / 60).toFixed(1)} min`
+                                      : `每 ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')} 分 · ${(kin.oneWayTravelSec / 60).toFixed(1)} 分`}
                                   </span>
                                   {row.savedMinutesVsLocal ? (
                                     <span className="pro-status-tag pro-status-tag--saved">
-                                      省 {row.savedMinutesVsLocal} 分
+                                      {isEn
+                                        ? `-${row.savedMinutesVsLocal}m`
+                                        : `省 ${row.savedMinutesVsLocal} 分`}
                                     </span>
                                   ) : null}
                                 </>
@@ -3545,9 +3946,13 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                                     style={{ color: p.color }}
                                     title={
                                       cell.kind === 'pass'
-                                        ? `越站直通（通过速度 ${cell.passSpeedKmh || 0} km/h）`
+                                        ? isEn
+                                          ? `Pass non-stop (${cell.passSpeedKmh || 0} km/h)`
+                                          : `越站直通（通过速度 ${cell.passSpeedKmh || 0} km/h）`
                                         : cell.kind === 'stop'
-                                          ? `停靠站（+${cell.arrivalMin ?? 0} 分）`
+                                          ? isEn
+                                            ? `Stop (+${cell.arrivalMin ?? 0} min)`
+                                            : `停靠站（+${cell.arrivalMin ?? 0} 分）`
                                           : undefined
                                     }
                                   >
@@ -3589,75 +3994,71 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
       <Modal
         open={shortTurnModalOpen}
-        title="新建区间 / 环行交路"
-        okText="创建交路"
-        cancelText="取消"
+        title={isEn ? 'New Short-Turn / Loop Pattern' : '新建区间 / 环行交路'}
+        okText={isEn ? 'Create Pattern' : '创建交路'}
+        cancelText={isEn ? 'Cancel' : '取消'}
         onCancel={() => setShortTurnModalOpen(false)}
         onOk={handleConfirmShortTurn}
         destroyOnClose
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 8 }}>
           <div className="pro-field">
-            <label>所属物理线路</label>
-            <select
-              className="pro-select"
+            <label>{isEn ? 'Physical Line' : '所属物理线路'}</label>
+            <ProSelect
               value={targetLineId}
-              onChange={(e) => {
-                const lid = e.target.value;
+              ariaLabel={isEn ? 'Physical Line' : '所属物理线路'}
+              onChange={(lid) => {
                 setTargetLineId(lid);
                 const l = lines.find((item) => item.id === lid);
                 setStStartId(l?.stationIds[0] || '');
                 setStEndId(l?.stationIds[l.stationIds.length - 1] || '');
               }}
-            >
-              {lines.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
+              options={lines.map((l) => ({ value: l.id, label: l.name }))}
+            />
           </div>
           <div className="pro-field-row">
             <div className="pro-field">
-              <label>折返起点站（环线可选同站绕圈）</label>
-              <select
-                className="pro-select"
+              <label>
+                {isEn
+                  ? 'Origin Turnback (same station for loop)'
+                  : '折返起点站（环线可选同站绕圈）'}
+              </label>
+              <ProSelect
                 value={stStartId}
-                onChange={(e) => setStStartId(e.target.value)}
-              >
-                {(lines.find((l) => l.id === targetLineId)?.stationIds || []).map((sid) => (
-                  <option key={sid} value={sid}>
-                    {stationMap.get(sid)?.name || sid}
-                  </option>
-                ))}
-              </select>
+                ariaLabel={isEn ? 'Origin Turnback' : '折返起点站'}
+                onChange={(v) => setStStartId(v)}
+                options={(lines.find((l) => l.id === targetLineId)?.stationIds || []).map((sid) => ({
+                  value: sid,
+                  label: stationMap.get(sid)?.name || sid
+                }))}
+              />
             </div>
             <div className="pro-field">
-              <label>折返终点站</label>
-              <select
-                className="pro-select"
+              <label>{isEn ? 'Terminus Turnback' : '折返终点站'}</label>
+              <ProSelect
                 value={stEndId}
-                onChange={(e) => setStEndId(e.target.value)}
-              >
-                {(lines.find((l) => l.id === targetLineId)?.stationIds || []).map((sid) => (
-                  <option key={sid} value={sid}>
-                    {stationMap.get(sid)?.name || sid}
-                  </option>
-                ))}
-              </select>
+                ariaLabel={isEn ? 'Terminus Turnback' : '折返终点站'}
+                onChange={(v) => setStEndId(v)}
+                options={(lines.find((l) => l.id === targetLineId)?.stationIds || []).map((sid) => ({
+                  value: sid,
+                  label: stationMap.get(sid)?.name || sid
+                }))}
+              />
             </div>
           </div>
           <div className="pro-card__hint">
-            创建后将自动为所选起止车站标记「具备折返配线」。
+            {isEn
+              ? 'Selected endpoints will automatically be enabled with turnback capability.'
+              : '创建后将自动为所选起止车站标记「具备折返配线」。'}
           </div>
         </div>
       </Modal>
 
       <Modal
         open={throughModalOpen}
-        title="新建多段直通交路"
-        okText="创建交路"
-        cancelText="取消"
+        title={isEn ? 'New Multi-Segment / Through-Service Pattern' : '新建多段直通交路'}
+        okText={isEn ? 'Create Pattern' : '创建交路'}
+        cancelText={isEn ? 'Cancel' : '取消'}
         width={640}
         onCancel={() => setThroughModalOpen(false)}
         onOk={handleConfirmThroughPattern}
@@ -3666,8 +4067,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 6 }}>
           <div className="pro-card__hint">
-            若干段串联：每段在一条线上运行、车种与停站各自设定。换线必须经由「跨线连接」页启用的道岔 / 联络线；
-            同线相接表示在该站变更车种（如 特急 → 急行 → 各停）。
+            {isEn
+              ? 'Chain multiple segments across lines or tiers. Changing lines requires an active track junction/link under Connections; continuing on the same line switches service tier mid-route (e.g. Ltd Exp → Express → Local).'
+              : '若干段串联：每段在一条线上运行、车种与停站各自设定。换线必须经由「跨线连接」页启用的道岔 / 联络线；同线相接表示在该站变更车种（如 特急 → 急行 → 各停）。'}
           </div>
           {thSegments.map((seg, k) => {
             const segLine = lines.find((l) => l.id === seg.lineId);
@@ -3678,7 +4080,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
               <div key={`th_seg_${k}`} className="pro-segment-draft">
                 <div className="pro-segment-draft__head">
                   <span className="pro-code-pill" style={{ background: '#7c3aed' }}>
-                    第 {k + 1} 段
+                    {isEn ? `Seg ${k + 1}` : `第 ${k + 1} 段`}
                   </span>
                   <span className="pro-segment-draft__line" style={{ color: segLine?.color }}>
                     {segLine?.name || seg.lineId}
@@ -3690,86 +4092,80 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                       style={{ marginLeft: 'auto' }}
                       onClick={() => setThSegments((prev) => prev.slice(0, -1))}
                     >
-                      删除此段
+                      {isEn ? 'Delete Segment' : '删除此段'}
                     </button>
                   )}
                 </div>
                 {k === 0 ? (
                   <div className="pro-field">
-                    <label>线路</label>
-                    <select
-                      className="pro-select"
+                    <label>{isEn ? 'Line' : '线路'}</label>
+                    <ProSelect
                       value={seg.lineId}
-                      onChange={(e) => {
-                        const lid = e.target.value;
+                      ariaLabel={isEn ? 'Segment 1 Line' : '第 1 段线路'}
+                      onChange={(lid) => {
                         const l = lines.find((item) => item.id === lid);
                         const from = l?.stationIds[0] || '';
                         patchThroughSegment(0, { lineId: lid, fromStationId: from, toStationId: farthestLineEnd(lid, from) });
                       }}
-                    >
-                      {lines.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={lines.map((l) => ({ value: l.id, label: l.name }))}
+                    />
                   </div>
                 ) : (
                   <div className="pro-field">
-                    <label>接续方式</label>
-                    <select
-                      className="pro-select"
+                    <label>{isEn ? 'Continuation' : '接续方式'}</label>
+                    <ProSelect
                       value={isSameLine ? '__same__' : seg.viaConnectionId}
-                      onChange={(e) => setThroughSegmentVia(k, e.target.value)}
-                    >
-                      <option value="__same__">
-                        同线变更车种（在「{stationMap.get(prevSeg!.toStationId)?.name || prevSeg!.toStationId}」）
-                      </option>
-                      {viaOptions.map((opt) => (
-                        <option key={opt.conn.id} value={opt.conn.id}>
-                          经 {opt.conn.name} → {lines.find((l) => l.id === opt.lineId)?.name || opt.lineId}
-                        </option>
-                      ))}
-                    </select>
+                      searchable={false}
+                      ariaLabel={isEn ? 'Segment Continuation' : '接续方式'}
+                      onChange={(v) => setThroughSegmentVia(k, v)}
+                      options={[
+                        {
+                          value: '__same__',
+                          label: isEn
+                            ? `Same-line tier change at "${stationMap.get(prevSeg!.toStationId)?.name || prevSeg!.toStationId}"`
+                            : `同线变更车种（在「${stationMap.get(prevSeg!.toStationId)?.name || prevSeg!.toStationId}」）`
+                        },
+                        ...viaOptions.map((opt) => ({
+                          value: opt.conn.id,
+                          label: `${isEn ? 'Via ' : '经 '}${opt.conn.name} → ${lines.find((l) => l.id === opt.lineId)?.name || opt.lineId}`
+                        }))
+                      ]}
+                    />
                   </div>
                 )}
                 <div className="pro-field-row">
                   <div className="pro-field">
-                    <label>起点站</label>
+                    <label>{isEn ? 'Origin Station' : '起点站'}</label>
                     {k === 0 ? (
-                      <select
-                        className="pro-select"
+                      <ProSelect
                         value={seg.fromStationId}
-                        onChange={(e) => patchThroughSegment(0, { fromStationId: e.target.value })}
-                      >
-                        {(segLine?.stationIds || []).map((sid) => (
-                          <option key={sid} value={sid}>
-                            {stationMap.get(sid)?.name || sid}
-                          </option>
-                        ))}
-                      </select>
+                        ariaLabel={isEn ? 'Origin Station' : '起点站'}
+                        onChange={(v) => patchThroughSegment(0, { fromStationId: v })}
+                        options={(segLine?.stationIds || []).map((sid) => ({
+                          value: sid,
+                          label: stationMap.get(sid)?.name || sid
+                        }))}
+                      />
                     ) : (
                       <div className="pro-input pro-input--readonly">{stationMap.get(seg.fromStationId)?.name || seg.fromStationId}</div>
                     )}
                   </div>
                   <div className="pro-field">
-                    <label>终点站</label>
-                    <select
-                      className="pro-select"
+                    <label>{isEn ? 'Destination Station' : '终点站'}</label>
+                    <ProSelect
                       value={seg.toStationId}
-                      onChange={(e) => patchThroughSegment(k, { toStationId: e.target.value })}
-                    >
-                      {(segLine?.stationIds || []).map((sid) => (
-                        <option key={sid} value={sid}>
-                          {stationMap.get(sid)?.name || sid}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel={isEn ? 'Destination Station' : '终点站'}
+                      onChange={(v) => patchThroughSegment(k, { toStationId: v })}
+                      options={(segLine?.stationIds || []).map((sid) => ({
+                        value: sid,
+                        label: stationMap.get(sid)?.name || sid
+                      }))}
+                    />
                   </div>
                 </div>
                 <div className="pro-field-row pro-field-row--3">
                   <div className="pro-field">
-                    <label>车种名</label>
+                    <label>{isEn ? 'Tier Code' : '车种名'}</label>
                     <input
                       className="pro-input"
                       maxLength={8}
@@ -3778,37 +4174,38 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                     />
                   </div>
                   <div className="pro-field">
-                    <label>车种类别</label>
-                    <select
-                      className="pro-select"
+                    <label>{isEn ? 'Service Category' : '车种类别'}</label>
+                    <ProSelect
                       value={seg.category}
-                      onChange={(e) => patchThroughSegment(k, { category: e.target.value as ProServiceCategory })}
-                    >
-                      {SERVICE_CATEGORY_ORDER.map((c) => (
-                        <option key={c} value={c}>
-                          {SERVICE_CATEGORY_LABEL[c]}
-                        </option>
-                      ))}
-                    </select>
+                      searchable={false}
+                      ariaLabel={isEn ? 'Service Category' : '车种类别'}
+                      onChange={(v) => patchThroughSegment(k, { category: v as ProServiceCategory })}
+                      options={SERVICE_CATEGORY_ORDER.map((c) => ({
+                        value: c,
+                        label: getServiceCategoryLabel(c, language)
+                      }))}
+                    />
                   </div>
                   <div className="pro-field">
-                    <label>停站</label>
-                    <select
-                      className="pro-select"
+                    <label>{isEn ? 'Stopping Pattern' : '停站'}</label>
+                    <ProSelect
                       value={seg.stopRule}
-                      onChange={(e) => patchThroughSegment(k, { stopRule: e.target.value as ThroughDraftSegment['stopRule'] })}
-                    >
-                      <option value="all">站站停</option>
-                      <option value="major">只停换乘站</option>
-                      <option value="ends">只停本段终点</option>
-                    </select>
+                      searchable={false}
+                      ariaLabel={isEn ? 'Stopping Pattern' : '停站'}
+                      onChange={(v) => patchThroughSegment(k, { stopRule: v as ThroughDraftSegment['stopRule'] })}
+                      options={[
+                        { value: 'all', label: isEn ? 'All stops' : '站站停' },
+                        { value: 'major', label: isEn ? 'Transfers only' : '只停换乘站' },
+                        { value: 'ends', label: isEn ? 'Segment end only' : '只停本段终点' }
+                      ]}
+                    />
                   </div>
                 </div>
               </div>
             );
           })}
           <button type="button" className="pro-btn pro-btn--sm" onClick={appendThroughSegment}>
-            + 追加一段
+            {isEn ? '+ Add Segment' : '+ 追加一段'}
           </button>
           {throughDraftCheck.issues.length > 0 ? (
             <div className="pro-card__hint" style={{ color: '#b45309' }}>
@@ -3818,8 +4215,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             </div>
           ) : (
             <div className="pro-card__hint">
-              共 {throughDraftCheck.routeSteps.filter((st) => st.kind === 'section').length} 个区间、
-              {throughDraftCheck.routeSteps.filter((st) => st.kind === 'connection').length} 处跨线连接。创建后可在交路卡片里逐站改停站、改各段车种。
+              {isEn
+                ? `${throughDraftCheck.routeSteps.filter((st) => st.kind === 'section').length} sections, ${throughDraftCheck.routeSteps.filter((st) => st.kind === 'connection').length} track link(s). You can fine-tune stops and segment tiers after creating.`
+                : `共 ${throughDraftCheck.routeSteps.filter((st) => st.kind === 'section').length} 个区间、${throughDraftCheck.routeSteps.filter((st) => st.kind === 'connection').length} 处跨线连接。创建后可在交路卡片里逐站改停站、改各段车种。`}
             </div>
           )}
         </div>

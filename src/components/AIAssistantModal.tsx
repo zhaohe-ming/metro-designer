@@ -58,6 +58,7 @@ interface AIAssistantModalProps {
   ) => Promise<AnalyzeResult>;
   onApply: (operations: AIOperation[]) => number;
   onCancel: () => void;
+  language?: 'zh-CN' | 'en-US';
 }
 
 const AUTO_APPLY_KEY = 'metro_ai_auto_apply';
@@ -68,16 +69,65 @@ interface StarterPrompt {
   prompt: string;
 }
 
+function formatAiBadgeForLanguage(badge: string | null, isEn: boolean): string | null {
+  if (!badge || !isEn) return badge;
+  return badge
+    .replace(/^自有 Key/, 'Custom Key')
+    .replace('硅基流动', 'SiliconCloud')
+    .replace('通义百炼', 'Bailian');
+}
+
+function formatLocalizedRelativeTime(ts: number, isEn: boolean): string {
+  if (!isEn) return formatRelativeTime(ts);
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h ago`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
 function buildContextualPrompts(
   lines: Line[],
   stations: Station[],
-  mapSettings?: MapSettings
+  mapSettings?: MapSettings,
+  isEn = false
 ): StarterPrompt[] {
   const isLightCity = mapSettings?.baseMap.mode === 'light-city';
   const defaultNamedCount = stations.filter((s) => isDefaultPlaceholderStationName(s.name)).length;
 
   if (lines.length === 0 || stations.length === 0) {
     if (isLightCity) {
+      if (isEn) {
+        return [
+          {
+            id: 'lc-blank-1',
+            color: '#2563eb',
+            prompt:
+              'Plan 3 cross-river trunk metro lines and 1 central loop following the rivers and districts on this light-city basemap'
+          },
+          {
+            id: 'lc-blank-2',
+            color: '#dc2626',
+            prompt:
+              'Create a red Line 1 and blue Line 2 intersecting downtown, plus a purple Line 4 loop connecting the outer districts'
+          },
+          {
+            id: 'lc-blank-3',
+            color: '#0891b2',
+            prompt: 'Add a cyan regional express line linking the outer new town, CBD, and International Airport'
+          },
+          {
+            id: 'lc-blank-4',
+            color: '#16a34a',
+            prompt: 'Switch to the bay harbor light-city template and plan a 3-line cross-bay transit network'
+          }
+        ];
+      }
       return [
         {
           id: 'lc-blank-1',
@@ -98,6 +148,31 @@ function buildContextualPrompts(
           id: 'lc-blank-4',
           color: '#16a34a',
           prompt: '切换到湾区海港轻城市模板，并规划 3 条跨海湾轨道线网'
+        }
+      ];
+    }
+    if (isEn) {
+      return [
+        {
+          id: 'blank-1',
+          color: '#dc2626',
+          prompt: 'Create a red Line 1 and blue Line 2 intersecting at Central Square, plus a purple Line 4 loop'
+        },
+        {
+          id: 'blank-2',
+          color: '#2563eb',
+          prompt:
+            'Design a 4-line backbone metro network for a mid-sized city (east-west, north-south, diagonal, and loop)'
+        },
+        {
+          id: 'blank-3',
+          color: '#0891b2',
+          prompt: 'Add an Airport Express (#0891b2) linking North Station, CBD, Expo Center, and International Airport'
+        },
+        {
+          id: 'blank-4',
+          color: '#16a34a',
+          prompt: 'Enable the confluence light-city basemap and generate 3 cross-river lines along both banks'
         }
       ];
     }
@@ -136,28 +211,36 @@ function buildContextualPrompts(
     prompts.push({
       id: 'auto-rename',
       color: '#7c3aed',
-      prompt: `为图上全部 ${defaultNamedCount} 座默认未命名站点按真实城市地标风格批量起名（换乘站起大气枢纽名）`
+      prompt: isEn
+        ? `Rename all ${defaultNamedCount} placeholder stations with realistic city landmark names (hub names for interchanges)`
+        : `为图上全部 ${defaultNamedCount} 座默认未命名站点按真实城市地标风格批量起名（换乘站起大气枢纽名）`
     });
   }
 
   prompts.push({
     id: 'loop-add',
     color: '#9333ea',
-    prompt: '围绕当前线网中心新建一条环线，自动与现有放射线交汇换乘'
+    prompt: isEn
+      ? 'Add a new loop line around the network center intersecting existing radial lines'
+      : '围绕当前线网中心新建一条环线，自动与现有放射线交汇换乘'
   });
 
   if (pivotStation) {
     prompts.push({
       id: 'branch',
       color: firstLine.color || '#2563eb',
-      prompt: `在「${firstLine.name}」的「${pivotStation.name}」分叉拉出一条 3 站支线`
+      prompt: isEn
+        ? `Branch a 3-station spur off "${firstLine.name}" at "${pivotStation.name}"`
+        : `在「${firstLine.name}」的「${pivotStation.name}」分叉拉出一条 3 站支线`
     });
   }
 
   prompts.push({
     id: 'ext',
     color: '#0891b2',
-    prompt: `将「${firstLine.name}」向终点方向继续延伸 3 个新站点`
+    prompt: isEn
+      ? `Extend "${firstLine.name}" by 3 new stations past its terminus`
+      : `将「${firstLine.name}」向终点方向继续延伸 3 个新站点`
   });
 
   return prompts.slice(0, 4);
@@ -210,8 +293,10 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
   onUndo,
   onAnalyzeStream,
   onApply,
-  onCancel
+  onCancel,
+  language = 'zh-CN'
 }) => {
+  const isEn = language === 'en-US';
   const [sessions, setSessions] = useState<AIConversationSession[]>(() => loadAISessions(userId));
   const [activeSession, setActiveSession] = useState<AIConversationSession>(() => {
     const existing = loadAISessions(userId).find((s) => s.mapKey === mapKey);
@@ -306,8 +391,8 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
   }, [open]);
 
   const starterPrompts = useMemo(
-    () => buildContextualPrompts(lines, stations, mapSettings),
-    [lines, stations, mapSettings]
+    () => buildContextualPrompts(lines, stations, mapSettings, isEn),
+    [lines, stations, mapSettings, isEn]
   );
 
   const handledExternalSeqRef = useRef<number>(0);
@@ -418,16 +503,23 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
         updatedAt: Date.now(),
         messages: prev.messages.map((m) => {
           if (m.id === assistantId && m.role === 'assistant') {
+            const count = result.operations.length;
             return {
               ...m,
               streaming: false,
               content:
                 result.explanation ||
-                (result.operations.length > 0
+                (count > 0
                   ? didAutoApply
-                    ? `已应用 ${result.operations.length} 项变更。`
-                    : `生成 ${result.operations.length} 项变更，确认后可应用到画布。`
-                  : '未解析出可执行的画布操作，请补充具体的线路或站点名称。'),
+                    ? isEn
+                      ? `Applied ${count} ${count === 1 ? 'change' : 'changes'}.`
+                      : `已应用 ${count} 项变更。`
+                    : isEn
+                      ? `Generated ${count} ${count === 1 ? 'change' : 'changes'}. Review and apply to canvas.`
+                      : `生成 ${count} 项变更，确认后可应用到画布。`
+                  : isEn
+                    ? 'No actionable map edits detected. Please specify line or station names.'
+                    : '未解析出可执行的画布操作，请补充具体的线路或站点名称。'),
               operations: result.operations,
               summaries: result.summaries,
               skippedCount: result.skippedCount,
@@ -440,7 +532,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
     } catch (e: any) {
       const aborted = e?.name === 'AbortError';
       if (!aborted) {
-        setError(e?.message || '响应失败，请重试');
+        setError(e?.message || (isEn ? 'Request failed. Please try again.' : '响应失败，请重试'));
       }
       setActiveSession((prev) => ({
         ...prev,
@@ -449,7 +541,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
           .map((m) => {
             if (m.id !== assistantId || m.role !== 'assistant') return m;
             if (aborted && m.content.trim()) {
-              return { ...m, streaming: false, content: `${m.content}\n\n（已停止）` };
+              return { ...m, streaming: false, content: `${m.content}\n\n${isEn ? '(Stopped)' : '（已停止）'}` };
             }
             return null;
           })
@@ -472,7 +564,9 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
     const count = onApply(target.operations);
     if (count > 0) {
       setLastAppliedMsgId(msgId);
-      message.success(`已应用 ${count} 项修改`);
+      message.success(
+        isEn ? `Applied ${count} ${count === 1 ? 'change' : 'changes'}` : `已应用 ${count} 项修改`
+      );
     }
     setActiveSession((prev) => ({
       ...prev,
@@ -494,7 +588,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
         m.id === msgId && m.role === 'assistant' ? { ...m, undone: true } : m
       )
     }));
-    message.info('已撤回此次修改');
+    message.info(isEn ? 'Changes undone' : '已撤回此次修改');
   };
 
   const handleDiscard = (msgId: string) => {
@@ -561,7 +655,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
     saveAISessions(userId, next);
     setActiveSession(createEmptyAISession(mapKey, mapName));
     setLastAppliedMsgId(null);
-    message.success('记录已清空');
+    message.success(isEn ? 'History cleared' : '记录已清空');
   };
 
   const commitSessionRename = (sessionId: string) => {
@@ -585,13 +679,15 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
 
   const copyText = (text: string) => {
     navigator.clipboard?.writeText(text).then(
-      () => message.success('已复制'),
+      () => message.success(isEn ? 'Copied' : '已复制'),
       () => {}
     );
   };
 
   const lastMessage = messages[messages.length - 1];
   const showNewChatAction = messages.length > 0 || Boolean(error);
+  const displayAiBadge = formatAiBadgeForLanguage(customAiBadge, isEn);
+  const displayMapName = mapName || (isEn ? 'Untitled map' : '未命名方案');
 
   return (
     <DraggableModal
@@ -599,17 +695,27 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
       title={
         <div className="metro-ai-header">
           <div className="metro-ai-header__brand">
-            <span className="metro-ai-header__title">AI 助手</span>
-            <span className="metro-ai-header__map-name" title={mapName || '未命名方案'}>
-              · {mapName || '未命名方案'}
+            <span className="metro-ai-header__title">{isEn ? 'AI Assistant' : 'AI 助手'}</span>
+            <span className="metro-ai-header__map-name" title={displayMapName}>
+              · {displayMapName}
             </span>
           </div>
 
           <div className="metro-ai-header__actions" onMouseDown={(e) => e.stopPropagation()}>
-            <Tooltip title={customAiBadge ? `当前使用本地自有密钥（${customAiBadge}），点击管理` : '配置自有 API Key（支持 DeepSeek / 硅基流动 / OpenAI 等）'}>
+            <Tooltip
+              title={
+                displayAiBadge
+                  ? isEn
+                    ? `Using local custom key (${displayAiBadge}) — click to manage`
+                    : `当前使用本地自有密钥（${displayAiBadge}），点击管理`
+                  : isEn
+                    ? 'Configure custom API key (DeepSeek, SiliconCloud, OpenAI, etc.)'
+                    : '配置自有 API Key（支持 DeepSeek / 硅基流动 / OpenAI 等）'
+              }
+            >
               <button
                 type="button"
-                aria-label="API 设置"
+                aria-label={isEn ? 'API Settings' : 'API 设置'}
                 onClick={() => setApiSettingsOpen(true)}
                 style={{
                   display: 'inline-flex',
@@ -627,13 +733,23 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                 }}
               >
                 <KeyOutlined style={{ fontSize: 12 }} />
-                <span>{customAiBadge || 'API 设置'}</span>
+                <span>{displayAiBadge || (isEn ? 'API Settings' : 'API 设置')}</span>
               </button>
             </Tooltip>
-            <Tooltip title={sessions.length > 0 ? `对话记录 (${sessions.length})` : '对话记录'}>
+            <Tooltip
+              title={
+                sessions.length > 0
+                  ? isEn
+                    ? `History (${sessions.length})`
+                    : `对话记录 (${sessions.length})`
+                  : isEn
+                    ? 'History'
+                    : '对话记录'
+              }
+            >
               <button
                 type="button"
-                aria-label="对话记录"
+                aria-label={isEn ? 'History' : '对话记录'}
                 className={`metro-ai-icon-btn${historyOpen ? ' is-active' : ''}`}
                 onClick={() => setHistoryOpen((prev) => !prev)}
               >
@@ -641,10 +757,10 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
               </button>
             </Tooltip>
             {showNewChatAction ? (
-              <Tooltip title="新对话">
+              <Tooltip title={isEn ? 'New chat' : '新对话'}>
                 <button
                   type="button"
-                  aria-label="新对话"
+                  aria-label={isEn ? 'New chat' : '新对话'}
                   className="metro-ai-icon-btn"
                   onClick={handleNewConversation}
                 >
@@ -662,17 +778,20 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
     >
       <div className={`metro-ai-shell${historyOpen ? ' has-sidebar' : ''}${isCompactEmpty ? ' is-compact' : ''}`}>
         {historyOpen ? (
-          <aside className="metro-ai-sidebar" aria-label="对话记录">
+          <aside className="metro-ai-sidebar" aria-label={isEn ? 'History' : '对话记录'}>
             <ElasticCapsuleTabs
               block
               size="sm"
               className="metro-ai-sidebar__elastic-tabs"
-              ariaLabel="对话记录范围"
+              ariaLabel={isEn ? 'History scope' : '对话记录范围'}
               value={historyScope}
               onChange={setHistoryScope}
               options={[
-                { value: 'current', label: `当前地图 (${currentMapSessionCount})` },
-                { value: 'all', label: `全部 (${sessions.length})` }
+                {
+                  value: 'current',
+                  label: isEn ? `This map (${currentMapSessionCount})` : `当前地图 (${currentMapSessionCount})`
+                },
+                { value: 'all', label: isEn ? `All (${sessions.length})` : `全部 (${sessions.length})` }
               ]}
             />
 
@@ -680,14 +799,21 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
               {filteredSessions.length === 0 ? (
                 <div className="metro-ai-sidebar__empty">
                   {historyScope === 'current' && sessions.length > 0
-                    ? '当前地图暂无记录，可切换到「全部」查看'
-                    : '暂无历史记录'}
+                    ? isEn
+                      ? 'No chats for this map yet. Switch to "All" to view others.'
+                      : '当前地图暂无记录，可切换到「全部」查看'
+                    : isEn
+                      ? 'No chat history yet'
+                      : '暂无历史记录'}
                 </div>
               ) : (
                 filteredSessions.map((session) => {
                   const isCurrent = session.id === activeSession.id;
                   const turnCount = session.messages.filter((m) => m.role === 'user').length;
                   const isRenaming = renamingSessionId === session.id;
+                  const displayTitle = isEn && session.title === '新对话' ? 'New chat' : session.title;
+                  const displaySessionMapName =
+                    isEn && session.mapName === '未命名方案' ? 'Untitled map' : session.mapName;
                   return (
                     <div
                       key={session.id}
@@ -708,17 +834,17 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                       ) : (
                         <>
                           <div className="metro-ai-session-item__top">
-                            <span className="metro-ai-session-item__title" title={session.title}>
-                              {session.title}
+                            <span className="metro-ai-session-item__title" title={displayTitle}>
+                              {displayTitle}
                             </span>
                             <span className="metro-ai-session-item__ops">
                               <button
                                 type="button"
-                                aria-label="重命名对话"
+                                aria-label={isEn ? 'Rename chat' : '重命名对话'}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setRenamingSessionId(session.id);
-                                  setRenamingValue(session.title);
+                                  setRenamingValue(displayTitle);
                                 }}
                               >
                                 <EditOutlined />
@@ -726,7 +852,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                               <button
                                 type="button"
                                 className="is-danger"
-                                aria-label="删除对话"
+                                aria-label={isEn ? 'Delete chat' : '删除对话'}
                                 onClick={(e) => handleDeleteSession(session.id, e)}
                               >
                                 <DeleteOutlined />
@@ -734,11 +860,13 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                             </span>
                           </div>
                           <div className="metro-ai-session-item__meta">
-                            <span>{formatRelativeTime(session.updatedAt)}</span>
-                            <span>· {turnCount} 轮</span>
-                            {historyScope === 'all' && session.mapName ? (
-                              <span className="metro-ai-session-item__map" title={session.mapName}>
-                                {session.mapName}
+                            <span>{formatLocalizedRelativeTime(session.updatedAt, isEn)}</span>
+                            <span>
+                              · {isEn ? `${turnCount} ${turnCount === 1 ? 'turn' : 'turns'}` : `${turnCount} 轮`}
+                            </span>
+                            {historyScope === 'all' && displaySessionMapName ? (
+                              <span className="metro-ai-session-item__map" title={displaySessionMapName}>
+                                {displaySessionMapName}
                               </span>
                             ) : null}
                           </div>
@@ -753,7 +881,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             {filteredSessions.length > 1 ? (
               <div className="metro-ai-sidebar__foot">
                 <button type="button" className="metro-ai-sidebar__clear" onClick={handleClearVisibleSessions}>
-                  <DeleteOutlined /> 清空记录
+                  <DeleteOutlined /> {isEn ? 'Clear history' : '清空记录'}
                 </button>
               </div>
             ) : null}
@@ -764,7 +892,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
           <div ref={scrollRef} className={`metro-ai-stream${isCompactEmpty ? ' is-empty' : ''}`}>
             {messages.length === 0 && !busy ? (
               <div className="metro-ai-quick-list">
-                <div className="metro-ai-quick-list__heading">试试</div>
+                <div className="metro-ai-quick-list__heading">{isEn ? 'Try asking' : '试试'}</div>
                 <div className="metro-ai-quick-list__rows">
                   {starterPrompts.map((item) => (
                     <button
@@ -796,10 +924,14 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                       <div className="metro-ai-user-wrap">
                         <div className="metro-ai-bubble metro-ai-bubble--user">{msg.content}</div>
                         <div className="metro-ai-msg-tools metro-ai-msg-tools--right">
-                          <button type="button" onClick={() => copyText(msg.content)} title="复制">
+                          <button type="button" onClick={() => copyText(msg.content)} title={isEn ? 'Copy' : '复制'}>
                             <CopyOutlined />
                           </button>
-                          <button type="button" onClick={() => applyPresetPrompt(msg.content)} title="重新编辑">
+                          <button
+                            type="button"
+                            onClick={() => applyPresetPrompt(msg.content)}
+                            title={isEn ? 'Edit & reuse' : '重新编辑'}
+                          >
                             <EditOutlined />
                           </button>
                           {isUnanswered ? (
@@ -808,7 +940,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                               className="is-retry"
                               onClick={() => handleRetryTrailingUser(msg.id)}
                             >
-                              <ReloadOutlined /> 重试
+                              <ReloadOutlined /> {isEn ? 'Retry' : '重试'}
                             </button>
                           ) : null}
                         </div>
@@ -822,6 +954,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                     key={msg.id}
                     msg={msg}
                     lines={lines}
+                    language={language}
                     isLatestAssistant={
                       msg.id ===
                       [...messages]
@@ -850,11 +983,11 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
               action={
                 <div style={{ display: 'inline-flex', gap: 6 }}>
                   <Button size="small" type="primary" onClick={() => setApiSettingsOpen(true)}>
-                    配置 API Key
+                    {isEn ? 'API Settings' : '配置 API Key'}
                   </Button>
                   {lastMessage?.role === 'user' && !busy ? (
                     <Button size="small" danger onClick={() => handleRetryTrailingUser(lastMessage.id)}>
-                      重试
+                      {isEn ? 'Retry' : '重试'}
                     </Button>
                   ) : null}
                 </div>
@@ -871,11 +1004,15 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
               autoSize={{ minRows: 2, maxRows: 5 }}
               maxLength={500}
               className="metro-ai-composer__input"
-              title="Enter 发送，Shift+Enter 换行"
+              title={isEn ? 'Enter to send, Shift+Enter for newline' : 'Enter 发送，Shift+Enter 换行'}
               placeholder={
                 messages.length === 0
-                  ? '输入线网修改指令，如：把 1 号线向东延伸 3 站…'
-                  : '继续补充指令…'
+                  ? isEn
+                    ? 'Describe map edits, e.g. Extend Line 1 east by 3 stations…'
+                    : '输入线网修改指令，如：把 1 号线向东延伸 3 站…'
+                  : isEn
+                    ? 'Add follow-up instructions…'
+                    : '继续补充指令…'
               }
               value={input}
               disabled={busy}
@@ -894,11 +1031,16 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             <div className="metro-ai-composer__bar">
               <div className="metro-ai-composer__meta">
                 <span className="metro-ai-context-text">
-                  {lines.length} 条线路 · {stations.length} 座车站
+                  {isEn
+                    ? `${lines.length} ${lines.length === 1 ? 'line' : 'lines'} · ${stations.length} ${stations.length === 1 ? 'station' : 'stations'}`
+                    : `${lines.length} 条线路 · ${stations.length} 座车站`}
                 </span>
-                <label className="metro-ai-auto-switch" title="开启后生成的线网修改将直接应用到画布">
+                <label
+                  className="metro-ai-auto-switch"
+                  title={isEn ? 'Automatically apply generated edits to the canvas' : '开启后生成的线网修改将直接应用到画布'}
+                >
                   <Switch size="small" checked={autoApply} onChange={handleToggleAutoApply} />
-                  <span>自动应用</span>
+                  <span>{isEn ? 'Auto-apply' : '自动应用'}</span>
                 </label>
               </div>
 
@@ -914,8 +1056,8 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                     type="button"
                     className="metro-ai-send-btn is-stop"
                     onClick={handleStopStream}
-                    aria-label="停止生成"
-                    title="停止生成"
+                    aria-label={isEn ? 'Stop generating' : '停止生成'}
+                    title={isEn ? 'Stop generating' : '停止生成'}
                   >
                     <span className="metro-ai-stop-square" aria-hidden="true" />
                   </button>
@@ -925,8 +1067,8 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                     className="metro-ai-send-btn"
                     disabled={!input.trim()}
                     onClick={handleSubmit}
-                    aria-label="发送消息"
-                    title="发送 (Enter)"
+                    aria-label={isEn ? 'Send message' : '发送消息'}
+                    title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
                   >
                     <ArrowUpOutlined />
                   </button>
@@ -936,7 +1078,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
           </div>
         </div>
       </div>
-      <AIApiSettingsModal open={apiSettingsOpen} onClose={() => setApiSettingsOpen(false)} />
+      <AIApiSettingsModal open={apiSettingsOpen} onClose={() => setApiSettingsOpen(false)} language={language} />
     </DraggableModal>
   );
 };
@@ -944,6 +1086,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
 interface AssistantTurnProps {
   msg: Extract<AIChatMessage, { role: 'assistant' }>;
   lines: Line[];
+  language?: 'zh-CN' | 'en-US';
   isLatestAssistant: boolean;
   canUndoThis: boolean;
   busy: boolean;
@@ -957,6 +1100,7 @@ interface AssistantTurnProps {
 const AssistantTurn: React.FC<AssistantTurnProps> = ({
   msg,
   lines,
+  language = 'zh-CN',
   isLatestAssistant,
   canUndoThis,
   busy,
@@ -966,6 +1110,7 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
   onRegenerate,
   onCopy
 }) => {
+  const isEn = language === 'en-US';
   const { content, operations, summaries, skippedCount, streaming, applied, discarded, undone } = msg;
 
   if (streaming && !content) {
@@ -977,7 +1122,7 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
             <i />
             <i />
           </span>
-          <span>思考中…</span>
+          <span>{isEn ? 'Thinking…' : '思考中…'}</span>
         </div>
       </div>
     );
@@ -986,6 +1131,7 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
   const hasOps = !streaming && operations.length > 0;
   const showApplyControls = hasOps && (!applied || undone) && !discarded;
   const stateClass = applied && !undone ? 'is-applied' : discarded || undone ? 'is-muted' : 'is-pending';
+  const changeNoun = operations.length === 1 ? 'change' : 'changes';
 
   return (
     <div className="metro-ai-row metro-ai-row--assistant">
@@ -1002,15 +1148,27 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
             <div className="metro-ai-ops-card__head">
               <span className="metro-ai-ops-card__title">
                 {applied && !undone
-                  ? `已应用 ${operations.length} 项变更`
+                  ? isEn
+                    ? `Applied ${operations.length} ${changeNoun}`
+                    : `已应用 ${operations.length} 项变更`
                   : undone
-                    ? `已撤回 ${operations.length} 项变更`
+                    ? isEn
+                      ? `Undone ${operations.length} ${changeNoun}`
+                      : `已撤回 ${operations.length} 项变更`
                     : discarded
-                      ? `已放弃 ${operations.length} 项变更`
-                      : `变更清单 (${operations.length})`}
+                      ? isEn
+                        ? `Discarded ${operations.length} ${changeNoun}`
+                        : `已放弃 ${operations.length} 项变更`
+                      : isEn
+                        ? `Proposed changes (${operations.length})`
+                        : `变更清单 (${operations.length})`}
               </span>
               {!applied && !discarded && skippedCount > 0 ? (
-                <span className="metro-ai-ops-card__skipped">已跳过 {skippedCount} 项无效参数</span>
+                <span className="metro-ai-ops-card__skipped">
+                  {isEn
+                    ? `Skipped ${skippedCount} invalid ${skippedCount === 1 ? 'item' : 'items'}`
+                    : `已跳过 ${skippedCount} 项无效参数`}
+                </span>
               ) : null}
             </div>
 
@@ -1030,18 +1188,18 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
             {showApplyControls ? (
               <div className="metro-ai-ops-card__actions">
                 <Button type="primary" size="small" icon={<CheckOutlined />} onClick={onApply}>
-                  {undone ? '重新应用' : '应用'}
+                  {undone ? (isEn ? 'Reapply' : '重新应用') : isEn ? 'Apply' : '应用'}
                 </Button>
                 {!undone ? (
                   <Button size="small" type="text" onClick={onDiscard}>
-                    放弃
+                    {isEn ? 'Discard' : '放弃'}
                   </Button>
                 ) : null}
               </div>
             ) : canUndoThis ? (
               <div className="metro-ai-ops-card__actions">
                 <Button size="small" type="text" icon={<RollbackOutlined />} onClick={onUndoApplied}>
-                  撤回
+                  {isEn ? 'Undo' : '撤回'}
                 </Button>
               </div>
             ) : null}
@@ -1051,13 +1209,13 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
         {!streaming ? (
           <div className="metro-ai-msg-tools">
             {content ? (
-              <button type="button" onClick={onCopy} title="复制">
+              <button type="button" onClick={onCopy} title={isEn ? 'Copy' : '复制'}>
                 <CopyOutlined />
               </button>
             ) : null}
             {isLatestAssistant && !busy ? (
-              <button type="button" onClick={onRegenerate} title="重新生成">
-                <ReloadOutlined /> 重新生成
+              <button type="button" onClick={onRegenerate} title={isEn ? 'Regenerate' : '重新生成'}>
+                <ReloadOutlined /> {isEn ? 'Regenerate' : '重新生成'}
               </button>
             ) : null}
           </div>

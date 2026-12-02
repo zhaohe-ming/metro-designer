@@ -99,6 +99,7 @@ export function buildCorridorDiagramModel(params: {
   axisMode: 'line' | 'pattern';
   targetLineId?: string | null;
   targetPatternId?: string | null;
+  language?: 'zh-CN' | 'en-US';
 }): CorridorDiagramModel {
   const {
     graph,
@@ -108,8 +109,10 @@ export function buildCorridorDiagramModel(params: {
     isGeoMode,
     axisMode,
     targetLineId,
-    targetPatternId
+    targetPatternId,
+    language = 'zh-CN'
   } = params;
+  const isEn = language === 'en-US';
 
   const stationMap = new Map(graph.stations.map((s) => [s.id, s]));
   const lineMap = new Map<string, Line>(graph.lines.map((l) => [l.id, l]));
@@ -151,11 +154,13 @@ export function buildCorridorDiagramModel(params: {
         connectToPrev: idx > 0,
         ...(idx > 0 && visitStepSecMap.has(idx) ? { prevSectionId: visitStepSecMap.get(idx) } : {}),
         subCorridorId: 'pattern_full',
-        ...(idx === 0 ? { subCorridorLabel: '全程走廊' } : {}),
+        ...(idx === 0 ? { subCorridorLabel: isEn ? 'Full Corridor' : '全程走廊' } : {}),
         transferLines: collectTransferLinesForStation(graph, v.stationId, displayLineId),
         hasTurnback: v.hasTurnback,
         hasPassingTrack: v.hasPassingTrack,
-        ...(v.switchedToLineName ? { junctionNote: `⇄ 转入${v.switchedToLineName}` } : {})
+        ...(v.switchedToLineName
+          ? { junctionNote: isEn ? `⇄ To ${v.switchedToLineName}` : `⇄ 转入${v.switchedToLineName}` }
+          : {})
       });
     });
   } else {
@@ -168,8 +173,10 @@ export function buildCorridorDiagramModel(params: {
 
     if (!line) {
       return {
-        title: '暂无可用线路走廊',
-        subtitle: '请先在线网绘制模式创建线路与站点',
+        title: isEn ? 'No Available Corridor' : '暂无可用线路走廊',
+        subtitle: isEn
+          ? 'Create lines and stations in Studio mode first'
+          : '请先在线网绘制模式创建线路与站点',
         mode: 'line',
         columns: [],
         rows: []
@@ -541,9 +548,15 @@ export function buildCorridorDiagramModel(params: {
   const distinctLineNames = Array.from(new Set(columns.map((c) => c.lineName)));
   const title =
     axisMode === 'pattern' && focusPattern
-      ? `${focusPattern.name} · 全程运行体系导乘图`
-      : `${distinctLineNames.join(' / ')} · 全拓扑运行体系导乘图`;
-  const subtitle = `覆盖 ${uniqueStationCount} 座车站${subCount > 1 ? `（含 ${subCount} 个主支/分段走廊）` : ''} · 已编排 ${rows.length} 种交路`;
+      ? isEn
+        ? `${focusPattern.name} · Full Route Service Map`
+        : `${focusPattern.name} · 全程运行体系导乘图`
+      : isEn
+        ? `${distinctLineNames.join(' / ')} · Corridor Service Map`
+        : `${distinctLineNames.join(' / ')} · 全拓扑运行体系导乘图`;
+  const subtitle = isEn
+    ? `${uniqueStationCount} stations${subCount > 1 ? ` (${subCount} branches/segments)` : ''} · ${rows.length} pattern(s)`
+    : `覆盖 ${uniqueStationCount} 座车站${subCount > 1 ? `（含 ${subCount} 个主支/分段走廊）` : ''} · 已编排 ${rows.length} 种交路`;
 
   return {
     title,
@@ -564,8 +577,10 @@ const escapeXml = (str: string): string =>
 
 export function buildServiceDiagramSvg(
   model: CorridorDiagramModel,
-  theme: 'light' | 'dark' = 'light'
+  theme: 'light' | 'dark' = 'light',
+  language: 'zh-CN' | 'en-US' = 'zh-CN'
 ): string {
+  const isEn = language === 'en-US';
   const isDark = theme === 'dark';
   const bg = isDark ? '#0b1220' : '#ffffff';
   const cardBg = isDark ? '#111c30' : '#f8fafc';
@@ -608,11 +623,11 @@ export function buildServiceDiagramSvg(
       `<g transform="translate(${legendX}, 30)">`,
       `<circle cx="8" cy="8" r="6" fill="${bg}" stroke="#2563eb" stroke-width="3.5"/>`,
       `<circle cx="8" cy="8" r="2.2" fill="#2563eb"/>`,
-      `<text x="20" y="12" font-size="11.5" fill="${textSub}">始发/终到</text>`,
+      `<text x="20" y="12" font-size="11.5" fill="${textSub}">${isEn ? 'Terminal' : '始发/终到'}</text>`,
       `<circle cx="92" cy="8" r="5.5" fill="${bg}" stroke="#2563eb" stroke-width="3"/>`,
-      `<text x="103" y="12" font-size="11.5" fill="${textSub}">停靠站</text>`,
+      `<text x="103" y="12" font-size="11.5" fill="${textSub}">${isEn ? 'Stop' : '停靠站'}</text>`,
       `<line x1="154" y1="8" x2="178" y2="8" stroke="#ea580c" stroke-width="5" stroke-linecap="round"/>`,
-      `<text x="184" y="12" font-size="11.5" fill="${textSub}">越站直通（不停车）</text>`,
+      `<text x="184" y="12" font-size="11.5" fill="${textSub}">${isEn ? 'Pass non-stop' : '越站直通（不停车）'}</text>`,
       `</g>`
     );
   }
@@ -692,14 +707,18 @@ export function buildServiceDiagramSvg(
 
       if (row.validation.status === 'broken') {
         parts.push(
-          `<text x="${padX + 62}" y="${ry + 43}" font-size="11" font-weight="600" fill="#d97706">断链待修复：${escapeXml(row.validation.issues[0]?.message || '区间已变动')}</text>`
+          `<text x="${padX + 62}" y="${ry + 43}" font-size="11" font-weight="600" fill="#d97706">${isEn ? 'Broken: ' : '断链待修复：'}${escapeXml(row.validation.issues[0]?.message || (isEn ? 'Topology changed' : '区间已变动'))}</text>`
         );
         return;
       }
 
-      const metaLine = `每 ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')} 分 · ${(kin.oneWayTravelSec / 60).toFixed(1)} 分 (${kin.commercialSpeedKmh}km/h)${
-        row.savedMinutesVsLocal ? ` · 省 ${row.savedMinutesVsLocal} 分` : ''
-      }`;
+      const metaLine = isEn
+        ? `Every ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')}m · ${(kin.oneWayTravelSec / 60).toFixed(1)} min (${kin.commercialSpeedKmh}km/h)${
+            row.savedMinutesVsLocal ? ` · -${row.savedMinutesVsLocal}m` : ''
+          }`
+        : `每 ${(p.headwaySec / 60).toFixed(1).replace(/\.0$/, '')} 分 · ${(kin.oneWayTravelSec / 60).toFixed(1)} 分 (${kin.commercialSpeedKmh}km/h)${
+            row.savedMinutesVsLocal ? ` · 省 ${row.savedMinutesVsLocal} 分` : ''
+          }`;
       parts.push(
         `<text x="${padX + 12}" y="${ry + 44}" font-size="10.5" fill="${textSub}">${escapeXml(metaLine)}</text>`
       );

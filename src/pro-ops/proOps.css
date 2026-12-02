@@ -976,6 +976,103 @@
   flex-shrink: 0;
 }
 
+/* 统一风格 Ant Design Select（替代原生浏览器 <select>） */
+.pro-antd-select.ant-select {
+  width: 100%;
+  font-size: 12px;
+}
+
+.pro-antd-select.ant-select .ant-select-selector {
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 9px !important;
+  border-radius: var(--radius-md) !important;
+  border-color: var(--color-border-strong) !important;
+  background: var(--color-surface) !important;
+  color: var(--color-text) !important;
+  font-size: 12px;
+  align-items: center;
+  box-shadow: none !important;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pro-antd-select.ant-select:hover .ant-select-selector {
+  border-color: var(--color-primary-500, #3b82f6) !important;
+}
+
+.pro-antd-select.ant-select-focused .ant-select-selector {
+  border-color: var(--color-primary-600) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary-600) 16%, transparent) !important;
+}
+
+.pro-antd-select.ant-select .ant-select-selection-item,
+.pro-antd-select.ant-select .ant-select-selection-placeholder {
+  line-height: 28px !important;
+  font-size: 12px;
+}
+
+.pro-antd-select.ant-select .ant-select-selection-search-input {
+  height: 28px !important;
+  font-size: 12px;
+}
+
+.pro-antd-select.ant-select .ant-select-arrow {
+  color: var(--color-text-muted);
+  font-size: 10px;
+}
+
+.pro-antd-select.pro-antd-select--compact.ant-select {
+  width: 118px;
+  max-width: 128px;
+  flex-shrink: 0;
+}
+
+.pro-antd-select.pro-antd-select--compact.ant-select .ant-select-selector {
+  height: 26px !important;
+  min-height: 26px !important;
+  padding: 0 7px !important;
+  font-size: 11px;
+}
+
+.pro-antd-select.pro-antd-select--compact.ant-select .ant-select-selection-item,
+.pro-antd-select.pro-antd-select--compact.ant-select .ant-select-selection-placeholder,
+.pro-antd-select.pro-antd-select--compact.ant-select .ant-select-selection-search-input {
+  line-height: 24px !important;
+  height: 24px !important;
+  font-size: 11px;
+}
+
+.pro-antd-select.pro-antd-select--dock.ant-select {
+  width: auto;
+  min-width: 136px;
+  max-width: 240px;
+}
+
+.pro-antd-select.pro-antd-select--dock.ant-select .ant-select-selector {
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 9px !important;
+}
+
+.pro-antd-select.pro-antd-select--dock.ant-select .ant-select-selection-item,
+.pro-antd-select.pro-antd-select--dock.ant-select .ant-select-selection-placeholder,
+.pro-antd-select.pro-antd-select--dock.ant-select .ant-select-selection-search-input {
+  line-height: 26px !important;
+  height: 26px !important;
+}
+
+.pro-antd-select-dropdown.ant-select-dropdown {
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.pro-antd-select-dropdown.ant-select-dropdown .ant-select-item {
+  border-radius: 6px;
+  font-size: 12px;
+  min-height: 28px;
+  padding: 4px 10px;
+}
+
 .pro-stype-dot {
   width: 7px;
   height: 7px;

@@ -55,9 +55,25 @@ interface VideoExportModalProps {
   onConfirm: (config: VideoExportConfig) => void;
   /** 访客可完整预览与配置；为 true 时导出按钮提示需登录（真正的登录拦截在上层 onConfirm 中处理） */
   requiresLogin?: boolean;
+  language?: 'zh-CN' | 'en-US';
 }
 
 const DEFAULT_TITLE_DURATION_SEC = 3;
+
+function localizeVideoRouteError(raw: string | undefined, isEn: boolean): string {
+  if (!isEn) return raw || '起终点未连通';
+  if (!raw) return 'Stations are not connected';
+  if (raw.includes('找不到视频路径')) {
+    return 'No connected path between start and end stations';
+  }
+  if (raw.includes('站点重合')) {
+    return 'Stations overlap; cannot animate this segment';
+  }
+  if (raw.includes('视频区间配置无效')) {
+    return 'Invalid segment configuration';
+  }
+  return raw;
+}
 
 const createEmptySegment = (defaultDate = ''): VideoSegmentInput => ({
   id: `seg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -79,7 +95,8 @@ function buildInitialDraft(
   defaultTitle: string | undefined,
   lines: Line[],
   stations: Station[],
-  sections: Section[]
+  sections: Section[],
+  isEn: boolean
 ): VideoExportConfig {
   const hasSavedSegments = Boolean(
     config &&
@@ -97,7 +114,7 @@ function buildInitialDraft(
 
   return {
     segments: initialSegments,
-    title: config?.title ?? (defaultTitle || '城市轨道线网历程'),
+    title: config?.title ?? (defaultTitle || (isEn ? 'Metro Network Evolution' : '城市轨道线网历程')),
     subtitle: config?.subtitle ?? '',
     titleDurationSec: config?.titleDurationSec ?? DEFAULT_TITLE_DURATION_SEC,
     aspectRatio: config?.aspectRatio ?? '16:9',
@@ -126,10 +143,12 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   onChange,
   onCancel,
   onConfirm,
-  requiresLogin = false
+  requiresLogin = false,
+  language = 'zh-CN'
 }) => {
+  const isEn = language === 'en-US';
   const [draft, setDraft] = useState<VideoExportConfig>(() =>
-    buildInitialDraft(config, defaultTitle, lines, stations, sections)
+    buildInitialDraft(config, defaultTitle, lines, stations, sections, isEn)
   );
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [titleSectionOpen, setTitleSectionOpen] = useState(false);
@@ -145,7 +164,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      const nextDraft = buildInitialDraft(config, defaultTitle, lines, stations, sections);
+      const nextDraft = buildInitialDraft(config, defaultTitle, lines, stations, sections, isEn);
       setDraft(nextDraft);
       // 仅当只有一个空白占位行时自动展开，已导入多段时全部折叠保持紧凑
       const onlyBlank = nextDraft.segments.length === 1 && !nextDraft.segments[0].lineId;
@@ -157,7 +176,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
       setPlaying(false);
     }
     wasOpenRef.current = open;
-  }, [open, config, defaultTitle, lines, stations, sections]);
+  }, [open, config, defaultTitle, lines, stations, sections, isEn]);
 
   const updateDraft = (patch: Partial<VideoExportConfig>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -212,13 +231,21 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
     // 按列表顺序累计已画区段：环线第二期会走另一半弧，站数和导出视频一致
     const coveredSectionIds = new Set<string>();
     return segments.map((seg) => {
-      if (!seg.lineId) return { valid: false, message: '未选择线路', stationCount: 0 };
-      if (!seg.startStationId || !seg.endStationId) return { valid: false, message: '未选择起终点', stationCount: 0 };
-      if (seg.startStationId === seg.endStationId) return { valid: false, message: '起终点不能相同', stationCount: 0 };
+      if (!seg.lineId) return { valid: false, message: isEn ? 'No line selected' : '未选择线路', stationCount: 0 };
+      if (!seg.startStationId || !seg.endStationId)
+        return { valid: false, message: isEn ? 'Start/end required' : '未选择起终点', stationCount: 0 };
+      if (seg.startStationId === seg.endStationId)
+        return { valid: false, message: isEn ? 'Start and end must differ' : '起终点不能相同', stationCount: 0 };
       if (dateMode === 'date' && !isValidFlexibleOpenDate(seg.openDate)) {
         return {
           valid: false,
-          message: seg.openDate.trim() ? '日期格式应为 2020 或 2020-06' : '缺少日期',
+          message: seg.openDate.trim()
+            ? isEn
+              ? 'Use format 2020 or 2020-06'
+              : '日期格式应为 2020 或 2020-06'
+            : isEn
+              ? 'Date required'
+              : '缺少日期',
           stationCount: 0
         };
       }
@@ -227,10 +254,10 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         route.edges.forEach((edge) => coveredSectionIds.add(edge.section.id));
         return { valid: true, message: '', stationCount: route.stationIds.length };
       } catch (err: any) {
-        return { valid: false, message: err?.message || '起终点未连通', stationCount: 0 };
+        return { valid: false, message: localizeVideoRouteError(err?.message, isEn), stationCount: 0 };
       }
     });
-  }, [segments, lines, stations, sections, dateMode]);
+  }, [segments, lines, stations, sections, dateMode, isEn]);
 
   const validSegments = useMemo(
     () => segments.filter((_, idx) => segmentDiagnostics[idx]?.valid),
@@ -362,14 +389,18 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   const handleAutoPopulateFromCanvas = () => {
     const generated = generateAutoVideoSegments(lines, stations, sections, dateMode);
     if (generated.length === 0) {
-      message.warning('当前画布暂无已连通的线路');
+      message.warning(isEn ? 'No connected lines found on the canvas' : '当前画布暂无已连通的线路');
       return;
     }
     updateDraft({ segments: generated });
     setExpandedId(null);
     setPreviewFrame(0);
     setPlaying(true);
-    message.success(`已导入 ${generated.length} 个区间`);
+    message.success(
+      isEn
+        ? `Imported ${generated.length} ${generated.length === 1 ? 'segment' : 'segments'}`
+        : `已导入 ${generated.length} 个区间`
+    );
   };
 
   const handleSortByDate = () => {
@@ -418,7 +449,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
     const copy: VideoSegmentInput = {
       ...src,
       id: `seg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      phaseLabel: src.phaseLabel ? `${src.phaseLabel}（续）` : ''
+      phaseLabel: src.phaseLabel ? (isEn ? `${src.phaseLabel} (cont.)` : `${src.phaseLabel}（续）`) : ''
     };
     const next = [...segments];
     next.splice(index + 1, 0, copy);
@@ -428,7 +459,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
 
   const handleDeleteSegment = (id: string) => {
     if (segments.length <= 1) {
-      message.warning('至少保留一个区间');
+      message.warning(isEn ? 'Keep at least one segment' : '至少保留一个区间');
       return;
     }
     updateDraft({ segments: segments.filter((item) => item.id !== id) });
@@ -456,12 +487,16 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
     if (firstInvalidIdx >= 0) {
       const badSeg = segments[firstInvalidIdx];
       setExpandedId(badSeg.id);
-      message.warning(`第 ${firstInvalidIdx + 1} 行：${segmentDiagnostics[firstInvalidIdx].message}`);
+      message.warning(
+        isEn
+          ? `Row ${firstInvalidIdx + 1}: ${segmentDiagnostics[firstInvalidIdx].message}`
+          : `第 ${firstInvalidIdx + 1} 行：${segmentDiagnostics[firstInvalidIdx].message}`
+      );
       return;
     }
     const finalConfig: VideoExportConfig = {
       ...draft,
-      title: draft.title.trim() || '城市轨道线网历程',
+      title: draft.title.trim() || (isEn ? 'Metro Network Evolution' : '城市轨道线网历程'),
       subtitle: draft.subtitle.trim(),
       titleDurationSec: Math.max(1, Math.min(8, draft.titleDurationSec || DEFAULT_TITLE_DURATION_SEC))
     };
@@ -482,7 +517,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         startPct: 0,
         widthPct: (firstStart / total) * 100,
         color: 'rgba(255, 255, 255, 0.24)',
-        title: '片头'
+        title: isEn ? 'Intro' : '片头'
       });
     }
     previewScene.segmentMarkers.forEach((m) => {
@@ -501,11 +536,11 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         startPct: (lastEnd / total) * 100,
         widthPct: ((total - lastEnd) / total) * 100,
         color: 'rgba(255, 255, 255, 0.24)',
-        title: '片尾'
+        title: isEn ? 'Outro' : '片尾'
       });
     }
     return slices;
-  }, [previewScene]);
+  }, [previewScene, isEn]);
 
   const outputDims = computeVideoDimensions(aspectRatio, resolution);
   const totalSec = previewScene ? previewScene.totalDurationSec : 0;
@@ -518,7 +553,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   return (
     <DraggableModal
       className="metro-video-modal"
-      title={<span className="metro-video-header__title">导出视频</span>}
+      title={<span className="metro-video-header__title">{isEn ? 'Export Video' : '导出视频'}</span>}
       open={open}
       onCancel={handleCloseModal}
       footer={null}
@@ -529,23 +564,23 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         <div className="metro-video-left">
           <div className="metro-video-toolbar">
             <button type="button" className="metro-video-text-btn" onClick={handleAutoPopulateFromCanvas}>
-              从画布导入
+              {isEn ? 'Import from canvas' : '从画布导入'}
             </button>
 
             <div className="metro-video-toolbar__right">
               <ElasticCapsuleTabs<VideoDateMode>
                 size="sm"
-                ariaLabel="时间显示"
+                ariaLabel={isEn ? 'Time display' : '时间显示'}
                 value={dateMode}
                 onChange={(next) => updateDraft({ dateMode: next })}
                 options={[
-                  { value: 'date', label: '年份' },
-                  { value: 'sequence', label: '阶段' }
+                  { value: 'date', label: isEn ? 'Year' : '年份' },
+                  { value: 'sequence', label: isEn ? 'Phase' : '阶段' }
                 ]}
               />
               {dateMode === 'date' && segments.length > 1 ? (
                 <button type="button" className="metro-video-text-btn" onClick={handleSortByDate}>
-                  按时间排序
+                  {isEn ? 'Sort by date' : '按时间排序'}
                 </button>
               ) : null}
             </div>
@@ -564,36 +599,36 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
 
               const dateDisplay =
                 dateMode === 'sequence'
-                  ? segment.phaseLabel?.trim() || `第 ${index + 1} 期`
-                  : segment.openDate.trim() || '未填日期';
+                  ? segment.phaseLabel?.trim() || (isEn ? `Phase ${index + 1}` : `第 ${index + 1} 期`)
+                  : segment.openDate.trim() || (isEn ? 'No date' : '未填日期');
 
               const menuItems: MenuProps['items'] = [
                 {
                   key: 'edit',
-                  label: isExpanded ? '收起' : '编辑',
+                  label: isExpanded ? (isEn ? 'Collapse' : '收起') : isEn ? 'Edit' : '编辑',
                   onClick: () => setExpandedId(isExpanded ? null : segment.id)
                 },
                 {
                   key: 'up',
-                  label: '上移',
+                  label: isEn ? 'Move up' : '上移',
                   disabled: isFirst,
                   onClick: () => handleMoveSegment(index, index - 1)
                 },
                 {
                   key: 'down',
-                  label: '下移',
+                  label: isEn ? 'Move down' : '下移',
                   disabled: isLast,
                   onClick: () => handleMoveSegment(index, index + 1)
                 },
                 {
                   key: 'dup',
-                  label: '复制一行',
+                  label: isEn ? 'Duplicate' : '复制一行',
                   onClick: () => handleDuplicateSegment(index)
                 },
                 { type: 'divider' },
                 {
                   key: 'del',
-                  label: '删除',
+                  label: isEn ? 'Delete' : '删除',
                   danger: true,
                   disabled: segments.length <= 1,
                   onClick: () => handleDeleteSegment(segment.id)
@@ -625,7 +660,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                   <div
                     className="metro-video-rail"
                     draggable
-                    title="拖动调整顺序"
+                    title={isEn ? 'Drag to reorder' : '拖动调整顺序'}
                     onDragStart={(e) => {
                       setDragIndex(index);
                       e.dataTransfer.effectAllowed = 'move';
@@ -670,23 +705,31 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                           aria-hidden="true"
                         />
                         <span className="metro-video-row__line-name">
-                          {selectedLine?.name || '未选线路'}
+                          {selectedLine?.name || (isEn ? 'No line' : '未选线路')}
                         </span>
                       </span>
 
                       <span className="metro-video-row__route" title={startStation && endStation ? `${startStation.name} → ${endStation.name}` : ''}>
-                        {startStation && endStation ? `${startStation.name} → ${endStation.name}` : '点击选择区间'}
+                        {startStation && endStation
+                          ? `${startStation.name} → ${endStation.name}`
+                          : isEn
+                            ? 'Click to select segment'
+                            : '点击选择区间'}
                       </span>
 
                       <span className="metro-video-row__count">
-                        {diag.valid ? `${diag.stationCount} 站` : ''}
+                        {diag.valid
+                          ? isEn
+                            ? `${diag.stationCount} ${diag.stationCount === 1 ? 'stop' : 'stops'}`
+                            : `${diag.stationCount} 站`
+                          : ''}
                       </span>
 
                       <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
                         <button
                           type="button"
                           className="metro-video-row__more"
-                          aria-label={`更多操作 ${index + 1}`}
+                          aria-label={isEn ? `More actions ${index + 1}` : `更多操作 ${index + 1}`}
                           onClick={(e) => e.stopPropagation()}
                         >
                           <MoreOutlined />
@@ -704,7 +747,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                           <Select
                             size="small"
                             options={lineOptions}
-                            placeholder="线路"
+                            placeholder={isEn ? 'Line' : '线路'}
                             value={segment.lineId || undefined}
                             onChange={(value) => handleSelectLine(segment.id, value)}
                           />
@@ -713,7 +756,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                             showSearch
                             optionFilterProp="label"
                             options={getStationOptions(segment.lineId)}
-                            placeholder="起点"
+                            placeholder={isEn ? 'Start' : '起点'}
                             value={segment.startStationId || undefined}
                             disabled={!segment.lineId}
                             onChange={(value) => handlePatchSegment(segment.id, { startStationId: value })}
@@ -723,7 +766,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                             showSearch
                             optionFilterProp="label"
                             options={getStationOptions(segment.lineId)}
-                            placeholder="终点"
+                            placeholder={isEn ? 'End' : '终点'}
                             value={segment.endStationId || undefined}
                             disabled={!segment.lineId}
                             onChange={(value) => handlePatchSegment(segment.id, { endStationId: value })}
@@ -736,12 +779,12 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                               <div className="metro-video-date-field">
                                 <Input
                                   size="small"
-                                  placeholder="如 2018 或 2018-06"
+                                  placeholder={isEn ? 'e.g. 2018 or 2018-06' : '如 2018 或 2018-06'}
                                   value={segment.openDate}
                                   maxLength={10}
                                   onChange={(e) => handlePatchSegment(segment.id, { openDate: e.target.value })}
                                 />
-                                <label className="metro-video-date-picker-btn" title="选择日期">
+                                <label className="metro-video-date-picker-btn" title={isEn ? 'Pick date' : '选择日期'}>
                                   <span aria-hidden="true">···</span>
                                   <input
                                     type="date"
@@ -756,7 +799,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                               </div>
                               <Input
                                 size="small"
-                                placeholder="备注（可选）"
+                                placeholder={isEn ? 'Label (optional)' : '备注（可选）'}
                                 value={segment.phaseLabel || ''}
                                 maxLength={16}
                                 onChange={(e) => handlePatchSegment(segment.id, { phaseLabel: e.target.value })}
@@ -766,7 +809,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                             <Input
                               size="small"
                               style={{ gridColumn: '1 / -1' }}
-                              placeholder="备注（可选）"
+                              placeholder={isEn ? 'Label (optional)' : '备注（可选）'}
                               value={segment.phaseLabel || ''}
                               maxLength={20}
                               onChange={(e) => handlePatchSegment(segment.id, { phaseLabel: e.target.value })}
@@ -781,7 +824,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
             })}
 
             <button type="button" className="metro-video-add-btn" onClick={handleAddSegment}>
-              <PlusOutlined /> 添加区间
+              <PlusOutlined /> {isEn ? 'Add segment' : '添加区间'}
             </button>
           </div>
 
@@ -793,7 +836,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
               aria-expanded={titleSectionOpen}
               onClick={() => setTitleSectionOpen((v) => !v)}
             >
-              <span>片头与画面</span>
+              <span>{isEn ? 'Title & visuals' : '片头与画面'}</span>
               {titleSectionOpen ? <DownOutlined /> : <RightOutlined />}
             </button>
 
@@ -802,18 +845,18 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                 <div className="metro-video-title-grid">
                   <Input
                     size="small"
-                    placeholder="主标题"
+                    placeholder={isEn ? 'Title' : '主标题'}
                     value={draft.title}
                     maxLength={32}
-                    aria-label="视频主标题"
+                    aria-label={isEn ? 'Video title' : '视频主标题'}
                     onChange={(e) => updateDraft({ title: e.target.value })}
                   />
                   <Input
                     size="small"
-                    placeholder="副标题（可选）"
+                    placeholder={isEn ? 'Subtitle (optional)' : '副标题（可选）'}
                     value={draft.subtitle}
                     maxLength={48}
-                    aria-label="视频副标题"
+                    aria-label={isEn ? 'Video subtitle' : '视频副标题'}
                     onChange={(e) => updateDraft({ subtitle: e.target.value })}
                   />
                   <InputNumber
@@ -823,67 +866,67 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                     step={0.5}
                     addonAfter="s"
                     value={draft.titleDurationSec}
-                    aria-label="片头停留秒数"
+                    aria-label={isEn ? 'Intro duration (seconds)' : '片头停留秒数'}
                     onChange={(v) => updateDraft({ titleDurationSec: Number(v) || DEFAULT_TITLE_DURATION_SEC })}
                   />
                 </div>
 
                 {dateMode === 'date' ? (
                   <div className="metro-video-option-line">
-                    <span className="metro-video-option-label">叙事节奏</span>
+                    <span className="metro-video-option-label">{isEn ? 'Pacing' : '叙事节奏'}</span>
                     <ElasticCapsuleTabs<VideoTimelineMode>
-                      ariaLabel="叙事节奏"
+                      ariaLabel={isEn ? 'Pacing' : '叙事节奏'}
                       value={timelineMode}
                       onChange={(next) => updateDraft({ timelineMode: next })}
                       options={[
-                        { value: 'chronicle', label: '编年史流（同年齐开）' },
-                        { value: 'sequential', label: '逐段解说' }
+                        { value: 'chronicle', label: isEn ? 'Chronicle (by year)' : '编年史流（同年齐开）' },
+                        { value: 'sequential', label: isEn ? 'Sequential' : '逐段解说' }
                       ]}
                     />
                   </div>
                 ) : null}
 
                 <div className="metro-video-option-line">
-                  <span className="metro-video-option-label">运镜</span>
+                  <span className="metro-video-option-label">{isEn ? 'Camera' : '运镜'}</span>
                   <ElasticCapsuleTabs<VideoCameraMode>
-                    ariaLabel="运镜"
+                    ariaLabel={isEn ? 'Camera' : '运镜'}
                     value={cameraMode}
                     onChange={(next) => updateDraft({ cameraMode: next })}
                     options={[
-                      { value: 'overview', label: '全景呼吸' },
-                      { value: 'gentle', label: '由近及远' },
-                      { value: 'follow', label: '近景特写' }
+                      { value: 'overview', label: isEn ? 'Overview' : '全景呼吸' },
+                      { value: 'gentle', label: isEn ? 'Pull back' : '由近及远' },
+                      { value: 'follow', label: isEn ? 'Follow' : '近景特写' }
                     ]}
                   />
                 </div>
 
                 <div className="metro-video-option-line">
-                  <span className="metro-video-option-label">未开通线路</span>
+                  <span className="metro-video-option-label">{isEn ? 'Unopened' : '未开通线路'}</span>
                   <ElasticCapsuleTabs<VideoUnopenedStyle>
-                    ariaLabel="未开通线路"
+                    ariaLabel={isEn ? 'Unopened lines' : '未开通线路'}
                     value={unopenedStyle}
                     onChange={(next) => updateDraft({ unopenedStyle: next })}
                     options={[
-                      { value: 'ghost', label: '显示虚影' },
-                      { value: 'hidden', label: '隐藏' }
+                      { value: 'ghost', label: isEn ? 'Ghost' : '显示虚影' },
+                      { value: 'hidden', label: isEn ? 'Hidden' : '隐藏' }
                     ]}
                   />
                 </div>
 
                 <div className="metro-video-option-line">
-                  <span className="metro-video-option-label">叠加信息</span>
+                  <span className="metro-video-option-label">{isEn ? 'Overlays' : '叠加信息'}</span>
                   <div className="metro-video-checks">
                     <Checkbox
                       checked={showYearBadge}
                       onChange={(e) => updateDraft({ showYearBadge: e.target.checked })}
                     >
-                      年份
+                      {isEn ? 'Year' : '年份'}
                     </Checkbox>
                     <Checkbox
                       checked={showLineLegend}
                       onChange={(e) => updateDraft({ showLineLegend: e.target.checked })}
                     >
-                      线路图例
+                      {isEn ? 'Line legend' : '线路图例'}
                     </Checkbox>
                   </div>
                 </div>
@@ -905,7 +948,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                   />
                 ) : (
                   <div className="metro-video-preview-empty">
-                    在左侧配置有效区间后可在此预览画面
+                    {isEn ? 'Configure valid segments on the left to preview the video' : '在左侧配置有效区间后可在此预览画面'}
                   </div>
                 )}
               </div>
@@ -916,7 +959,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                     type="button"
                     className="metro-video-play-btn"
                     onClick={() => setPlaying((p) => !p)}
-                    aria-label={playing ? '暂停' : '播放'}
+                    aria-label={playing ? (isEn ? 'Pause' : '暂停') : isEn ? 'Play' : '播放'}
                   >
                     {playing ? <PauseOutlined /> : <CaretRightOutlined />}
                   </button>
@@ -926,7 +969,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                     ref={trackBarRef}
                     className="metro-video-segbar"
                     role="slider"
-                    aria-label="预览进度"
+                    aria-label={isEn ? 'Preview progress' : '预览进度'}
                     aria-valuemin={0}
                     aria-valuemax={Math.max(0, previewScene.totalFrames - 1)}
                     aria-valuenow={previewFrame}
@@ -967,9 +1010,9 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
             {/* 三行精简参数表单（无卡片框、无形容词） */}
             <div className="metro-video-params">
               <div className="metro-video-param-row">
-                <span className="metro-video-param-label">比例</span>
+                <span className="metro-video-param-label">{isEn ? 'Aspect' : '比例'}</span>
                 <ElasticCapsuleTabs<VideoAspectRatio>
-                  ariaLabel="比例"
+                  ariaLabel={isEn ? 'Aspect ratio' : '比例'}
                   value={aspectRatio}
                   onChange={(next) => updateDraft({ aspectRatio: next })}
                   options={(['16:9', '9:16', '4:3', '1:1'] as const).map((ratio) => ({
@@ -980,10 +1023,10 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
               </div>
 
               <div className="metro-video-param-row">
-                <span className="metro-video-param-label">规格</span>
+                <span className="metro-video-param-label">{isEn ? 'Quality' : '规格'}</span>
                 <div className="metro-video-param-pair">
                   <ElasticCapsuleTabs<VideoResolution>
-                    ariaLabel="分辨率"
+                    ariaLabel={isEn ? 'Resolution' : '分辨率'}
                     value={resolution}
                     onChange={(next) => updateDraft({ resolution: next })}
                     options={(['1080p', '720p'] as const).map((res) => ({
@@ -992,7 +1035,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                     }))}
                   />
                   <ElasticCapsuleTabs<VideoFps>
-                    ariaLabel="帧率"
+                    ariaLabel={isEn ? 'Frame rate' : '帧率'}
                     value={fps}
                     onChange={(next) => updateDraft({ fps: next })}
                     options={([30, 60] as const).map((f) => ({
@@ -1004,9 +1047,9 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
               </div>
 
               <div className="metro-video-param-row">
-                <span className="metro-video-param-label">速度</span>
+                <span className="metro-video-param-label">{isEn ? 'Speed' : '速度'}</span>
                 <ElasticCapsuleTabs<VideoSpeedMultiplier>
-                  ariaLabel="速度"
+                  ariaLabel={isEn ? 'Speed' : '速度'}
                   value={speedMultiplier}
                   onChange={(next) => updateDraft({ speedMultiplier: next })}
                   options={([0.75, 1, 1.5, 2] as const).map((spd) => ({
@@ -1026,10 +1069,10 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
             </span>
             <div className="metro-video-footer__actions">
               <Button size="middle" onClick={handleCloseModal}>
-                取消
+                {isEn ? 'Cancel' : '取消'}
               </Button>
               <Button type="primary" size="middle" onClick={handleConfirmExport}>
-                {requiresLogin ? '登录后导出' : '导出'}
+                {requiresLogin ? (isEn ? 'Sign in to export' : '登录后导出') : isEn ? 'Export' : '导出'}
               </Button>
             </div>
           </div>

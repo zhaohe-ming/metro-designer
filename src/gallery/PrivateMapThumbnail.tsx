@@ -23,7 +23,14 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export default function PrivateMapThumbnail({ map }: { map: PrivateMap }) {
+export default function PrivateMapThumbnail({
+  map,
+  language = 'zh-CN'
+}: {
+  map: PrivateMap;
+  language?: 'zh-CN' | 'en-US';
+}) {
+  const isEn = language === 'en-US';
   const cacheKey = `${map.id}:${map.updatedAt}:${map.lineCount || 0}:${map.stationCount || 0}`;
   const [url, setUrl] = useState(() => thumbDataUrlCache.get(cacheKey) || '');
 
@@ -60,7 +67,11 @@ export default function PrivateMapThumbnail({ map }: { map: PrivateMap }) {
 
   return (
     <div className="gallery-private-thumb">
-      {url ? <img src={url} alt={`${map.name}预览`} loading="lazy" /> : <span>私人存档</span>}
+      {url ? (
+        <img src={url} alt={isEn ? `${map.name} preview` : `${map.name}预览`} loading="lazy" />
+      ) : (
+        <span>{isEn ? 'Private map' : '私人存档'}</span>
+      )}
     </div>
   );
 }

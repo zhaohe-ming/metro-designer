@@ -2662,16 +2662,28 @@ const App: React.FC = () => {
 
     if (/^(\/?pro|ops\s+open|专业模式|专业运营|运营模式)$/i.test(trimmed)) {
       setWorkspaceMode('pro');
-      return { ok: true, message: '已进入专业运营模式（物理几何已锁定只读）' };
+      return {
+        ok: true,
+        message:
+          language === 'en-US'
+            ? 'Entered Pro Ops mode (physical geometry locked read-only)'
+            : '已进入专业运营模式（物理几何已锁定只读）'
+      };
     }
     if (/^(\/?studio|\/?draw|绘制模式|线网绘制|退出专业模式)$/i.test(trimmed)) {
       setWorkspaceMode('studio');
-      return { ok: true, message: '已返回线网绘制模式' };
+      return {
+        ok: true,
+        message: language === 'en-US' ? 'Returned to Studio mode' : '已返回线网绘制模式'
+      };
     }
     if (workspaceModeRef.current === 'pro') {
       return {
         ok: false,
-        message: '当前处于专业运营模式（几何只读），输入 studio 或点击左上角「线网绘制」返回后再编辑图形'
+        message:
+          language === 'en-US'
+            ? 'Currently in Pro Ops mode (geometry read-only). Type "studio" or click Studio above to edit geometry.'
+            : '当前处于专业运营模式（几何只读），输入 studio 或点击左上角「线网绘制」返回后再编辑图形'
       };
     }
 
@@ -3170,8 +3182,8 @@ const App: React.FC = () => {
     });
   };
   if (publicRoute) return <ConfigProvider theme={antdThemeConfig}><AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
-    <React.Suspense fallback={<div className="metro-guest-loading" role="status">正在加载作品广场…</div>}>
-      <GalleryPage path={publicPath} user={userProfile} onNavigate={navigatePublic} onEditor={returnToEditor} onAuthenticated={handleAuthenticated} onCopy={copyPublicWork}/>
+    <React.Suspense fallback={<div className="metro-guest-loading" role="status">{language === 'en-US' ? 'Loading Gallery…' : '正在加载作品广场…'}</div>}>
+      <GalleryPage path={publicPath} user={userProfile} language={language} onNavigate={navigatePublic} onEditor={returnToEditor} onAuthenticated={handleAuthenticated} onCopy={copyPublicWork}/>
     </React.Suspense>
   </AntdApp></ConfigProvider>;
 
@@ -3196,7 +3208,7 @@ const App: React.FC = () => {
       <AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
     {publishSource && (
       <React.Suspense fallback={null}>
-        <PublishDialog source={publishSource} user={userProfile} onClose={()=>setPublishSource(null)} onDone={()=>{gallery.mine().then(r=>setMyPublications(r.works)).catch(()=>{});}}/>
+        <PublishDialog source={publishSource} user={userProfile} language={language} onClose={()=>setPublishSource(null)} onDone={()=>{gallery.mine().then(r=>setMyPublications(r.works)).catch(()=>{});}}/>
       </React.Suspense>
     )}
     {guestAnimationOpen && (
@@ -3317,7 +3329,14 @@ const App: React.FC = () => {
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                           <span>{language === 'en-US' ? 'Pro Ops' : '专业运营'}</span>
                           {proOps && proOps.servicePatterns.length > 0 ? (
-                            <span className="metro-header-mode-switch__dot" title="包含运行体系配置" />
+                            <span
+                              className="metro-header-mode-switch__dot"
+                              title={
+                                language === 'en-US'
+                                  ? 'Contains Pro Ops service configuration'
+                                  : '包含运行体系配置'
+                              }
+                            />
                           ) : null}
                         </span>
                       )
@@ -3527,7 +3546,7 @@ const App: React.FC = () => {
               />
                 </React.Suspense>
               )
-              : <div className="metro-guest-loading" role="status">正在打开本机草稿…</div>}
+              : <div className="metro-guest-loading" role="status">{language === 'en-US' ? 'Opening local draft…' : '正在打开本机草稿…'}</div>}
               {workspaceMode === 'pro' ? (
                 <div ref={setProStageHost} />
               ) : (
@@ -3538,6 +3557,7 @@ const App: React.FC = () => {
                   stations={stations}
                   currentLineId={currentLineId}
                   inputRef={commandInputRef}
+                  language={language}
                 />
               )}
             </div>
@@ -3555,7 +3575,7 @@ const App: React.FC = () => {
                         color: 'var(--color-text-muted)'
                       }}
                     >
-                      正在加载专业运营工作台…
+                      {language === 'en-US' ? 'Loading Pro Ops workspace…' : '正在加载专业运营工作台…'}
                     </div>
                   }
                 >
@@ -3565,6 +3585,7 @@ const App: React.FC = () => {
                     sections={sections}
                     mapSettings={mapSettings}
                     mapDisplayName={mapDisplayName}
+                    language={language}
                     initialProOps={proOps}
                     isMobileCompact={isMobileViewport}
                     siderHost={proSiderHost}
@@ -3592,8 +3613,14 @@ const App: React.FC = () => {
               settings={mapSettings}
               metersPerUnit={proOps?.scaleConfig?.metersPerUnit}
               sectionMeters={videoSectionMeters}
-              defaultTitle={currentMap?.name || localProject?.name || (guestDraftId ? mapName : '') || '城市轨道线网历程'}
+              defaultTitle={
+                currentMap?.name ||
+                localProject?.name ||
+                (guestDraftId ? mapName : '') ||
+                (language === 'en-US' ? 'Transit Network Evolution' : '城市轨道线网历程')
+              }
               config={mapSettings.videoExport}
+              language={language}
               onChange={(config) => {
                 if (JSON.stringify(mapSettingsRef.current.videoExport) === JSON.stringify(config)) return;
                 pushHistory();
@@ -3628,6 +3655,7 @@ const App: React.FC = () => {
             <AIAssistantModal
               open={aiModalOpen}
               busy={aiBusy}
+              language={language}
               userId={userProfile?.id || null}
               mapKey={currentMap?.id || localProject?.id || guestDraftId || 'draft'}
               mapName={mapDisplayName}
@@ -3790,7 +3818,7 @@ const App: React.FC = () => {
                   ]}
                 >
                   <List.Item.Meta
-                    avatar={<PrivateMapThumbnail map={item}/>}
+                    avatar={<PrivateMapThumbnail map={item} language={language} />}
                     title={
                       <Space size={8} wrap>
                         <span>{item.name}</span>
@@ -4480,6 +4508,7 @@ const App: React.FC = () => {
           <React.Suspense fallback={null}>
             <AIApiSettingsModal
               open={aiApiSettingsOpen}
+              language={language}
               onClose={() => setAiApiSettingsOpen(false)}
               onOpenAmapSettings={() => setAmapApiSettingsOpen(true)}
             />
@@ -4489,6 +4518,7 @@ const App: React.FC = () => {
           <React.Suspense fallback={null}>
             <AmapApiSettingsModal
               open={amapApiSettingsOpen}
+              language={language}
               onClose={() => setAmapApiSettingsOpen(false)}
               isCurrentlyGeoMode={mapSettings.baseMap.mode === 'amap'}
               onActivateGeoMode={() => {
