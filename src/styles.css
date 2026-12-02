@@ -3757,104 +3757,20 @@ body[data-interface-theme="dark"] .metro-profile-actions,
 .auth-brand-palette span:nth-child(3) { background: var(--metro-line-green); }
 .auth-brand-palette span:nth-child(4) { background: var(--metro-line-pink); }
 
-.auth-brand-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 28px;
-  position: relative;
-  z-index: 2;
-}
-
-.auth-brand-gallery-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 18px;
-  border-radius: var(--radius-md);
-  background: #ffffff;
-  color: #0f295c;
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 20px;
-  text-decoration: none;
-  box-shadow: 0 10px 26px rgba(2, 12, 34, 0.24);
-  transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
-}
-
-.auth-brand-gallery-cta:hover {
-  background: #eff6ff;
-  color: #0f295c;
-  transform: translateY(-1px);
-  box-shadow: 0 14px 30px rgba(2, 12, 34, 0.30);
-}
-
-.auth-brand-gallery-cta:focus-visible {
-  outline: 3px solid var(--metro-line-cyan);
-  outline-offset: 4px;
-}
-
 .auth-brand-download {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+  margin-top: 38px;
   padding: 10px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.65);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.06);
+  background: transparent;
   color: #fff;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 20px;
   text-decoration: none;
-  transition: background 0.16s ease, border-color 0.16s ease;
-}
-
-.auth-brand-showcase {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-  position: relative;
-  z-index: 2;
-}
-
-.auth-brand-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(15, 23, 42, 0.26);
-  backdrop-filter: blur(6px);
-  color: rgba(248, 250, 252, 0.94);
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 18px;
-  text-decoration: none;
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
-}
-
-.auth-brand-chip:hover {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.56);
-  color: #ffffff;
-  transform: translateY(-1px);
-}
-
-.auth-brand-chip i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.auth-brand-chip em {
-  font-style: normal;
-  font-size: 11.5px;
-  color: rgba(191, 219, 254, 0.9);
 }
 
 .auth-brand-download:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
@@ -4529,36 +4445,14 @@ body[data-interface-theme="dark"] .metro-modal-root .ant-input-affix-wrapper inp
 }
 
 /* 4. 可拖拽内嵌登录弹窗（DraggableModal + AuthPanel embedded）精致紧凑化 */
-.auth-guest-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.auth-gallery-btn.ant-btn {
-  height: 44px;
-  border: 1px solid rgba(37, 99, 235, 0.34);
-  border-radius: 9px;
-  color: var(--color-primary-700, #1d4ed8);
-  background: rgba(37, 99, 235, 0.08);
-  font-size: 14px;
-  font-weight: 700;
-}
-.auth-gallery-btn.ant-btn:hover {
-  border-color: var(--color-primary-600);
-  background: rgba(37, 99, 235, 0.14);
-  color: var(--color-primary-700, #1d4ed8);
-}
-
 .auth-preview-btn.ant-btn {
-  height: 42px;
-  margin-top: 0;
-  border: 1px solid rgba(37, 99, 235, 0.32);
+  height: 44px;
+  margin-top: 12px;
+  border: 1px solid rgba(37, 99, 235, 0.42);
   border-radius: 9px;
   color: var(--color-primary-600);
   background: transparent;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
 }
 .auth-preview-btn.ant-btn:hover {

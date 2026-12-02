@@ -1,24 +1,8 @@
 import React, { useId } from 'react';
 import { isDesktopClient } from '../lib/desktopClient';
 
-interface AuthBrandPanelProps {
-  onOpenGallery?: (path?: string) => void;
-}
-
-const FEATURED_WORKS: Array<{ label: string; meta: string; path: string; color: string }> = [
-  { label: '东京首都圈', meta: '87 线', path: '/works/example-tokyo-full', color: '#38bdf8' },
-  { label: '粤港澳大湾区', meta: '70 线', path: '/works/example-gba-full', color: '#34d399' },
-  { label: '北京全网', meta: '28 线', path: '/works/example-beijing-full', color: '#f87171' },
-  { label: '上海全网', meta: '21 线', path: '/works/example-shanghai-full', color: '#fbbf24' }
-];
-
-const AuthBrandPanel: React.FC<AuthBrandPanelProps> = ({ onOpenGallery }) => {
+const AuthBrandPanel: React.FC = () => {
   const id = `auth-map-${useId().replace(/:/g, '')}`;
-  const handleGalleryNav = (event: React.MouseEvent<HTMLAnchorElement>, path: string) => {
-    if (!onOpenGallery || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    onOpenGallery(path);
-  };
   return (
     <div className={`auth-brand-panel${isDesktopClient ? ' auth-brand-panel--desktop' : ''}`}>
       <div className="auth-brand-badge">
@@ -33,37 +17,14 @@ const AuthBrandPanel: React.FC<AuthBrandPanelProps> = ({ onOpenGallery }) => {
       <div className="auth-brand-copy">
         <h2 className="auth-brand-title"><span>从一条线路开始，</span><span>画出整座城市的地铁图。</span></h2>
         <div className="auth-brand-palette" aria-hidden="true"><span /><span /><span /><span /></div>
-        <div className="auth-brand-actions">
-          <a
-            className="auth-brand-gallery-cta"
-            href="/gallery"
-            onClick={(e) => handleGalleryNav(e, '/gallery')}
-          >
-            浏览作品广场 <span aria-hidden="true">→</span>
+        {!isDesktopClient && (
+          <a className="auth-brand-download" href="/downloads.html">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path d="M1 3.5 8.5 2.4v7H1zm8.5-1.3L19 1v8.4H9.5zM1 10.5h7.5v7L1 16.4zm8.5 0H19V19l-9.5-1.3z" />
+            </svg>
+            下载 Windows 客户端 <span aria-hidden="true">↗</span>
           </a>
-          {!isDesktopClient && (
-            <a className="auth-brand-download" href="/downloads.html">
-              <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                <path d="M1 3.5 8.5 2.4v7H1zm8.5-1.3L19 1v8.4H9.5zM1 10.5h7.5v7L1 16.4zm8.5 0H19V19l-9.5-1.3z" />
-              </svg>
-              Windows 客户端 <span aria-hidden="true">↗</span>
-            </a>
-          )}
-        </div>
-        <div className="auth-brand-showcase" aria-label="免登录直达四大都市圈范本">
-          {FEATURED_WORKS.map((item) => (
-            <a
-              key={item.path}
-              className="auth-brand-chip"
-              href={item.path}
-              onClick={(e) => handleGalleryNav(e, item.path)}
-            >
-              <i style={{ background: item.color }} aria-hidden="true" />
-              <span>{item.label}</span>
-              <em>{item.meta}</em>
-            </a>
-          ))}
-        </div>
+        )}
       </div>
       <div className="auth-brand-map" aria-hidden="true">
         <div className="auth-brand-map__glow" />
