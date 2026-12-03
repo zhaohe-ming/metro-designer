@@ -152,6 +152,26 @@ test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
+test('official New York City 2026 all-mode gallery seed validates with 30+ lines, 450+ stations, and newyork_wide light-city basemap', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const ny = seeds.find(item => item.id === 'example-newyork-full');
+  assert.ok(ny, 'official New York seed should be registered in gallerySeeds');
+  assert.equal(ny.category, 'real');
+  const clean = snapshot(ny.snapshot, false);
+  assert.ok(clean.lines.length >= 30, 'New York seed should contain 30+ subway/SIR/PATH/AirTrain lines');
+  assert.ok(clean.stations.length >= 450, 'New York seed should have 450+ unique stations');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'newyork_wide');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['Times Sq–42 St', 'Grand Central–42 St', 'World Trade Center', 'Fulton St', '14 St–Union Sq', '34 St–Herald Sq', 'Atlantic Av–Barclays Ctr', 'Coney Island–Stillwell Av', 'Flushing–Main St', 'St George', 'Newark Penn Station', 'Hoboken', 'JFK Terminal 4']) {
+    assert.ok(names.has(required), `missing required New York station: ${required}`);
+  }
+  const art = artwork({ title: ny.title, coverCrop: ny.coverCrop, snapshot: clean });
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
 test('all 6 fictional gallery seeds have bespoke light-city basemaps, full unique station names, paper labelDensity, and label-free covers', () => {
   const seeds = require('./lib/gallerySeeds');
   const fictionalIds = [
@@ -182,13 +202,14 @@ test('all 6 fictional gallery seeds have bespoke light-city basemaps, full uniqu
   }
 });
 
-test('all 4 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
+test('all 5 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
   const seeds = require('./lib/gallerySeeds');
   const expected = [
     { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },
     { id: 'example-beijing-full', minSegs: 28, minPatterns: 4 },
     { id: 'example-gba-full', minSegs: 70, minPatterns: 5 },
-    { id: 'example-tokyo-full', minSegs: 85, minPatterns: 5 }
+    { id: 'example-tokyo-full', minSegs: 85, minPatterns: 5 },
+    { id: 'example-newyork-full', minSegs: 30, minPatterns: 5 }
   ];
   for (const spec of expected) {
     const seed = seeds.find(item => item.id === spec.id);

@@ -347,4 +347,24 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(normalized.baseMap.lightCity?.archetype).toBe('tokyo_wide');
     expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
+
+  test('newyork_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'newyork_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'newyork_wide',
+          seed: 202605,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'ny_lbl', type: 'label', kind: 'district', x: 0, y: 0, text: 'MANHATTAN' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('newyork_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
+  });
 });

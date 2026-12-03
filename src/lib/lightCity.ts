@@ -100,7 +100,7 @@ export function getLightCityPalette(isDark = false): LightCityPalette {
  */
 export function shouldFeatherLightCityEdges(lightCity: Pick<LightCitySettings, 'archetype'> | undefined): boolean {
   return Boolean(
-    lightCity && (REAL_CITY_PACKS[lightCity.archetype] || lightCity.archetype === 'gba_wide' || lightCity.archetype === 'beijing_wide' || lightCity.archetype === 'tokyo_wide')
+    lightCity && (REAL_CITY_PACKS[lightCity.archetype] || lightCity.archetype === 'gba_wide' || lightCity.archetype === 'beijing_wide' || lightCity.archetype === 'tokyo_wide' || lightCity.archetype === 'newyork_wide')
   );
 }
 
@@ -1449,10 +1449,11 @@ export function buildLightCitySvgLayer(lightCity: LightCitySettings | undefined,
   }
 
   return `<g id="light-city-basemap" opacity="${r1(lightCity.opacity ?? 1)}"${maskAttr}>\n    ${maskDefs}${innerWrapOpen}${[
-    ...zonesOut,
+    ...(feathered ? [] : zonesOut),
     ...waterBanksOut,
     ...waterFillsOut,
     ...islandsOut,
+    ...(feathered ? zonesOut : []),
     ...roadOutersOut,
     ...roadInnersOut,
     ...labelsOut
@@ -1533,7 +1534,7 @@ function renderVectorLightCityInWorldSpace(
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  // 1. 建成区与公园绿地
+  // 1. 建成区与公园绿地（实景羽化城市的绿地延后至离岛之后绘制，确保曼哈顿中央公园、史泰登岛与台场绿地不被岛屿底色盖住）
   if (vis.zones) {
     if (!feathered && bundle.urbanFlats.length > 0) {
       ctx.fillStyle = pal.urbanFill;
@@ -1546,7 +1547,7 @@ function renderVectorLightCityInWorldSpace(
         strokeOrFillFlats(bundle.urbanFlats, true, true, true);
       }
     }
-    if (bundle.parkFlats.length > 0) {
+    if (!feathered && bundle.parkFlats.length > 0) {
       ctx.fillStyle = pal.parkFill;
       ctx.strokeStyle = pal.parkStroke;
       ctx.lineWidth = 1.2;
@@ -1604,6 +1605,19 @@ function renderVectorLightCityInWorldSpace(
       ctx.stroke(bundle.islandPath2d);
     } else {
       strokeOrFillFlats(bundle.islandFlats, true, true, true);
+    }
+  }
+
+  // 3.5 实景城市公园绿地（叠在陆地与岛屿之上）
+  if (feathered && vis.zones && bundle.parkFlats.length > 0) {
+    ctx.fillStyle = pal.parkFill;
+    ctx.strokeStyle = pal.parkStroke;
+    ctx.lineWidth = 1.2;
+    if (bundle.parkPath2d) {
+      ctx.fill(bundle.parkPath2d);
+      ctx.stroke(bundle.parkPath2d);
+    } else {
+      strokeOrFillFlats(bundle.parkFlats, true, true, true);
     }
   }
 

@@ -1,9 +1,10 @@
-// 官方真实都市全网（东京、北京、大湾区、上海）与六份手工设计的架空城市线网，封面与预览均由同一份几何生成。
+// 官方真实都市全网（东京、北京、大湾区、上海、纽约）与六份手工设计的架空城市线网，封面与预览均由同一份几何生成。
 
 const tokyoFullSeed = require('./tokyoGallerySeed.json');
 const beijingFullSeed = require('./beijingGallerySeed.json');
 const gbaFullSeed = require('./gbaGallerySeed.json');
 const shanghaiFullSeed = require('./shanghaiGallerySeed.json');
+const newyorkFullSeed = require('./newyorkGallerySeed.json');
 
 const pts = (list) => list.map(([x, y]) => ({ x, y }));
 
@@ -698,6 +699,7 @@ module.exports = [
   beijingFullSeed,
   gbaFullSeed,
   shanghaiFullSeed,
+  newyorkFullSeed,
   yunchuanSeed,
   huanwanSeed,
   shanhaiSeed,
