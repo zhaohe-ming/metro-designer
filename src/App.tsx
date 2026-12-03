@@ -17,7 +17,8 @@ import {
   ThunderboltOutlined,
   AppstoreOutlined,
   MoreOutlined,
-  PlaySquareOutlined
+  PlaySquareOutlined,
+  CrownOutlined
 } from '@ant-design/icons';
 import {
   api,
@@ -108,6 +109,15 @@ import type { ProOpsDocument } from './pro-ops/types';
 import { createEmptyProOpsDocument } from './pro-ops/types';
 import { getSectionDistanceTable } from './pro-ops/distance';
 import type { ProCanvasBridge, ProUndoBridge } from './pro-ops/ProWorkspace';
+import type { MembershipModalTab } from './components/MembershipModal';
+import {
+  applyPngCornerWatermark,
+  DEFAULT_UNRESTRICTED_MEMBERSHIP,
+  fetchMyMembership,
+  getTierDisplayMeta,
+  MembershipSnapshot
+} from './lib/membership';
+import './styles/membership.css';
 
 const ProWorkspace = React.lazy(() => import('./pro-ops/ProWorkspace'));
 const Canvas = React.lazy(() => import('./components/Canvas'));
@@ -123,6 +133,7 @@ const LightCityPickerModal = React.lazy(() =>
   import('./components/LightCityPanel').then((mod) => ({ default: mod.LightCityPickerModal }))
 );
 const AboutPanel = React.lazy(() => import('./components/AboutPanel'));
+const MembershipModal = React.lazy(() => import('./components/MembershipModal'));
 
 // 头像 dataURL 体积阈值：超过即认为是"需要压缩的大头像"。
 // 后端 PUT /api/me 给的硬上限是 200_000；这里取 60KB 作为"还能再瘦一点"的软阈值。
@@ -673,6 +684,33 @@ const App: React.FC = () => {
   const aboutModalMounted = useLazyMount(aboutVisible);
   const aiApiSettingsMounted = useLazyMount(aiApiSettingsOpen);
   const amapApiSettingsMounted = useLazyMount(amapApiSettingsOpen);
+
+  // ── 会员体系内测状态（受后端 MEMBERSHIP_MODE 环境变量总开关控制，普通用户默认 uiVisible=false / enforced=false）──
+  const [membership, setMembership] = useState<MembershipSnapshot>(DEFAULT_UNRESTRICTED_MEMBERSHIP);
+  const [membershipModalOpen, setMembershipModalOpen] = useState(false);
+  const [membershipModalTab, setMembershipModalTab] = useState<MembershipModalTab>('plans');
+  const [membershipGateReason, setMembershipGateReason] = useState<string | null>(null);
+  const membershipModalMounted = useLazyMount(membershipModalOpen);
+
+  const openMembershipModal = useCallback((reason?: string | null, tab: MembershipModalTab = 'plans') => {
+    setMembershipGateReason(reason || null);
+    setMembershipModalTab(tab);
+    setMembershipModalOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!userProfile?.id) {
+      setMembership(DEFAULT_UNRESTRICTED_MEMBERSHIP);
+      return;
+    }
+    let cancelled = false;
+    void fetchMyMembership().then((snap) => {
+      if (!cancelled) setMembership(snap);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [userProfile?.id, membershipModalOpen]);
 
   // ── 专业运营模式（Pro Operations Mode）旁路状态：普通绘制时保持冷引用，零拷贝、零包体加载 ──
   const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'pro'>('studio');
@@ -2030,8 +2068,13 @@ const App: React.FC = () => {
       }
     } catch (error: any) {
       if (getToken() === requestToken) {
-        if (wasVisible && documentSessionRef.current.isSameDocument(ticket)) setSaveMapVisible(true);
-        message.error({ content: error.message || '保存地图失败', key: 'save-map' });
+        if (error?.code === 'MEMBERSHIP_LIMIT_CLOUD_MAPS') {
+          message.destroy('save-map');
+          openMembershipModal(error.message || '云端存档已达上限，升级 Pro 可扩容至 50 张');
+        } else {
+          if (wasVisible && documentSessionRef.current.isSameDocument(ticket)) setSaveMapVisible(true);
+          message.error({ content: error.message || '保存地图失败', key: 'save-map' });
+        }
       } else message.destroy('save-map');
     } finally {
       saveMapInFlightRef.current = false;
@@ -2262,6 +2305,10 @@ const App: React.FC = () => {
 
     try {
       const { exportVideoFromStage } = await import('./lib/exportVideo');
+      const effectiveRes =
+        membership.enforced && membership.limits.videoMaxResolution === '720p' ? '720p' : config.resolution;
+      const effectiveFps =
+        membership.enforced && membership.limits.videoMaxFps === 30 ? 30 : config.fps;
       const blob = await exportVideoFromStage({
         stage: stageRef.current,
         segments: config.segments,
@@ -2273,8 +2320,8 @@ const App: React.FC = () => {
         subtitle: config.subtitle,
         titleDurationSec: config.titleDurationSec,
         aspectRatio: config.aspectRatio,
-        resolution: config.resolution,
-        fps: config.fps,
+        resolution: effectiveRes,
+        fps: effectiveFps,
         speedMultiplier: config.speedMultiplier,
         cameraMode: config.cameraMode,
         unopenedStyle: config.unopenedStyle,
@@ -2284,6 +2331,7 @@ const App: React.FC = () => {
         showLineLegend: config.showLineLegend,
         metersPerUnit: proOps?.scaleConfig?.metersPerUnit,
         sectionMeters: videoSectionMeters,
+        watermark: membership.enforced && membership.limits.videoWatermark,
         signal: controller.signal,
         onProgress: setVideoProgress,
         fetchAmapStaticMap: api.getAmapStaticMap,
@@ -2895,9 +2943,10 @@ const App: React.FC = () => {
         // 大尺寸线网下限制导出纹理边长与总像素预算，防止浏览器/移动端 WebView 超出 Canvas 上限导致空白或崩溃
         const maxSide = isAndroidClient ? 8192 : 12288;
         const maxArea = isAndroidClient ? 16_777_216 : 36_000_000;
+        const targetPngScale = membership.enforced ? membership.limits.pngMaxScale : 2;
         const safePixelRatio = Math.max(
           0.25,
-          Math.min(2, maxSide / Math.max(1, width, height), Math.sqrt(maxArea / Math.max(1, width * height)))
+          Math.min(targetPngScale, maxSide / Math.max(1, width, height), Math.sqrt(maxArea / Math.max(1, width * height)))
         );
         stage.width(width); stage.height(height);
         stage.position({ x: (width - maxX + minX) / 2 - minX, y: (height - maxY + minY) / 2 - minY });
@@ -2915,6 +2964,9 @@ const App: React.FC = () => {
       stage.batchDraw();
     }
     try {
+      if (membership.enforced && membership.limits.exportWatermark) {
+        dataUrl = await applyPngCornerWatermark(dataUrl, mapSettingsRef.current.canvasTheme === 'dark');
+      }
       const filename = `metro-line-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.png`;
       if (isAndroidClient) {
         const blob = await (await fetch(dataUrl)).blob();
@@ -2936,6 +2988,14 @@ const App: React.FC = () => {
   };
 
   const handleExportSvg = async () => {
+    if (membership.enforced && !membership.limits.allowSvgExport) {
+      openMembershipModal(
+        language === 'en-US'
+          ? 'Layered vector SVG export is a Pro / Founding feature. Free plan includes PNG export.'
+          : '全网无损分层矢量 SVG 导出为 Pro / Founding 会员权益，当前 Free 版可免费导出高清 PNG，或输入内测邀请码立即解锁。'
+      );
+      return;
+    }
     try {
       const { buildMetroSvg } = await import('./lib/exportSvg');
       const svgContent = buildMetroSvg({
@@ -3157,6 +3217,22 @@ const App: React.FC = () => {
     newMapMenuItem,
     ...localProjectMenuItems,
     { key: 'maps', icon: <FolderOpenOutlined />, label: language === 'en-US' ? 'My maps' : '我的地图', onClick: handleOpenMapList },
+    ...(membership.uiVisible
+      ? [
+          {
+            key: 'membership',
+            icon: <CrownOutlined />,
+            label: membership.isAdmin
+              ? language === 'en-US'
+                ? 'Membership & Beta Console'
+                : '会员中心 · 内测控制台'
+              : language === 'en-US'
+                ? 'Membership & Invites'
+                : '会员权益与邀请码',
+            onClick: () => openMembershipModal(null, membership.isAdmin ? 'admin' : 'plans')
+          }
+        ]
+      : []),
     { type: 'divider' as const },
     { key: 'profile', icon: <UserOutlined />, label: language === 'en-US' ? 'Account' : '个人中心', onClick: () => setProfileVisible(true) },
     ...settingsMenuItems,
@@ -3496,6 +3572,28 @@ const App: React.FC = () => {
                 );
               })()}
 
+              {membership.uiVisible ? (
+                <Tooltip
+                  title={
+                    membership.adminOverrideTier
+                      ? '管理员模拟模式生效中 · 点击一键切换 Free / Pro / Founding 或管理邀请码'
+                      : membership.isAdmin
+                        ? '会员体系内测控制台（仅管理员可见）'
+                        : '查看会员权益与兑换邀请码'
+                  }
+                >
+                  <button
+                    type="button"
+                    className={`metro-header-membership-pill ${getTierDisplayMeta(membership.effectiveTier, language === 'en-US').toneClass}`}
+                    onClick={() => openMembershipModal(null, membership.isAdmin ? 'admin' : 'plans')}
+                  >
+                    <CrownOutlined />
+                    <span>{getTierDisplayMeta(membership.effectiveTier, language === 'en-US').shortLabel}</span>
+                    {membership.adminOverrideTier ? <span className="metro-header-membership-pill__sim" /> : null}
+                  </button>
+                </Tooltip>
+              ) : null}
+
               <Dropdown menu={{ items: userMenuItems }} overlayClassName="metro-user-dropdown" trigger={['click']} placement="bottomRight">
                 {isSignedInView ? (
                   <button type="button" className="user-chip user-chip--trigger">
@@ -3670,6 +3768,10 @@ const App: React.FC = () => {
                     onExitProMode={() => setWorkspaceMode('studio')}
                     onBindCanvasBridge={setProCanvasBridge}
                     onBindUndoBridge={setProUndoBridge}
+                    maxPatterns={membership.enforced ? membership.limits.maxProOpsPatterns : null}
+                    maxExpressPatterns={membership.enforced ? membership.limits.maxProOpsExpressPatterns : null}
+                    allowFullRidership={!membership.enforced || membership.limits.allowFullRidership}
+                    onRequireUpgrade={(reason) => openMembershipModal(reason)}
                   />
                 </React.Suspense>
               </>
@@ -3704,6 +3806,10 @@ const App: React.FC = () => {
               onCancel={() => setVideoModalOpen(false)}
               onConfirm={handleConfirmSegments}
               requiresLogin={!userProfile && !isDesktopClient && !hasDesktopBridge()}
+              maxResolution={membership.enforced ? membership.limits.videoMaxResolution : '1080p'}
+              maxFps={membership.enforced ? membership.limits.videoMaxFps : 60}
+              watermark={membership.enforced && membership.limits.videoWatermark}
+              onRequireUpgrade={(reason) => openMembershipModal(reason)}
             />
           </React.Suspense>
         )}
@@ -3719,8 +3825,31 @@ const App: React.FC = () => {
               mapName={mapDisplayName}
               defaultTheme={mapSettings.canvasTheme}
               language={language}
+              allowSvgExport={!membership.enforced || membership.limits.allowSignageSvg}
+              exportWatermark={membership.enforced && membership.limits.exportWatermark}
+              onRequireUpgrade={(reason) => openMembershipModal(reason)}
               onClose={() => setSignageLineId(null)}
               onSelectLineId={setSignageLineId}
+            />
+          </React.Suspense>
+        )}
+
+        {membershipModalMounted && (
+          <React.Suspense fallback={null}>
+            <MembershipModal
+              open={membershipModalOpen}
+              membership={membership}
+              initialTab={membershipModalTab}
+              gateReason={membershipGateReason}
+              language={language}
+              onClose={() => {
+                setMembershipModalOpen(false);
+                setMembershipGateReason(null);
+              }}
+              onMembershipChange={(next) => {
+                setMembership(next);
+                setMembershipGateReason(null);
+              }}
             />
           </React.Suspense>
         )}

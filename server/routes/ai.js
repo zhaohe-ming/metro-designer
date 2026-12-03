@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 
 module.exports = function registerAiRoutes(app, ctx) {
-  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET } = ctx;
+  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership } = ctx;
 
   // ── AI 接入（支持官方每日免费额度 + 用户本地自填 API Key 安全透传）──────────
   const AI_DAILY_EDIT_LIMIT = Math.max(1, Number(process.env.AI_DAILY_EDIT_LIMIT) || 20);
@@ -19,12 +19,41 @@ module.exports = function registerAiRoutes(app, ctx) {
     }
   }
 
-  function getAiQuotaRemaining(kind, userKey) {
-    const limit = kind === 'translate' ? AI_DAILY_TRANSLATE_LIMIT : AI_DAILY_EDIT_LIMIT;
+  async function resolveUserAiLimits(userId) {
+    if (userId && membership) {
+      try {
+        const m = await membership.resolveUserContext(userId);
+        if (m.active) {
+          return {
+            edit: m.limits.aiDailyEditLimit,
+            translate: m.limits.aiDailyTranslateLimit
+          };
+        }
+      } catch {
+        /* 会员服务查询异常时优雅回退默认限额，绝不阻断主功能 */
+      }
+    }
+    return { edit: AI_DAILY_EDIT_LIMIT, translate: AI_DAILY_TRANSLATE_LIMIT };
+  }
+
+  function getAiQuotaRemaining(kind, userKey, limitOverride) {
+    const fallback = kind === 'translate' ? AI_DAILY_TRANSLATE_LIMIT : AI_DAILY_EDIT_LIMIT;
+    const limit = Number.isFinite(Number(limitOverride)) && Number(limitOverride) > 0 ? Number(limitOverride) : fallback;
     if (!userKey) return { limit, used: 0, remaining: limit };
     const today = currentUtc8DateKey();
     const used = aiDailyUsageMap.get(`${today}:${kind}:${userKey}`) || 0;
     return { limit, used, remaining: Math.max(0, limit - used) };
+  }
+
+  function getAiQuotaSnapshot(userId, limits) {
+    const editQ = getAiQuotaRemaining('edit', userId, limits?.aiDailyEditLimit);
+    const transQ = getAiQuotaRemaining('translate', userId, limits?.aiDailyTranslateLimit);
+    return {
+      editLimit: editQ.limit,
+      editRemaining: editQ.remaining,
+      translateLimit: transQ.limit,
+      translateRemaining: transQ.remaining
+    };
   }
 
   function consumeAiQuota(kind, userKey) {
@@ -81,10 +110,12 @@ module.exports = function registerAiRoutes(app, ctx) {
     }
   }
 
-  app.get('/api/ai/status', (req, res) => {
-    const uid = tryReadOptionalUserId(req) || `ip:${clientKey(req)}`;
-    const editQ = getAiQuotaRemaining('edit', uid);
-    const transQ = getAiQuotaRemaining('translate', uid);
+  app.get('/api/ai/status', asyncHandler(async (req, res) => {
+    const authUid = tryReadOptionalUserId(req);
+    const uid = authUid || `ip:${clientKey(req)}`;
+    const limits = await resolveUserAiLimits(authUid);
+    const editQ = getAiQuotaRemaining('edit', uid, limits.edit);
+    const transQ = getAiQuotaRemaining('translate', uid, limits.translate);
     res.json({
       officialAvailable: ai.hasKey(),
       defaultModel: ai.DEEPSEEK_MODEL,
@@ -93,7 +124,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       translateDailyLimit: transQ.limit,
       translateRemaining: transQ.remaining
     });
-  });
+  }));
 
   app.post('/api/ai/test-key', aiLimiter, asyncHandler(async (req, res) => {
     const apiKey = String(req.body?.apiKey || req.headers['x-custom-ai-key'] || '').trim();
@@ -140,13 +171,14 @@ module.exports = function registerAiRoutes(app, ctx) {
           message: '平台暂未配置官方 AI 密钥，请在 AI 助手「API 设置」中填入自有 API Key'
         });
       }
-      const q = getAiQuotaRemaining('translate', quotaKey);
+      const limits = await resolveUserAiLimits(req.userId);
+      const q = getAiQuotaRemaining('translate', quotaKey, limits.translate);
       res.setHeader('X-AI-Quota-Limit', String(q.limit));
       res.setHeader('X-AI-Quota-Remaining', String(q.remaining));
       if (q.remaining <= 0) {
         return res.status(429).json({
           code: 'AI_QUOTA_EXCEEDED',
-          message: `今日免费站名翻译额度（${q.limit} 次）已用完，可在 AI 助手「API 设置」填入自有 API Key 继续无限使用`
+          message: `今日官方站名翻译额度（${q.limit} 次）已用完，可在 AI 助手「API 设置」填入自有 API Key 继续无限使用`
         });
       }
     }
@@ -658,7 +690,7 @@ module.exports = function registerAiRoutes(app, ctx) {
   // 共享的请求预处理：校验 messages + 组装 LLM payload + 收集 id 集合。
   // 返回 { error, status } 表示校验失败；否则 { llmMessages, lineIds, stationIds }。
   // /api/ai/edit（一次性）和 /api/ai/edit-stream（流式）共用。
-  function prepareAiEdit(req) {
+  async function prepareAiEdit(req) {
     let history = Array.isArray(req.body?.messages) ? req.body.messages : null;
     if (!history) {
       const single = String(req.body?.message || '').trim();
@@ -684,6 +716,7 @@ module.exports = function registerAiRoutes(app, ctx) {
 
     const customConfig = readCustomAiHeaders(req);
     const quotaKey = req.userId || `ip:${clientKey(req)}`;
+    let editLimit = AI_DAILY_EDIT_LIMIT;
 
     if (!customConfig) {
       if (!ai.hasKey()) {
@@ -693,10 +726,12 @@ module.exports = function registerAiRoutes(app, ctx) {
           status: 503
         };
       }
-      const q = getAiQuotaRemaining('edit', quotaKey);
+      const limits = await resolveUserAiLimits(req.userId);
+      editLimit = limits.edit;
+      const q = getAiQuotaRemaining('edit', quotaKey, editLimit);
       if (q.remaining <= 0) {
         return {
-          error: `今日官方免费 AI 规划额度（${q.limit} 次）已用完，点击右上角「API 设置」填入自有 API Key 即可无限畅享`,
+          error: `今日官方 AI 规划额度（${q.limit} 次）已用完，点击右上角「API 设置」填入自有 API Key 即可无限畅享`,
           code: 'AI_QUOTA_EXCEEDED',
           status: 429,
           quota: q
@@ -762,7 +797,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       ...history.map((m) => ({ role: m.role, content: m.content }))
     ];
 
-    return { llmMessages, lineIds, stationIds, customConfig, quotaKey };
+    return { llmMessages, lineIds, stationIds, customConfig, quotaKey, editLimit };
   }
 
   // 把 tool calls（可能来自一次性 message.tool_calls，也可能来自流式累加的 {name,arguments}）
@@ -795,7 +830,7 @@ module.exports = function registerAiRoutes(app, ctx) {
 
   // 一次性（非流式）AI 编辑路由。保留给老前端 / curl 测试。
   app.post('/api/ai/edit', authOrCustomKey, aiLimiter, asyncHandler(async (req, res) => {
-    const prepared = prepareAiEdit(req);
+    const prepared = await prepareAiEdit(req);
     if (prepared.error) {
       return res.status(prepared.status).json({ message: prepared.error, ...(prepared.code ? { code: prepared.code } : {}) });
     }
@@ -813,7 +848,7 @@ module.exports = function registerAiRoutes(app, ctx) {
     }
     if (!prepared.customConfig) {
       consumeAiQuota('edit', prepared.quotaKey);
-      const q = getAiQuotaRemaining('edit', prepared.quotaKey);
+      const q = getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit);
       res.setHeader('X-AI-Quota-Limit', String(q.limit));
       res.setHeader('X-AI-Quota-Remaining', String(q.remaining));
     }
@@ -830,7 +865,7 @@ module.exports = function registerAiRoutes(app, ctx) {
   //   { type: 'done', operations, explanation, skipped, quotaRemaining? } 流结束 + 解析结果
   //   { type: 'error', message, code? }                出错
   app.post('/api/ai/edit-stream', authOrCustomKey, aiLimiter, asyncHandler(async (req, res) => {
-    const prepared = prepareAiEdit(req);
+    const prepared = await prepareAiEdit(req);
     if (prepared.error) {
       return res.status(prepared.status).json({ message: prepared.error, ...(prepared.code ? { code: prepared.code } : {}) });
     }
@@ -868,7 +903,7 @@ module.exports = function registerAiRoutes(app, ctx) {
     let quotaRemaining;
     if (!prepared.customConfig) {
       consumeAiQuota('edit', prepared.quotaKey);
-      quotaRemaining = getAiQuotaRemaining('edit', prepared.quotaKey).remaining;
+      quotaRemaining = getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit).remaining;
     }
     const { operations, skipped } = toolCallsToOperations(result.toolCalls, prepared.lineIds, prepared.stationIds);
     send({
@@ -880,4 +915,6 @@ module.exports = function registerAiRoutes(app, ctx) {
     });
     res.end();
   }));
+
+  return { getAiQuotaSnapshot };
 };

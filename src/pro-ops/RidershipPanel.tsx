@@ -42,6 +42,8 @@ export interface RidershipPanelProps {
   diffResult: RidershipDiffResult | null;
   isComputing?: boolean;
   isExportingImage?: boolean;
+  allowFullRidership?: boolean;
+  onRequireUpgrade?: (reason: string) => void;
   onChangeOverlayMode: (mode: ProRidershipOverlayMode) => void;
   onUpdateConfig: (patch: Partial<ProRidershipConfig>) => void;
   onSelectFocusStation: (stationId: string | null) => void;
@@ -94,6 +96,8 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
   diffResult,
   isComputing = false,
   isExportingImage = false,
+  allowFullRidership = true,
+  onRequireUpgrade,
   onChangeOverlayMode,
   onUpdateConfig,
   onSelectFocusStation,
@@ -246,8 +250,18 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           size="sm"
           block
           ariaLabel={isEn ? 'Forecast time period' : '预测时段切换'}
-          value={liveConfig.scenario}
-          onChange={(v) => onUpdateConfig({ scenario: v as ProRidershipScenario })}
+          value={allowFullRidership ? liveConfig.scenario : 'am_peak'}
+          onChange={(v) => {
+            if (!allowFullRidership && v !== 'am_peak') {
+              onRequireUpgrade?.(
+                isEn
+                  ? 'PM Peak and Off-Peak multi-scenario ridership forecasting requires Pro / Founding.'
+                  : '晚高峰 / 全天平峰多情景客流仿真为 Pro / Founding 会员权益，当前 Free 版支持早高峰基础客流热力预览。'
+              );
+              return;
+            }
+            onUpdateConfig({ scenario: v as ProRidershipScenario });
+          }}
           options={scenarioOptions}
         />
 
@@ -356,8 +370,18 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           size="sm"
           block
           ariaLabel={isEn ? 'Regional demand brush tool' : '区域热力画笔类型'}
-          value={demandBrushKind}
-          onChange={(v) => onChangeDemandBrushKind(v as ProDemandZoneKind | 'off')}
+          value={allowFullRidership ? demandBrushKind : 'off'}
+          onChange={(v) => {
+            if (!allowFullRidership && v !== 'off') {
+              onRequireUpgrade?.(
+                isEn
+                  ? 'Custom regional demand zone painting requires Pro / Founding.'
+                  : '自定义居住/就业/枢纽需求区画笔为 Pro / Founding 会员权益，当前 Free 版支持基础热力预览。'
+              );
+              return;
+            }
+            onChangeDemandBrushKind(v as ProDemandZoneKind | 'off');
+          }}
           options={brushOptions}
         />
 
@@ -862,8 +886,18 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           size="sm"
           block
           ariaLabel={isEn ? 'Ridership breakdowns' : '客流排行与诊断'}
-          value={rankTab}
-          onChange={(v) => setRankTab(v as typeof rankTab)}
+          value={!allowFullRidership && rankTab === 'advice' ? 'sections' : rankTab}
+          onChange={(v) => {
+            if (!allowFullRidership && v === 'advice') {
+              onRequireUpgrade?.(
+                isEn
+                  ? 'Automated congestion diagnosis & service optimization recommendations require Pro / Founding.'
+                  : '客流拥堵诊断与交路优化建议报告为 Pro / Founding 会员权益。'
+              );
+              return;
+            }
+            setRankTab(v as typeof rankTab);
+          }}
           options={rankOptions}
         />
 

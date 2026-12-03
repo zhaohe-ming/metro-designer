@@ -25,6 +25,9 @@ interface LineSignageModalProps {
   mapName?: string;
   defaultTheme?: SignageTheme;
   language?: 'zh-CN' | 'en-US';
+  allowSvgExport?: boolean;
+  exportWatermark?: boolean;
+  onRequireUpgrade?: (reason: string) => void;
   onClose: () => void;
   onSelectLineId: (lineId: string) => void;
 }
@@ -38,6 +41,9 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
   mapName,
   defaultTheme = 'light',
   language = 'zh-CN',
+  allowSvgExport = true,
+  exportWatermark = false,
+  onRequireUpgrade,
   onClose,
   onSelectLineId
 }) => {
@@ -115,6 +121,14 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
   };
 
   const handleExportSvg = async () => {
+    if (!allowSvgExport) {
+      onRequireUpgrade?.(
+        isEn
+          ? 'Vector SVG export for station/carriage signage is a Pro / Founding feature.'
+          : '单线站台 / 车厢导视图无损矢量 SVG 导出为 Pro / Founding 会员权益，当前 Free 版可免费导出高清 PNG。'
+      );
+      return;
+    }
     if (!svgContent) return;
     setExporting('svg');
     try {
@@ -131,7 +145,7 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
     if (!svgContent) return;
     setExporting('png');
     try {
-      const blob = await rasterizeSignageSvgToPngBlob(svgContent, 3);
+      const blob = await rasterizeSignageSvgToPngBlob(svgContent, exportWatermark ? 2 : 3);
       await saveBlob(blob, makeFilename('png'));
     } catch (err: any) {
       message.error(err?.message || (isEn ? 'Failed to export PNG' : 'PNG 导出失败'));
@@ -236,6 +250,7 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
             onClick={() => void handleExportSvg()}
           >
             {isEn ? 'Export SVG' : '导出矢量 SVG'}
+            {!allowSvgExport ? ' · Pro' : ''}
           </Button>
           <Button
             type="primary"

@@ -6,8 +6,8 @@ const createStore = require('./galleryStore');
 const { resolveGalleryAdmins } = require('./galleryAccess');
 
 module.exports = function registerGallery(app, ctx) {
-  const { auth, storage, JWT_SECRET, AMAP_WEB_SERVICE_KEY } = ctx;
-  const store=createStore(ctx), wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(e=>e.status?res.status(e.status).json({message:e.message}):next(e));
+  const { auth, storage, JWT_SECRET, AMAP_WEB_SERVICE_KEY, membership } = ctx;
+  const store=createStore(ctx), wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(e=>e.status?res.status(e.status).json({message:e.message,...(e.code?{code:e.code}:{})}):next(e));
   const optional=(req,res,next)=>{
     const token=(req.headers.authorization||'').replace(/^Bearer /,'');
     if(token)try{const payload=jwt.verify(token,JWT_SECRET);if(!payload.purpose||payload.purpose==='login')req.userId=payload.userId;}catch{ /* Public browsing remains available after a session expires. */ }
@@ -88,8 +88,24 @@ module.exports = function registerGallery(app, ctx) {
     const sourceToken=jwt.sign({purpose:'gallery-fork',origin},JWT_SECRET);
     res.set('Cache-Control','no-store').json({name:`${p.title} · 副本`,snapshot:p.snapshot,sourceToken,origin});
   }));
+  const countUserPublicWorks=async userId=>{
+    if(!userId)return 0;
+    const all=await store.list();
+    return all.filter(w=>!w.example&&w.ownerId===String(userId)&&(w.visibility==='public'||w.reviewStatus==='pending')).length;
+  };
   app.post('/api/gallery/works',auth,submitLimit,wrap(async(req,res)=>{
     const user=await verified(req),map=await storage.getMap(req.userId,req.body.sourceMapId);if(!map)throw fail('请先保存地图',404);
+    if(membership){
+      const m=await membership.resolveUserContext(req.userId);
+      if(m.active&&m.limits.maxPublicGallery!==null){
+        const currentCount=await countUserPublicWorks(req.userId);
+        if(currentCount>=m.limits.maxPublicGallery){
+          const err=fail(`当前方案同时最多公开 ${m.limits.maxPublicGallery} 件广场作品，升级 Pro 可享无限公开发布`,403);
+          err.code='MEMBERSHIP_LIMIT_GALLERY';
+          throw err;
+        }
+      }
+    }
     const proRec=typeof storage.getMapProOps==='function'?await storage.getMapProOps(req.userId,map.id):null;
     const sourceMap=proRec?.proOps?{...map,proOps:proRec.proOps}:map;
     const pending=publication(req.body,sourceMap,author(user),await store.origin(map.id,req.userId));pending.cover=await cover(pending,`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(pending.coverCrop)}`);
@@ -123,6 +139,7 @@ module.exports = function registerGallery(app, ctx) {
   return {
     readOrigin(token){if(!token)return null;try{const data=jwt.verify(token,JWT_SECRET);if(data.purpose!=='gallery-fork'||!data.origin?.id)throw Error();return data.origin;}catch(e){throw fail('复制来源凭证已过期，请从作品页重新复制');}},
     recordOrigin:(mapId,userId,origin)=>origin?store.setOrigin(mapId,userId,origin):Promise.resolve(),
-    copyOrigin:async(fromId,mapId,userId)=>{const ownedMap=await storage.getMap(userId,fromId);if(!ownedMap)return;const origin=await store.origin(fromId,userId);if(origin)await store.setOrigin(mapId,userId,origin);}
+    copyOrigin:async(fromId,mapId,userId)=>{const ownedMap=await storage.getMap(userId,fromId);if(!ownedMap)return;const origin=await store.origin(fromId,userId);if(origin)await store.setOrigin(mapId,userId,origin);},
+    countUserPublicWorks
   };
 };

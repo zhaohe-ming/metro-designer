@@ -122,6 +122,10 @@ export interface ProWorkspaceProps {
   onExitProMode: () => void;
   onBindCanvasBridge: (bridge: ProCanvasBridge | null) => void;
   onBindUndoBridge: (bridge: ProUndoBridge | null) => void;
+  maxPatterns?: number | null;
+  maxExpressPatterns?: number | null;
+  allowFullRidership?: boolean;
+  onRequireUpgrade?: (reason: string) => void;
 }
 
 const MAX_PRO_HISTORY = 40;
@@ -142,7 +146,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   onProOpsChange,
   onExitProMode,
   onBindCanvasBridge,
-  onBindUndoBridge
+  onBindUndoBridge,
+  maxPatterns = null,
+  maxExpressPatterns = null,
+  allowFullRidership = true,
+  onRequireUpgrade
 }) => {
   const isEn = language === 'en-US';
   const graph: MapGraph = useMemo(() => ({ lines, stations, sections }), [lines, stations, sections]);
@@ -1051,36 +1059,56 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       }
       return;
     }
-    const firstSectionStep = created[0].routeSteps.find((s) => s.kind === 'section');
+    const allowedBatch =
+      maxPatterns !== null
+        ? created.slice(0, Math.max(0, maxPatterns - reconciledState.proOps.servicePatterns.length))
+        : created;
+    if (maxPatterns !== null && allowedBatch.length === 0) {
+      onRequireUpgrade?.(
+        isEn
+          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for unlimited timetables.`
+          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 可解锁无限交路与全网运行图仿真。`
+      );
+      return;
+    }
+    const firstSectionStep = allowedBatch[0].routeSteps.find((s) => s.kind === 'section');
     const firstLineId =
       firstSectionStep && firstSectionStep.kind === 'section'
         ? firstSectionStep.lineId
         : lines[0]?.id || '';
     commitDoc((prev) => ({
       ...prev,
-      servicePatterns: [...prev.servicePatterns, ...created]
+      servicePatterns: [...prev.servicePatterns, ...allowedBatch]
     }));
     if (!hadExisting) {
-      setSelectedPatternId(created[0].id);
+      setSelectedPatternId(allowedBatch[0].id);
       setCorridorLineId(firstLineId);
       message.success(
         isEn
-          ? `Generated ${created.length} local service patterns across the network`
-          : `已为全网各主支线及区段生成 ${created.length} 条普通车交路`
+          ? `Generated ${allowedBatch.length} local service patterns across the network`
+          : `已为线网生成 ${allowedBatch.length} 条普通车交路`
       );
     } else {
-      setSelectedPatternId((prev) => prev || created[0].id);
+      setSelectedPatternId((prev) => prev || allowedBatch[0].id);
       setCorridorLineId((prev) => prev || firstLineId);
       message.success(
         isEn
-          ? `Added ${created.length} local patterns for the remaining ${coveredLineCount} lines`
-          : `已为其余 ${coveredLineCount} 条线路补齐 ${created.length} 条普通车交路`
+          ? `Added ${allowedBatch.length} local patterns for the remaining ${coveredLineCount} lines`
+          : `已补齐 ${allowedBatch.length} 条普通车交路`
       );
     }
   };
 
   const handleAddLocalPattern = () => {
     if (!targetLineId) return;
+    if (maxPatterns !== null && reconciledState.proOps.servicePatterns.length >= maxPatterns) {
+      onRequireUpgrade?.(
+        isEn
+          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for unlimited timetables.`
+          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 可解锁无限交路与跨线贯通运行。`
+      );
+      return;
+    }
     const p = createLineAllStopPattern(graph, targetLineId, targetVariantKey || undefined);
     if (!p) {
       message.warning(isEn ? 'This line has no connected sections yet' : '该线路尚无有效连接区间');
@@ -1094,6 +1122,25 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
   const handleAddExpressPattern = () => {
     if (!targetLineId) return;
+    if (maxPatterns !== null && reconciledState.proOps.servicePatterns.length >= maxPatterns) {
+      onRequireUpgrade?.(
+        isEn
+          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for unlimited timetables.`
+          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 可解锁无限交路与快慢车越行。`
+      );
+      return;
+    }
+    const existingExpressCount = reconciledState.proOps.servicePatterns.filter(
+      (item) => item.category === 'express'
+    ).length;
+    if (maxExpressPatterns !== null && existingExpressCount >= maxExpressPatterns) {
+      onRequireUpgrade?.(
+        isEn
+          ? `Free plan supports up to ${maxExpressPatterns} express pattern. Upgrade to Pro / Founding for unlimited express services.`
+          : `当前 Free 免费版最多配置 ${maxExpressPatterns} 条快车交路，升级 Pro / Founding 可解锁无限快慢车混跑仿真。`
+      );
+      return;
+    }
     const rawExpress = createLineExpressPattern(graph, targetLineId, targetVariantKey || undefined);
     if (!rawExpress) {
       message.warning(isEn ? 'This line has no connected sections yet' : '该线路尚无有效连接区间');
@@ -1675,6 +1722,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   diffResult={ridershipDiff}
                   isComputing={isRidershipComputing}
                   isExportingImage={isExportingRidershipImg}
+                  allowFullRidership={allowFullRidership}
+                  onRequireUpgrade={onRequireUpgrade}
                   onChangeOverlayMode={setRidershipOverlayMode}
                   onUpdateConfig={handleUpdateRidershipConfig}
                   onSelectFocusStation={(sid) => {

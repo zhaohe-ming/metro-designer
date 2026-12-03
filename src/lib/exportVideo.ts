@@ -83,6 +83,8 @@ export interface VideoSceneOptions {
     image: CanvasImageSource;
   }>;
   isPreviewPlaceholderMap?: boolean;
+  /** 免费版导出时叠加低调右下角品牌角标；Pro / Founding / 未开启拦截时不叠加 */
+  watermark?: boolean;
 }
 
 export interface VideoSegmentMarker {
@@ -125,6 +127,7 @@ export interface ExportVideoOptions {
   showLineLegend?: boolean;
   metersPerUnit?: number;
   sectionMeters?: Readonly<Record<string, number>>;
+  watermark?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: VideoExportProgress) => void;
   fetchAmapStaticMap: (params: {
@@ -2605,6 +2608,31 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       ctx.fillText(attrText, width - Math.round(18 * uiScale), height - Math.round(10 * uiScale));
       ctx.restore();
     }
+
+    if (opts.watermark) {
+      const wmDark = settings.canvasTheme === 'dark';
+      ctx.save();
+      const wmPx = Math.max(11, Math.round(13 * uiScale));
+      ctx.font = `600 ${wmPx}px ${SANS_STACK}`;
+      const wmText = 'TransitCanvas 免费预览 · transitcanvas.com';
+      const tw = ctx.measureText(wmText).width;
+      const padX = Math.round(10 * uiScale);
+      const pillH = Math.round(wmPx * 1.9);
+      const pillW = Math.round(tw + padX * 2);
+      const wx = width - Math.round(18 * uiScale) - pillW;
+      const wy = Math.round(16 * uiScale);
+      ctx.fillStyle = wmDark ? 'rgba(15, 23, 42, 0.68)' : 'rgba(255, 255, 255, 0.8)';
+      ctx.strokeStyle = wmDark ? 'rgba(148, 163, 184, 0.3)' : 'rgba(15, 23, 42, 0.14)';
+      ctx.lineWidth = Math.max(1, uiScale);
+      roundRect(ctx, wx, wy, pillW, pillH, pillH / 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = wmDark ? 'rgba(241, 245, 249, 0.86)' : 'rgba(15, 23, 42, 0.78)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(wmText, wx + pillW / 2, wy + pillH / 2 + 0.5);
+      ctx.restore();
+    }
   };
 
   return {
@@ -2801,7 +2829,8 @@ export async function exportVideoFromStage(opts: ExportVideoOptions): Promise<Bl
     metersPerUnit,
     sectionMeters,
     amapPlan,
-    amapImages
+    amapImages,
+    watermark: opts.watermark
   });
 
   const canvas = document.createElement('canvas');

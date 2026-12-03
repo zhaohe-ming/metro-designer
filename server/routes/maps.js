@@ -1,7 +1,7 @@
 const { normalizeMapSettings } = require('../lib/mapSettings');
 
 module.exports = function registerMapRoutes(app, ctx) {
-  const { auth, asyncHandler, storage, galleryService } = ctx;
+  const { auth, asyncHandler, storage, galleryService, membership } = ctx;
 
   app.get('/api/maps', auth, asyncHandler(async (req, res) => {
     const maps = await storage.listMaps(req.userId);
@@ -21,6 +21,21 @@ module.exports = function registerMapRoutes(app, ctx) {
     }
     if (!name || !Array.isArray(lines) || !Array.isArray(stations) || !Array.isArray(sections)) {
       return res.status(400).json({ message: '地图数据不完整' });
+    }
+    if (membership) {
+      const m = await membership.resolveUserContext(req.userId);
+      if (m.active && m.limits.maxCloudMaps !== null) {
+        const existingMaps = await storage.listMaps(req.userId);
+        if (existingMaps.length >= m.limits.maxCloudMaps) {
+          return res.status(403).json({
+            code: 'MEMBERSHIP_LIMIT_CLOUD_MAPS',
+            requiredTier: 'pro',
+            limit: m.limits.maxCloudMaps,
+            current: existingMaps.length,
+            message: `当前方案最多保存 ${m.limits.maxCloudMaps} 张云端地图（本地 .metro 文件仍可无限保存），升级 Pro 可扩容至 50 张`
+          });
+        }
+      }
     }
     const origin = galleryService.readOrigin(req.body.gallerySourceToken);
     const map = await storage.createMap(req.userId, { name, lines, stations, sections, mapSettings, clientDraftId });

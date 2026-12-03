@@ -55,6 +55,10 @@ interface VideoExportModalProps {
   onConfirm: (config: VideoExportConfig) => void;
   /** 访客可完整预览与配置；为 true 时导出按钮提示需登录（真正的登录拦截在上层 onConfirm 中处理） */
   requiresLogin?: boolean;
+  maxResolution?: VideoResolution;
+  maxFps?: VideoFps;
+  watermark?: boolean;
+  onRequireUpgrade?: (reason: string) => void;
   language?: 'zh-CN' | 'en-US';
 }
 
@@ -144,6 +148,10 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   onCancel,
   onConfirm,
   requiresLogin = false,
+  maxResolution = '1080p',
+  maxFps = 60,
+  watermark = false,
+  onRequireUpgrade,
   language = 'zh-CN'
 }) => {
   const isEn = language === 'en-US';
@@ -186,8 +194,10 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   const dateMode: VideoDateMode = draft.dateMode || 'date';
   const timelineMode: VideoTimelineMode = draft.timelineMode || 'chronicle';
   const aspectRatio: VideoAspectRatio = draft.aspectRatio || '16:9';
-  const resolution: VideoResolution = draft.resolution || '1080p';
-  const fps: VideoFps = draft.fps || 30;
+  const rawResolution: VideoResolution = draft.resolution || '1080p';
+  const resolution: VideoResolution = maxResolution === '720p' ? '720p' : rawResolution;
+  const rawFps: VideoFps = draft.fps || 30;
+  const fps: VideoFps = maxFps === 30 ? 30 : rawFps;
   const speedMultiplier: VideoSpeedMultiplier = draft.speedMultiplier || 1;
   const cameraMode: VideoCameraMode = draft.cameraMode || 'gentle';
   const unopenedStyle: VideoUnopenedStyle = draft.unopenedStyle || 'ghost';
@@ -290,7 +300,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
         showLineLegend,
         metersPerUnit,
         sectionMeters,
-        isPreviewPlaceholderMap: settings.baseMap.mode === 'amap'
+        isPreviewPlaceholderMap: settings.baseMap.mode === 'amap',
+        watermark
       });
     } catch {
       return null;
@@ -314,7 +325,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
     showYearBadge,
     showLineLegend,
     metersPerUnit,
-    sectionMeters
+    sectionMeters,
+    watermark
   ]);
 
   useEffect(() => {
@@ -496,6 +508,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
     }
     const finalConfig: VideoExportConfig = {
       ...draft,
+      resolution,
+      fps,
       title: draft.title.trim() || (isEn ? 'Metro Network Evolution' : '城市轨道线网历程'),
       subtitle: draft.subtitle.trim(),
       titleDurationSec: Math.max(1, Math.min(8, draft.titleDurationSec || DEFAULT_TITLE_DURATION_SEC))
@@ -1029,19 +1043,39 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                   <ElasticCapsuleTabs<VideoResolution>
                     ariaLabel={isEn ? 'Resolution' : '分辨率'}
                     value={resolution}
-                    onChange={(next) => updateDraft({ resolution: next })}
+                    onChange={(next) => {
+                      if (maxResolution === '720p' && next === '1080p') {
+                        onRequireUpgrade?.(
+                          isEn
+                            ? '1080P 60fps watermark-free commercial video export requires Pro / Founding.'
+                            : '1080P 60fps 无水印商用视频导出为 Pro / Founding 会员权益，当前 Free 版支持 720P 30fps 视频导出。'
+                        );
+                        return;
+                      }
+                      updateDraft({ resolution: next });
+                    }}
                     options={(['1080p', '720p'] as const).map((res) => ({
                       value: res,
-                      label: res
+                      label: res === '1080p' && maxResolution === '720p' ? '1080p · Pro' : res
                     }))}
                   />
                   <ElasticCapsuleTabs<VideoFps>
                     ariaLabel={isEn ? 'Frame rate' : '帧率'}
                     value={fps}
-                    onChange={(next) => updateDraft({ fps: next })}
+                    onChange={(next) => {
+                      if (maxFps === 30 && next === 60) {
+                        onRequireUpgrade?.(
+                          isEn
+                            ? '60fps smooth commercial video export requires Pro / Founding.'
+                            : '60 fps 丝滑高帧率视频导出为 Pro / Founding 会员权益，当前 Free 版支持 30 fps 导出。'
+                        );
+                        return;
+                      }
+                      updateDraft({ fps: next });
+                    }}
                     options={([30, 60] as const).map((f) => ({
                       value: f,
-                      label: `${f} fps`
+                      label: f === 60 && maxFps === 30 ? '60 fps · Pro' : `${f} fps`
                     }))}
                   />
                 </div>

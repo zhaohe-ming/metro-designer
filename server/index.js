@@ -12,9 +12,12 @@ const { createTileProxyHandler } = require('./lib/tileProxy');
 const { hasResendKey, APP_BASE_URL } = require('./lib/email');
 const { DEFAULT_MAP_SETTINGS } = require('./lib/mapSettings');
 const { createStorage } = require('./lib/storage');
+const { resolveGalleryAdmins } = require('./lib/galleryAccess');
+const { createMembershipService } = require('./lib/membership');
 const registerAuthRoutes = require('./routes/auth');
 const registerAiRoutes = require('./routes/ai');
 const registerMapRoutes = require('./routes/maps');
+const registerMembershipRoutes = require('./routes/membership');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -457,7 +460,17 @@ app.get('/api/amap/static-map', auth, amapLimiter, asyncHandler(async (req, res)
 }));
 
 
-// 注册：认证、用户资料、AI 助手、画廊与云端线网路由
+// 注册：认证、用户资料、AI 助手、画廊、会员与云端线网路由
+const membership = createMembershipService({
+  pgPool,
+  ensurePgSchema,
+  readJsonDb,
+  writeJsonDb,
+  storage,
+  galleryAdmins: resolveGalleryAdmins(process.env.GALLERY_ADMIN_EMAILS)
+});
+console.log(`[membership] mode=${membership.getMode()}`);
+
 registerAuthRoutes(app, {
   storage,
   pgPool,
@@ -484,12 +497,13 @@ registerAuthRoutes(app, {
   MAX_AVATAR_LENGTH
 });
 
-registerAiRoutes(app, {
+const aiService = registerAiRoutes(app, {
   ai,
   aiLimiter,
   asyncHandler,
   clientKey,
-  JWT_SECRET
+  JWT_SECRET,
+  membership
 });
 
 const galleryService = require('./lib/galleryRoutes')(app, {
@@ -499,18 +513,34 @@ const galleryService = require('./lib/galleryRoutes')(app, {
   readJsonDb,
   writeJsonDb,
   JWT_SECRET,
-  AMAP_WEB_SERVICE_KEY
+  AMAP_WEB_SERVICE_KEY,
+  membership
 });
 
 registerMapRoutes(app, {
   auth,
   asyncHandler,
   storage,
-  galleryService
+  galleryService,
+  membership
+});
+
+registerMembershipRoutes(app, {
+  auth,
+  asyncHandler,
+  storage,
+  membership,
+  getAiQuotaSnapshot: aiService?.getAiQuotaSnapshot,
+  countUserPublicGalleryWorks: galleryService?.countUserPublicWorks
 });
 
 app.use((error, req, res, _next) => {
-  if (error?.status >= 400 && error.status < 500) return res.status(error.status).json({ message: error.message });
+  if (error?.status >= 400 && error.status < 500) {
+    return res.status(error.status).json({
+      message: error.message,
+      ...(error.code ? { code: error.code } : {})
+    });
+  }
   // CORS 拒绝的 origin 走错误中间件，单独返回 403 + 明确信息（不算 500）
   if (error && /CORS/i.test(error.message || '')) {
     return res.status(403).json({ message: '来源不允许', requestId: req.requestId });
