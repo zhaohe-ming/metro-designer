@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Input, InputNumber, Select, Tag, message } from 'antd';
 import {
-  CheckCircleFilled,
+  CheckOutlined,
   CopyOutlined,
   CrownOutlined,
   ExperimentOutlined,
@@ -274,7 +274,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
     <DraggableModal
       open={open}
       onCancel={onClose}
-      width={790}
+      width={900}
       title={
         <div className="metro-mm-title-row">
           <span>
@@ -379,128 +379,256 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
           {isEarlyBird ? (
             <>
               <div className="metro-mm-earlybird-banner">
-                <div>
+                <div className="metro-mm-earlybird-banner__left">
+                  <span className="metro-mm-live-dot" aria-hidden="true" />
                   <strong>创始早鸟特惠进行中</strong>
-                  {' · '}
+                  <span className="metro-mm-earlybird-sep">·</span>
                   <span>{earlyBirdCountdownText}</span>
                 </div>
-                <span>早鸟期暂不开放月度订阅 · 到期后统一恢复正式定价</span>
+                <span className="metro-mm-earlybird-note">早鸟期仅提供永久买断，结束后恢复月/年订阅</span>
               </div>
 
               <div className="metro-mm-plan-grid metro-mm-plan-grid--early-bird">
                 <div className={`metro-mm-plan-card${membership.effectiveTier === 'free' ? ' is-current' : ''}`}>
-                  <div className="metro-mm-plan-head">
-                    <h4>免费内测码 · Free 基础版</h4>
+                  <div className="metro-mm-plan-top">
+                    <div className="metro-mm-plan-title-row">
+                      <h4>Free 基础版</h4>
+                      {membership.effectiveTier === 'free' ? (
+                        <span className="metro-mm-plan-badge is-neutral">当前方案</span>
+                      ) : (
+                        <span className="metro-mm-plan-badge is-neutral">免费内测码</span>
+                      )}
+                    </div>
+                    <p className="metro-mm-plan-tagline">
+                      适合日常创作与体验完整绘线能力，永久保留云端账号与作品
+                    </p>
+                  </div>
+
+                  <div className="metro-mm-plan-price-block">
                     <div className="metro-mm-plan-price">
-                      <strong>¥0</strong>
-                      <span>永久登录 + 赠 {pricing.freeBetaTrialDays} 天 Pro 体验</span>
+                      <span className="metro-mm-plan-currency">¥</span>
+                      <strong>0</strong>
+                      <span className="metro-mm-plan-unit">/ 永久</span>
+                    </div>
+                    <div className="metro-mm-plan-caption">
+                      凭免费码永久云端登录 · 赠送 {pricing.freeBetaTrialDays} 天完整 Pro 体验
                     </div>
                   </div>
+
+                  <div className="metro-mm-plan-cta">
+                    {membership.effectiveTier === 'free' ? (
+                      <Button block size="large" onClick={() => setActiveTab('invite')}>
+                        输入免费码领取 {pricing.freeBetaTrialDays} 天 Pro
+                      </Button>
+                    ) : (
+                      <Button block size="large" disabled>
+                        已包含全部基础权益
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="metro-mm-plan-divider" />
+
                   <ul className="metro-mm-plan-list">
-                    <li><CheckCircleFilled /> 凭免费码激活永久云端登录 + <strong>{pricing.freeBetaTrialDays} 天完整 Pro 体验</strong></li>
-                    <li><CheckCircleFilled /> 到期后平滑降为 Free 版，已画作品永久保留可继续编辑</li>
-                    <li><CheckCircleFilled /> 全套绘线、6 风格、6 轨型、本地 .metro 与自带 Key 永久免费</li>
-                    <li><CheckCircleFilled /> Free 配额：5 张云图 · 2× PNG · 720P 30fps 视频 · 2 条交路</li>
-                    <li><CheckCircleFilled /> 已登录或 Pro 过期后，截止前仍可随时凭付费码 ¥{pricing.earlyBirdFoundingCny} 买断</li>
+                    <li><CheckOutlined /><span>凭免费码激活永久登录，赠送 <strong>{pricing.freeBetaTrialDays} 天 Pro 体验</strong></span></li>
+                    <li><CheckOutlined /><span>到期平滑降为 Free，所有已画作品永久保留可编辑</span></li>
+                    <li><CheckOutlined /><span>全套绘线、6 风格、6 轨型、本地工程与自带 Key 永久免费</span></li>
+                    <li><CheckOutlined /><span>Free 配额：5 张云图 · 2× PNG · 720P 视频 · 2 条交路</span></li>
+                    <li><CheckOutlined /><span>过期后在早鸟截止前，随时可凭付费码 ¥{pricing.earlyBirdFoundingCny} 买断</span></li>
                   </ul>
                 </div>
 
-                <div className={`metro-mm-plan-card is-founding${membership.effectiveTier === 'founding' ? ' is-current' : ''}`}>
-                  <div className="metro-mm-plan-head">
-                    <h4>早鸟付费码 · Founding 永久买断</h4>
+                <div className={`metro-mm-plan-card is-founding is-featured${membership.effectiveTier === 'founding' ? ' is-current' : ''}`}>
+                  <div className="metro-mm-plan-top">
+                    <div className="metro-mm-plan-title-row">
+                      <h4>Founding 永久买断</h4>
+                      <span className="metro-mm-plan-badge is-emerald">
+                        {membership.effectiveTier === 'founding' ? '当前方案' : `推荐 · ${pricing.earlyBirdDiscountLabel}`}
+                      </span>
+                    </div>
+                    <p className="metro-mm-plan-tagline">
+                      一次付费终身解锁全部专业导出、客流运营与三端同步权益
+                    </p>
+                  </div>
+
+                  <div className="metro-mm-plan-price-block">
                     <div className="metro-mm-plan-price">
-                      <strong style={{ color: '#059669' }}>¥{pricing.earlyBirdFoundingCny}</strong>
+                      <span className="metro-mm-plan-currency is-emerald">¥</span>
+                      <strong className="is-emerald">{pricing.earlyBirdFoundingCny}</strong>
                       <span className="metro-mm-plan-strike">¥{pricing.regularFoundingCny}</span>
-                      <span className="metro-mm-plan-discount">{pricing.earlyBirdDiscountLabel}</span>
+                      <span className="metro-mm-plan-discount">立省 ¥{pricing.regularFoundingCny - pricing.earlyBirdFoundingCny}</span>
+                    </div>
+                    <div className="metro-mm-plan-caption">
+                      早鸟一次性买断 · 比正式年卡（¥{pricing.yearlyProCny}/年）再省 ¥{pricing.yearlyProCny - pricing.earlyBirdFoundingCny}
                     </div>
                   </div>
+
+                  <div className="metro-mm-plan-cta">
+                    {membership.effectiveTier === 'founding' ? (
+                      <Button block size="large" disabled className="metro-mm-plan-cta-owned">
+                        ✓ 已永久解锁 Founding 创始版
+                      </Button>
+                    ) : (
+                      <Button type="primary" block size="large" onClick={() => setActiveTab('invite')}>
+                        凭早鸟付费码 · ¥{pricing.earlyBirdFoundingCny} 永久解锁
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="metro-mm-plan-divider" />
+
                   <ul className="metro-mm-plan-list">
-                    <li><CheckCircleFilled /> <strong>比正式上线后 1 年年卡（¥{pricing.yearlyProCny}）还便宜 ¥{pricing.yearlyProCny - pricing.earlyBirdFoundingCny}，永久买断！</strong></li>
-                    <li><CheckCircleFilled /> <strong>无水印 4× PNG、全网无损 SVG 与单线导视图矢量 SVG</strong></li>
-                    <li><CheckCircleFilled /> <strong>1080P 60fps 无水印商用 MP4 视频导出</strong></li>
-                    <li><CheckCircleFilled /> 无限交路运行图 + 完整四阶段客流预测与拥堵诊断建议</li>
-                    <li><CheckCircleFilled /> <strong>100 张永久云端地图</strong> + 创始编号徽章 + 三端同步授权</li>
-                    <li><CheckCircleFilled /> 每日 15 次官方 AI 额度 + 自带 API Key 永久不限次</li>
+                    <li><CheckOutlined /><span><strong>永久免续费</strong>，一次解锁全部 Pro 专业版与后续迭代功能</span></li>
+                    <li><CheckOutlined /><span>无水印 <strong>4× PNG、全网 SVG</strong> 与单线站台导视图矢量直出</span></li>
+                    <li><CheckOutlined /><span><strong>1080P 60fps</strong> 无水印商用级 MP4 演进视频导出</span></li>
+                    <li><CheckOutlined /><span>无限交路运行图 + 完整四阶段客流预测与拥堵诊断</span></li>
+                    <li><CheckOutlined /><span><strong>100 张永久云端地图</strong> · 创始编号徽章 · 三端同步授权</span></li>
+                    <li><CheckOutlined /><span>每日 15 次官方 AI 额度 + 自带 API Key 永久不限次</span></li>
                   </ul>
                 </div>
               </div>
 
               <div className="metro-mm-future-anchor">
                 <span>
-                  正式发布后价目预告：月度订阅 <strong>¥{pricing.monthlyProCny}/月</strong> · 年度订阅{' '}
+                  正式发布后标准价目：月度订阅 <strong>¥{pricing.monthlyProCny}/月</strong> · 年度订阅{' '}
                   <strong>¥{pricing.yearlyProCny}/年</strong> · 正式永久买断 <strong>¥{pricing.regularFoundingCny}</strong>
                 </span>
-                <Button type="primary" size="small" onClick={() => setActiveTab('invite')}>
-                  使用免费码 / 早鸟付费码
-                </Button>
               </div>
             </>
           ) : (
             <>
               <div className="metro-mm-plan-grid">
                 <div className={`metro-mm-plan-card${membership.effectiveTier === 'free' ? ' is-current' : ''}`}>
-                  <div className="metro-mm-plan-head">
-                    <h4>Free 免费版</h4>
-                    <div className="metro-mm-plan-price">
-                      <strong>¥0</strong>
-                      <span>全网开放 · 永久免费</span>
+                  <div className="metro-mm-plan-top">
+                    <div className="metro-mm-plan-title-row">
+                      <h4>Free 免费版</h4>
+                      {membership.effectiveTier === 'free' ? (
+                        <span className="metro-mm-plan-badge is-neutral">当前方案</span>
+                      ) : null}
                     </div>
+                    <p className="metro-mm-plan-tagline">全网开放，零门槛开始绘制你的轨道交通线网</p>
                   </div>
+
+                  <div className="metro-mm-plan-price-block">
+                    <div className="metro-mm-plan-price">
+                      <span className="metro-mm-plan-currency">¥</span>
+                      <strong>0</strong>
+                      <span className="metro-mm-plan-unit">/ 永久</span>
+                    </div>
+                    <div className="metro-mm-plan-caption">核心绘制与本地工程永久免费</div>
+                  </div>
+
+                  <div className="metro-mm-plan-cta">
+                    <Button block size="large" disabled={membership.effectiveTier === 'free'} onClick={() => setActiveTab('invite')}>
+                      {membership.effectiveTier === 'free' ? '当前方案' : '输入兑换码'}
+                    </Button>
+                  </div>
+
+                  <div className="metro-mm-plan-divider" />
+
                   <ul className="metro-mm-plan-list">
-                    <li><CheckCircleFilled /> 全套线网绘制 + 6 风格 + 6 轨型</li>
-                    <li><CheckCircleFilled /> 本地 .metro 工程无限读写 + 自带 Key</li>
-                    <li><CheckCircleFilled /> 云端存档 5 张 · 广场公开 3 件</li>
-                    <li><CheckCircleFilled /> 2× PNG（角标）· 720P 30fps 视频</li>
-                    <li><CheckCircleFilled /> 专业运营 2 条交路 · 早高峰客流预览</li>
-                    <li><CheckCircleFilled /> 官方 AI 每日 5 次绘图 / 20 次翻译</li>
+                    <li><CheckOutlined /><span>全套线网绘制 + 6 风格 + 6 轨型</span></li>
+                    <li><CheckOutlined /><span>本地 .metro 工程无限读写 + 自带 Key</span></li>
+                    <li><CheckOutlined /><span>云端存档 5 张 · 广场公开 3 件</span></li>
+                    <li><CheckOutlined /><span>2× PNG（角标）· 720P 30fps 视频</span></li>
+                    <li><CheckOutlined /><span>专业运营 2 条交路 · 早高峰客流预览</span></li>
+                    <li><CheckOutlined /><span>官方 AI 每日 5 次绘图 / 20 次翻译</span></li>
                   </ul>
                 </div>
 
-                <div className={`metro-mm-plan-card is-highlight${membership.effectiveTier === 'pro' ? ' is-current' : ''}`}>
-                  <div className="metro-mm-plan-head">
-                    <h4>Pro 专业订阅</h4>
-                    <div className="metro-mm-plan-price">
-                      <strong>¥{pricing.monthlyProCny}</strong>
-                      <span>/ 月（年付 ¥{pricing.yearlyProCny} / 年）</span>
+                <div className={`metro-mm-plan-card is-highlight is-featured${membership.effectiveTier === 'pro' ? ' is-current' : ''}`}>
+                  <div className="metro-mm-plan-top">
+                    <div className="metro-mm-plan-title-row">
+                      <h4>Pro 专业订阅</h4>
+                      <span className="metro-mm-plan-badge is-blue">
+                        {membership.effectiveTier === 'pro' ? '当前方案' : '最受欢迎'}
+                      </span>
                     </div>
+                    <p className="metro-mm-plan-tagline">面向高频创作者与轨交爱好者的全功能专业方案</p>
                   </div>
+
+                  <div className="metro-mm-plan-price-block">
+                    <div className="metro-mm-plan-price">
+                      <span className="metro-mm-plan-currency is-blue">¥</span>
+                      <strong className="is-blue">{pricing.monthlyProCny}</strong>
+                      <span className="metro-mm-plan-unit">/ 月</span>
+                    </div>
+                    <div className="metro-mm-plan-caption">按年订阅仅 ¥{pricing.yearlyProCny} / 年（立省 37%）</div>
+                  </div>
+
+                  <div className="metro-mm-plan-cta">
+                    <Button
+                      type="primary"
+                      block
+                      size="large"
+                      disabled={membership.effectiveTier === 'pro'}
+                      onClick={() => setActiveTab('invite')}
+                    >
+                      {membership.effectiveTier === 'pro' ? '✓ 当前为 Pro 专业版' : '凭兑换码激活 Pro'}
+                    </Button>
+                  </div>
+
+                  <div className="metro-mm-plan-divider" />
+
                   <ul className="metro-mm-plan-list">
-                    <li><CheckCircleFilled /> <strong>无水印 4× PNG & 全网无损矢量 SVG</strong></li>
-                    <li><CheckCircleFilled /> <strong>1080P 60fps 无水印商用 MP4 视频</strong></li>
-                    <li><CheckCircleFilled /> 单线站台/车厢导视图矢量 SVG 直出</li>
-                    <li><CheckCircleFilled /> 无限交路运行图 + 完整客流诊断建议</li>
-                    <li><CheckCircleFilled /> 云端存档 50 张 · 广场无限发布</li>
-                    <li><CheckCircleFilled /> 官方 AI 每日 30 次绘图 / 120 次翻译</li>
+                    <li><CheckOutlined /><span>无水印 <strong>4× PNG & 全网无损 SVG</strong></span></li>
+                    <li><CheckOutlined /><span><strong>1080P 60fps</strong> 无水印商用 MP4 视频</span></li>
+                    <li><CheckOutlined /><span>单线站台 / 车厢导视图矢量 SVG 直出</span></li>
+                    <li><CheckOutlined /><span>无限交路运行图 + 完整客流拥堵诊断</span></li>
+                    <li><CheckOutlined /><span>云端存档 50 张 · 广场无限发布</span></li>
+                    <li><CheckOutlined /><span>官方 AI 每日 30 次绘图 / 120 次翻译</span></li>
                   </ul>
                 </div>
 
                 <div className={`metro-mm-plan-card is-founding${membership.effectiveTier === 'founding' ? ' is-current' : ''}`}>
-                  <div className="metro-mm-plan-head">
-                    <h4>正式永久买断版</h4>
-                    <div className="metro-mm-plan-price">
-                      <strong>¥{pricing.regularFoundingCny}</strong>
-                      <span>一次买断（约 2 年年卡价）</span>
+                  <div className="metro-mm-plan-top">
+                    <div className="metro-mm-plan-title-row">
+                      <h4>永久买断版</h4>
+                      <span className="metro-mm-plan-badge is-amber">
+                        {membership.effectiveTier === 'founding' ? '当前方案' : '终身授权'}
+                      </span>
                     </div>
+                    <p className="metro-mm-plan-tagline">拒绝月度续费，一次买断永久拥有全端权益</p>
                   </div>
+
+                  <div className="metro-mm-plan-price-block">
+                    <div className="metro-mm-plan-price">
+                      <span className="metro-mm-plan-currency">¥</span>
+                      <strong>{pricing.regularFoundingCny}</strong>
+                      <span className="metro-mm-plan-unit">/ 买断</span>
+                    </div>
+                    <div className="metro-mm-plan-caption">一次性付费，约合 2 年年卡价</div>
+                  </div>
+
+                  <div className="metro-mm-plan-cta">
+                    <Button
+                      block
+                      size="large"
+                      disabled={membership.effectiveTier === 'founding'}
+                      onClick={() => setActiveTab('invite')}
+                    >
+                      {membership.effectiveTier === 'founding' ? '✓ 已永久解锁买断版' : '使用买断码激活'}
+                    </Button>
+                  </div>
+
+                  <div className="metro-mm-plan-divider" />
+
                   <ul className="metro-mm-plan-list">
-                    <li><CheckCircleFilled /> <strong>一次付费，永久拥有 Pro 全功能</strong></li>
-                    <li><CheckCircleFilled /> <strong>100 张永久云端地图</strong> + 专属徽章</li>
-                    <li><CheckCircleFilled /> Web / Win 桌面 / Android 全端同步</li>
-                    <li><CheckCircleFilled /> 桌面端离线授权（最多 3 台设备）</li>
-                    <li><CheckCircleFilled /> 官方 AI 每日 15 次 + 自带 Key 无限用</li>
+                    <li><CheckOutlined /><span><strong>一次付费，永久拥有 Pro 全功能</strong></span></li>
+                    <li><CheckOutlined /><span><strong>100 张永久云端地图</strong> + 专属徽章</span></li>
+                    <li><CheckOutlined /><span>Web / Win 桌面 / Android 全端同步</span></li>
+                    <li><CheckOutlined /><span>桌面端离线授权（最多 3 台设备）</span></li>
+                    <li><CheckOutlined /><span>官方 AI 每日 15 次 + 自带 Key 无限用</span></li>
                   </ul>
                 </div>
               </div>
 
-              <div className="metro-mm-foot-note">
+              <div className="metro-mm-future-anchor">
                 <span>
                   {membership.graceActive
-                    ? '早鸟已截止，已购早鸟付费码仍可在 7 天宽限期内完成核销。'
-                    : '如持有高校课程码或兑换码，可在右侧「邀请码 / 付费码」页直接激活。'}
+                    ? '早鸟已截止，已购早鸟付费码仍可在 7 天宽限期内于「邀请码 / 付费码」页完成核销。'
+                    : '如持有高校课程码、活动码或买断码，可点击上方按钮或切换至「邀请码 / 付费码」页直接激活。'}
                 </span>
-                <Button type="primary" size="small" onClick={() => setActiveTab('invite')}>
-                  前往兑换码页
-                </Button>
               </div>
             </>
           )}
@@ -738,7 +866,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                   maxLength={24}
                 />
               </label>
-              <label>
+              <label className={genKind === 'beta_free' || genKind === 'beta_founding' ? 'is-span-2' : undefined}>
                 <span>批次备注</span>
                 <Input
                   size="small"

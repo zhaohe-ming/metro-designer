@@ -3300,6 +3300,62 @@ const App: React.FC = () => {
           paddingInlineSM: 14,
           paddingInline: 17,
           paddingInlineLG: 22
+        },
+        Input: {
+          controlHeightSM: 32,
+          controlHeight: 36,
+          controlHeightLG: 42,
+          borderRadiusSM: 10,
+          borderRadius: 10,
+          borderRadiusLG: 12,
+          paddingInlineSM: 11,
+          paddingInline: 12,
+          activeShadow:
+            resolvedInterfaceTheme === 'dark'
+              ? '0 0 0 3px rgba(59, 130, 246, 0.24)'
+              : '0 0 0 3px rgba(37, 99, 235, 0.14)'
+        },
+        InputNumber: {
+          controlHeightSM: 32,
+          controlHeight: 36,
+          controlHeightLG: 42,
+          borderRadiusSM: 10,
+          borderRadius: 10,
+          borderRadiusLG: 12,
+          paddingInlineSM: 11,
+          paddingInline: 12,
+          activeShadow:
+            resolvedInterfaceTheme === 'dark'
+              ? '0 0 0 3px rgba(59, 130, 246, 0.24)'
+              : '0 0 0 3px rgba(37, 99, 235, 0.14)'
+        },
+        Select: {
+          controlHeightSM: 32,
+          controlHeight: 36,
+          controlHeightLG: 42,
+          borderRadiusSM: 10,
+          borderRadius: 10,
+          borderRadiusLG: 12,
+          optionSelectedBg:
+            resolvedInterfaceTheme === 'dark'
+              ? 'rgba(59, 130, 246, 0.22)'
+              : 'rgba(37, 99, 235, 0.08)',
+          optionActiveBg:
+            resolvedInterfaceTheme === 'dark'
+              ? 'rgba(148, 163, 184, 0.14)'
+              : 'rgba(15, 23, 42, 0.04)'
+        },
+        DatePicker: {
+          controlHeightSM: 32,
+          controlHeight: 36,
+          controlHeightLG: 42,
+          borderRadiusSM: 10,
+          borderRadius: 10,
+          borderRadiusLG: 12,
+          activeShadow:
+            resolvedInterfaceTheme === 'dark'
+              ? '0 0 0 3px rgba(59, 130, 246, 0.24)'
+              : '0 0 0 3px rgba(37, 99, 235, 0.14)'
         }
       }
     }),

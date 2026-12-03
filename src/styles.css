@@ -1540,14 +1540,7 @@ body[data-interface-theme="dark"] .metro-modal-root :where(.ant-modal-mask) {
   background: var(--metro-blue);
 }
 
-.metro-modal-root :where(.ant-input),
-.metro-modal-root :where(.ant-input-affix-wrapper),
-.metro-modal-root :where(.ant-select-selector),
-.metro-modal-root :where(.ant-picker) {
-  border-radius: var(--metro-radius) !important;
-  border-color: var(--metro-border) !important;
-  box-shadow: none !important;
-}
+/* 模态框输入控件已并入文件末尾的全站统一表单控件体系（含 InputNumber / Select / Picker） */
 
 .metro-modal-title {
   display: flex;
@@ -2279,9 +2272,6 @@ body[data-interface-theme="dark"] .metro-modal-root :where(.ant-radio-button-wra
   color: #dbeafe;
 }
 
-body[data-interface-theme="dark"] .metro-modal-root :where(.ant-input),
-body[data-interface-theme="dark"] .metro-modal-root :where(.ant-input-affix-wrapper),
-body[data-interface-theme="dark"] .metro-modal-root :where(.ant-select-selector),
 body[data-interface-theme="dark"] .metro-modal-root :where(.ant-color-picker-trigger) {
   background: #172033 !important;
   border-color: #29364d !important;
@@ -10055,4 +10045,193 @@ body .metro-sidebar__search-btn.ant-btn:hover {
   body .ant-btn:active {
     transform: none;
   }
+}
+
+/* ============================================================ */
+/* 全站统一表单输入控件体系（Input / InputNumber / Select / Picker） */
+/* 确保同一表单内下拉框、数字框、文本框圆角、高度与描边 100% 一致    */
+/* ============================================================ */
+
+body .ant-input:not(.ant-input-borderless):not(.metro-ai-composer__input),
+body .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-borderless),
+body .ant-input-number:not(.ant-input-number-borderless),
+body .ant-select:not(.ant-select-borderless):not(.ant-select-customize-input) .ant-select-selector,
+body .ant-picker:not(.ant-picker-borderless) {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    inset 0 1px 1px rgba(15, 23, 42, 0.015);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+
+/* 圆角统一：默认与小号 10px，大号 12px（保留 Compact 拼接边框几何） */
+body .ant-input:not(.ant-input-lg):not(.ant-input-compact-item):not(.metro-ai-composer__input),
+body .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-lg):not(.ant-input-compact-item),
+body .ant-input-number:not(.ant-input-number-lg):not(.ant-input-number-compact-item),
+body .ant-select:not(.ant-select-lg):not(.ant-select-compact-item) .ant-select-selector,
+body .ant-picker:not(.ant-picker-large) {
+  border-radius: 10px;
+}
+
+body .ant-input.ant-input-lg:not(.ant-input-compact-item),
+body .ant-input-affix-wrapper.ant-input-affix-wrapper-lg:not(.ant-input-compact-item),
+body .ant-input-number.ant-input-number-lg:not(.ant-input-number-compact-item),
+body .ant-select.ant-select-lg:not(.ant-select-compact-item) .ant-select-selector,
+body .ant-picker.ant-picker-large {
+  border-radius: 12px;
+}
+
+/* 防止 affix-wrapper 内部原生 input 出现双重边框或额外阴影 */
+body .ant-input-affix-wrapper > input.ant-input,
+body .ant-input-affix-wrapper > textarea.ant-input {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* InputNumber 步进器贴合圆角与垂直居中 */
+body .ant-input-number {
+  overflow: hidden;
+}
+
+body .ant-input-number .ant-input-number-handler-wrap {
+  background: rgba(248, 250, 252, 0.92);
+  border-inline-start: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+body .ant-input-number .ant-input-number-handler-down {
+  border-block-start-color: rgba(15, 23, 42, 0.08);
+}
+
+/* 悬停态 */
+body .ant-input:not(.ant-input-borderless):not(.ant-input-disabled):not(.metro-ai-composer__input):hover,
+body .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-borderless):not(.ant-input-affix-wrapper-disabled):hover,
+body .ant-input-number:not(.ant-input-number-borderless):not(.ant-input-number-disabled):hover,
+body .ant-select:not(.ant-select-borderless):not(.ant-select-disabled):hover .ant-select-selector,
+body .ant-picker:not(.ant-picker-borderless):not(.ant-picker-disabled):hover {
+  border-color: rgba(37, 99, 235, 0.42);
+}
+
+/* 聚焦态 */
+body .ant-input:not(.ant-input-borderless):not(.metro-ai-composer__input):focus,
+body .ant-input-affix-wrapper-focused:not(.ant-input-affix-wrapper-borderless),
+body .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-borderless):focus-within,
+body .ant-input-number-focused:not(.ant-input-number-borderless),
+body .ant-input-number:not(.ant-input-number-borderless):focus-within,
+body .ant-select-focused:not(.ant-select-borderless) .ant-select-selector,
+body .ant-picker-focused:not(.ant-picker-borderless) {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+body .ant-input-affix-wrapper > input.ant-input:focus {
+  box-shadow: none;
+}
+
+/* 禁用态 */
+body .ant-input[disabled],
+body .ant-input-affix-wrapper-disabled,
+body .ant-input-number-disabled,
+body .ant-select-disabled .ant-select-selector,
+body .ant-picker-disabled {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #94a3b8;
+  box-shadow: none;
+}
+
+/* 下拉菜单浮层卡片精致化 */
+body .ant-select-dropdown {
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow:
+    0 12px 32px rgba(15, 23, 42, 0.12),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+body .ant-select-dropdown .ant-select-item {
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+/* ==================== 暗色模式全站统一表单控件 ==================== */
+
+body[data-interface-theme="dark"] .ant-input:not(.ant-input-borderless):not(.metro-ai-composer__input),
+body[data-interface-theme="dark"] .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-borderless),
+body[data-interface-theme="dark"] .ant-input-number:not(.ant-input-number-borderless),
+body[data-interface-theme="dark"] .ant-select:not(.ant-select-borderless):not(.ant-select-customize-input) .ant-select-selector,
+body[data-interface-theme="dark"] .ant-picker:not(.ant-picker-borderless) {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #f1f5f9;
+  box-shadow: 0 1px 2px rgba(2, 6, 23, 0.28);
+}
+
+body[data-interface-theme="dark"] .ant-input-affix-wrapper > input.ant-input,
+body[data-interface-theme="dark"] .ant-input-affix-wrapper > textarea.ant-input {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #f1f5f9;
+}
+
+body[data-interface-theme="dark"] .ant-input-number .ant-input-number-input {
+  color: #f1f5f9;
+}
+
+body[data-interface-theme="dark"] .ant-input-number .ant-input-number-handler-wrap {
+  background: rgba(30, 41, 59, 0.92);
+  border-inline-start-color: rgba(148, 163, 184, 0.2);
+}
+
+body[data-interface-theme="dark"] .ant-input-number .ant-input-number-handler-down {
+  border-block-start-color: rgba(148, 163, 184, 0.2);
+}
+
+body[data-interface-theme="dark"] .ant-input:not(.ant-input-borderless):not(.ant-input-disabled):not(.metro-ai-composer__input):hover,
+body[data-interface-theme="dark"] .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-borderless):not(.ant-input-affix-wrapper-disabled):hover,
+body[data-interface-theme="dark"] .ant-input-number:not(.ant-input-number-borderless):not(.ant-input-number-disabled):hover,
+body[data-interface-theme="dark"] .ant-select:not(.ant-select-borderless):not(.ant-select-disabled):hover .ant-select-selector,
+body[data-interface-theme="dark"] .ant-picker:not(.ant-picker-borderless):not(.ant-picker-disabled):hover {
+  border-color: rgba(96, 165, 250, 0.5);
+}
+
+body[data-interface-theme="dark"] .ant-input:not(.ant-input-borderless):not(.metro-ai-composer__input):focus,
+body[data-interface-theme="dark"] .ant-input-affix-wrapper-focused:not(.ant-input-affix-wrapper-borderless),
+body[data-interface-theme="dark"] .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-borderless):focus-within,
+body[data-interface-theme="dark"] .ant-input-number-focused:not(.ant-input-number-borderless),
+body[data-interface-theme="dark"] .ant-input-number:not(.ant-input-number-borderless):focus-within,
+body[data-interface-theme="dark"] .ant-select-focused:not(.ant-select-borderless) .ant-select-selector,
+body[data-interface-theme="dark"] .ant-picker-focused:not(.ant-picker-borderless) {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.24);
+}
+
+body[data-interface-theme="dark"] .ant-input[disabled],
+body[data-interface-theme="dark"] .ant-input-affix-wrapper-disabled,
+body[data-interface-theme="dark"] .ant-input-number-disabled,
+body[data-interface-theme="dark"] .ant-select-disabled .ant-select-selector,
+body[data-interface-theme="dark"] .ant-picker-disabled {
+  background: rgba(15, 23, 42, 0.42);
+  border-color: rgba(148, 163, 184, 0.14);
+  color: #64748b;
+  box-shadow: none;
+}
+
+body[data-interface-theme="dark"] .ant-select-dropdown {
+  background: #141e30;
+  box-shadow:
+    0 14px 36px rgba(2, 6, 23, 0.56),
+    0 0 0 1px rgba(148, 163, 184, 0.18);
+}
+
+/* 保留左侧栏胶囊搜索条独立圆角与背景 */
+body .metro-sidebar__search-bar .ant-input-affix-wrapper {
+  border-radius: 999px;
 }
