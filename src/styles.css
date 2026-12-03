@@ -10235,3 +10235,216 @@ body[data-interface-theme="dark"] .ant-select-dropdown {
 body .metro-sidebar__search-bar .ant-input-affix-wrapper {
   border-radius: 999px;
 }
+
+/* ============================================================ */
+/* 多设备云端保存冲突弹窗 & 回前台远端更新提示条                  */
+/* ============================================================ */
+
+.metro-conflict-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.metro-conflict-title__icon {
+  color: #d97706;
+  font-size: 18px;
+}
+
+.metro-conflict-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.metro-conflict-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #475569;
+}
+
+.metro-conflict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .metro-conflict-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.metro-conflict-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.metro-conflict-card.is-cloud {
+  border-color: rgba(37, 99, 235, 0.28);
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.72) 0%, #f8fafc 100%);
+}
+
+.metro-conflict-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metro-conflict-card__label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.metro-conflict-card.is-cloud .metro-conflict-card__label {
+  color: #1d4ed8;
+}
+
+.metro-conflict-card__rev {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(15, 23, 42, 0.07);
+  color: #334155;
+}
+
+.metro-conflict-card.is-cloud .metro-conflict-card__rev {
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+}
+
+.metro-conflict-card__time {
+  font-size: 12.5px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.metro-conflict-card__meta {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.metro-conflict-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.metro-conflict-actions__row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 520px) {
+  .metro-conflict-actions__row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.metro-remote-sync-banner {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 7px 10px 7px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(37, 99, 235, 0.24);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.05);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 12.5px;
+  color: #1e293b;
+}
+
+.metro-remote-sync-banner.is-dirty {
+  border-color: rgba(217, 119, 6, 0.36);
+}
+
+.metro-remote-sync-banner__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+  flex-shrink: 0;
+}
+
+.metro-remote-sync-banner.is-dirty .metro-remote-sync-banner__dot {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.2);
+}
+
+.metro-remote-sync-banner__text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.metro-remote-sync-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+body[data-interface-theme="dark"] .metro-conflict-desc {
+  color: #cbd5e1;
+}
+
+body[data-interface-theme="dark"] .metro-conflict-card {
+  background: rgba(30, 41, 59, 0.65);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+body[data-interface-theme="dark"] .metro-conflict-card.is-cloud {
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.18) 0%, rgba(15, 23, 42, 0.8) 100%);
+  border-color: rgba(96, 165, 250, 0.38);
+}
+
+body[data-interface-theme="dark"] .metro-conflict-card__label {
+  color: #f8fafc;
+}
+
+body[data-interface-theme="dark"] .metro-conflict-card.is-cloud .metro-conflict-card__label,
+body[data-interface-theme="dark"] .metro-conflict-card.is-cloud .metro-conflict-card__rev {
+  color: #93c5fd;
+}
+
+body[data-interface-theme="dark"] .metro-conflict-card__rev {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+body[data-interface-theme="dark"] .metro-conflict-card__time,
+body[data-interface-theme="dark"] .metro-conflict-card__meta {
+  color: #94a3b8;
+}
+
+body[data-interface-theme="dark"] .metro-remote-sync-banner {
+  background: rgba(15, 23, 42, 0.9);
+  border-color: rgba(96, 165, 250, 0.36);
+  color: #e2e8f0;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+}
+
+body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
+  border-color: rgba(251, 191, 36, 0.42);
+}

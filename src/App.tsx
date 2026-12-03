@@ -28,7 +28,8 @@ import {
   saveAuthSession,
   touchAuthActivity,
   touchAuthSessionUser,
-  AIOperation
+  AIOperation,
+  MapSummary
 } from './api';
 import { createId } from './utils/id';
 import AuthPanel from './components/AuthPanel';
@@ -41,6 +42,8 @@ import ElasticCapsuleTabs from './components/ElasticCapsuleTabs';
 import CityStylePicker from './components/CityStylePicker';
 import Sidebar from './components/Sidebar';
 import Toolbar from './components/Toolbar';
+import SaveConflictModal, { SaveConflictState } from './components/SaveConflictModal';
+import { buildConflictCopyName, extractSaveConflict, isCloudMapNewer } from './lib/cloudConflict';
 import type { VideoExportConfig } from './components/VideoExportModal';
 import { markCanvasOnboardingSeen } from './components/CanvasOnboardingModal';
 import {
@@ -237,6 +240,7 @@ type MapSummaryState = {
   name: string;
   updatedAt: string;
   createdAt: string;
+  revision?: number;
   lineCount?: number;
   stationCount?: number;
   sectionCount?: number;
@@ -516,6 +520,12 @@ const App: React.FC = () => {
   const [mapsLoading, setMapsLoading] = useState(false);
   const [saveMapSaving, setSaveMapSaving] = useState(false);
   const saveMapInFlightRef = useRef(false);
+  const [saveConflict, setSaveConflict] = useState<SaveConflictState | null>(null);
+  const [saveConflictBusy, setSaveConflictBusy] = useState<'copy' | 'reload' | 'overwrite' | null>(null);
+  const [remoteUpdateNotice, setRemoteUpdateNotice] = useState<MapSummary | null>(null);
+  const lastRemoteCheckRef = useRef<number>(0);
+  const userProfileRef = useRef(userProfile);
+  useLayoutEffect(() => { userProfileRef.current = userProfile; }, [userProfile]);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<VideoExportProgress>({ phase: 'preparing', percent: 0, elapsedSec: 0, totalSec: 0 });
@@ -575,6 +585,8 @@ const App: React.FC = () => {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine !== false
   );
+  const isOnlineRef = useRef(isOnline);
+  useLayoutEffect(() => { isOnlineRef.current = isOnline; }, [isOnline]);
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -929,14 +941,49 @@ const App: React.FC = () => {
   }, [initialBootState.cleanWorkbenchQuery]);
 
   useEffect(() => {
+    const checkRemoteFreshness = async () => {
+      const activeMap = currentMapRef.current;
+      if (!activeMap?.id || !userProfileRef.current || !isOnlineRef.current) return;
+      if (saveMapInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastRemoteCheckRef.current < 15_000) return;
+      lastRemoteCheckRef.current = now;
+      const requestToken = getToken();
+      try {
+        const { map: remote } = await api.getMapMeta(activeMap.id);
+        if (getToken() !== requestToken || currentMapRef.current?.id !== activeMap.id) return;
+        if (isCloudMapNewer(remote, currentMapRef.current)) {
+          setRemoteUpdateNotice(remote);
+          upsertSavedMap(remote);
+        } else {
+          setRemoteUpdateNotice(prev => (prev?.id === activeMap.id ? null : prev));
+        }
+      } catch (err: any) {
+        if (err?.status === 404 && getToken() === requestToken && currentMapRef.current?.id === activeMap.id) {
+          setCurrentMap(null);
+          setRemoteUpdateNotice(null);
+          setSavedMaps(prev => prev.filter(item => item.id !== activeMap.id));
+          markDirty();
+          message.warning('当前地图已在另一台设备被删除，本机画布已保留，可点击「保存」存为新地图');
+        }
+      }
+    };
     const syncAuthActivity = () => {
       if (document.visibilityState === 'visible') {
         touchAuthActivity();
+        void checkRemoteFreshness();
       }
     };
+    const onWindowFocus = () => {
+      void checkRemoteFreshness();
+    };
     document.addEventListener('visibilitychange', syncAuthActivity);
-    return () => document.removeEventListener('visibilitychange', syncAuthActivity);
-  }, []);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', syncAuthActivity);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [markDirty]);
 
   useEffect(() => {
     const boot = async () => {
@@ -1991,23 +2038,33 @@ const App: React.FC = () => {
     setSaveMapVisible(true);
   };
 
-  const handleSaveMap = async () => {
+  const handleSaveMap = async (
+    rawOptions?:
+      | { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string }
+      | React.SyntheticEvent
+  ) => {
+    const saveOpts =
+      rawOptions && typeof rawOptions === 'object' && !('nativeEvent' in rawOptions)
+        ? (rawOptions as { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string })
+        : undefined;
     if (!userProfile) { requestGuestAuth('save'); return; }
     if (saveMapInFlightRef.current) return;
     const savingGuestId = guestDraftIdRef.current;
-    const trimmed = mapName.trim();
+    const trimmed = (saveOpts?.overrideName ?? mapName).trim();
     const fallbackName = currentMap?.name || `我的地图 ${new Date().toLocaleString()}`;
     const name = trimmed || fallbackName;
     const wasVisible = saveMapVisible;
     const ticket = documentSessionRef.current.capture();
     const requestToken = getToken();
     const targetMapId = currentMap?.id;
+    const isSavingAsCopy = Boolean(saveOpts?.saveAsCopy);
+    const shouldUpdateExisting = Boolean(targetMapId) && !isSavingAsCopy;
     const snapshot = cloneDoc({ lines, stations, sections, mapSettings });
     saveMapInFlightRef.current = true;
     setSaveMapSaving(true);
     setSaveMapVisible(false);
-    message.loading({ content: '正在保存地图...', key: 'save-map', duration: 0 });
-    // 保存接口只返回 id/name/时间，counts 由前端按当前内存里的数据回填，
+    message.loading({ content: isSavingAsCopy ? '正在另存为新副本...' : '正在保存地图...', key: 'save-map', duration: 0 });
+    // 保存接口只返回 id/name/时间/版本号，counts 由前端按当前内存里的数据回填，
     // 避免下次开"我的地图"前还得再请求一次列表才看得到行数。
     const counts = {
       lineCount: lines.length,
@@ -2016,19 +2073,25 @@ const App: React.FC = () => {
     };
     try {
       const atomicProOps =
-        (proOpsDirtyRef.current || !targetMapId) && proOpsRef.current ? proOpsRef.current : undefined;
-      const { map } = targetMapId
+        (proOpsDirtyRef.current || !shouldUpdateExisting) && proOpsRef.current ? proOpsRef.current : undefined;
+      const { map } = shouldUpdateExisting && targetMapId
         ? await api.updateMap(targetMapId, {
             name,
             ...snapshot,
-            ...(atomicProOps ? { proOps: atomicProOps } : {})
+            ...(atomicProOps ? { proOps: atomicProOps } : {}),
+            ...(saveOpts?.forceOverwrite
+              ? { forceOverwrite: true }
+              : {
+                  ...(typeof currentMap?.revision === 'number' ? { expectedRevision: currentMap.revision } : {}),
+                  ...(currentMap?.updatedAt ? { expectedUpdatedAt: currentMap.updatedAt } : {})
+                })
           })
         : await api.createMap({
             name,
             ...snapshot,
-            clientDraftId: savingGuestId || undefined,
+            clientDraftId: isSavingAsCopy ? undefined : (savingGuestId || undefined),
             gallerySourceToken: gallerySourceRef.current,
-            ...(currentMapRef.current?.id ? { sourcePrivateMapId: currentMapRef.current.id } : {}),
+            ...(targetMapId ? { sourcePrivateMapId: targetMapId } : {}),
             ...(atomicProOps ? { proOps: atomicProOps } : {})
           });
       if (atomicProOps) {
@@ -2039,9 +2102,11 @@ const App: React.FC = () => {
         message.destroy('save-map');
         return;
       }
+      setSaveConflict(null);
+      setRemoteUpdateNotice(null);
       upsertSavedMap({ ...map, ...counts });
       if (documentSessionRef.current.isSameDocument(ticket)) {
-        if (!targetMapId && userProfile?.id) {
+        if (!shouldUpdateExisting && !isSavingAsCopy && userProfile?.id) {
           migrateDraftAISessions(userProfile.id, savingGuestId || 'draft', map.id, name);
         }
         setCurrentMap({ ...map, ...counts });
@@ -2059,7 +2124,14 @@ const App: React.FC = () => {
         try { localStorage.setItem(LAST_MAP_KEY, map.id); } catch { /* ignore */ }
         if (documentSessionRef.current.isUnchanged(ticket)) {
           clearDirty();
-          message.success({ content: targetMapId ? '已保存最新修改' : '地图已保存', key: 'save-map' });
+          message.success({
+            content: isSavingAsCopy
+              ? '已另存为新副本，云端原地图已完整保留'
+              : shouldUpdateExisting
+                ? '已保存最新修改'
+                : '地图已保存',
+            key: 'save-map'
+          });
         } else {
           message.success({ content: '已保存提交时的版本，后续修改仍需保存', key: 'save-map' });
         }
@@ -2068,7 +2140,29 @@ const App: React.FC = () => {
       }
     } catch (error: any) {
       if (getToken() === requestToken) {
-        if (error?.code === 'MEMBERSHIP_LIMIT_CLOUD_MAPS') {
+        const conflict = shouldUpdateExisting && targetMapId
+          ? extractSaveConflict(error, {
+              mapId: targetMapId,
+              mapName: name,
+              localCounts: counts,
+              localUpdatedAt: currentMap?.updatedAt,
+              localRevision: currentMap?.revision
+            })
+          : null;
+        if (conflict) {
+          message.destroy('save-map');
+          setSaveConflict(conflict);
+          setRemoteUpdateNotice(conflict.serverMap);
+          upsertSavedMap(conflict.serverMap);
+        } else if (shouldUpdateExisting && targetMapId && (error?.status === 404 || error?.code === 'MAP_NOT_FOUND')) {
+          message.destroy('save-map');
+          setCurrentMap(null);
+          setRemoteUpdateNotice(null);
+          setSaveConflict(null);
+          setSavedMaps((prev) => prev.filter((item) => item.id !== targetMapId));
+          markDirty();
+          message.warning('原云端地图已被其他设备删除，本机画布已完整保留，可再次点击「保存」存为新地图');
+        } else if (error?.code === 'MEMBERSHIP_LIMIT_CLOUD_MAPS') {
           message.destroy('save-map');
           openMembershipModal(error.message || '云端存档已达上限，升级 Pro 可扩容至 50 张');
         } else {
@@ -2080,6 +2174,95 @@ const App: React.FC = () => {
       saveMapInFlightRef.current = false;
       setSaveMapSaving(false);
     }
+  };
+
+  const loadLatestCloudMapById = async (mapId: string) => {
+    const requestToken = getToken();
+    const ticket = documentSessionRef.current.beginLoad();
+    const openingRequest = ++mapOpeningRequestRef.current;
+    setIsMapOpening(true);
+    try {
+      const [{ map }, proRes] = await Promise.all([
+        api.getMap(mapId),
+        workspaceModeRef.current === 'pro'
+          ? api.getMapProOps(mapId).catch(() => ({ proOps: null, updatedAt: null }))
+          : Promise.resolve({ proOps: null, updatedAt: null })
+      ]);
+      if (getToken() !== requestToken || !documentSessionRef.current.isLatestLoad(ticket)) return;
+      applyLoadedMap({ ...map, ...(proRes?.proOps ? { proOps: proRes.proOps } : {}) });
+      upsertSavedMap({
+        id: map.id,
+        name: map.name,
+        createdAt: map.createdAt,
+        updatedAt: map.updatedAt,
+        revision: map.revision,
+        lineCount: (map.lines || []).length,
+        stationCount: (map.stations || []).filter((s) => !isJunctionStation(s)).length,
+        sectionCount: (map.sections || []).length
+      });
+      setSaveConflict(null);
+      setRemoteUpdateNotice(null);
+      message.success(language === 'en-US' ? 'Loaded latest cloud version' : '已同步云端最新版');
+    } catch (error: any) {
+      if (getToken() === requestToken) {
+        message.error(error?.message || '拉取云端最新版失败');
+      }
+    } finally {
+      if (mapOpeningRequestRef.current === openingRequest) setIsMapOpening(false);
+    }
+  };
+
+  const handleConflictSaveAsCopy = async () => {
+    if (!saveConflict || saveConflictBusy) return;
+    setSaveConflictBusy('copy');
+    try {
+      await handleSaveMap({
+        saveAsCopy: true,
+        overrideName: buildConflictCopyName(saveConflict.mapName)
+      });
+    } finally {
+      setSaveConflictBusy(null);
+    }
+  };
+
+  const handleConflictLoadLatest = async () => {
+    if (!saveConflict || saveConflictBusy) return;
+    setSaveConflictBusy('reload');
+    try {
+      await loadLatestCloudMapById(saveConflict.mapId);
+    } finally {
+      setSaveConflictBusy(null);
+    }
+  };
+
+  const handleConflictForceOverwrite = async () => {
+    if (!saveConflict || saveConflictBusy) return;
+    setSaveConflictBusy('overwrite');
+    try {
+      await handleSaveMap({ forceOverwrite: true });
+    } finally {
+      setSaveConflictBusy(null);
+    }
+  };
+
+  const handleOpenBannerConflict = () => {
+    if (!remoteUpdateNotice || !currentMap) return;
+    if (!dirtyRef.current) {
+      void loadLatestCloudMapById(remoteUpdateNotice.id);
+      return;
+    }
+    setSaveConflict({
+      mapId: currentMap.id,
+      mapName: currentMap.name,
+      serverMap: remoteUpdateNotice,
+      localCounts: {
+        lineCount: lines.length,
+        stationCount: stations.filter((s) => !isJunctionStation(s)).length,
+        sectionCount: sections.length
+      },
+      localUpdatedAt: currentMap.updatedAt,
+      localRevision: currentMap.revision
+    });
   };
 
   const resumeAuthActionRef = useRef({ save: handleOpenSaveMap, maps: handleOpenMapList });
@@ -2137,8 +2320,12 @@ const App: React.FC = () => {
       id: map.id,
       name: map.name,
       createdAt: map.createdAt,
-      updatedAt: map.updatedAt
+      updatedAt: map.updatedAt,
+      revision: typeof map.revision === 'number' ? map.revision : undefined
     });
+    setSaveConflict(null);
+    setRemoteUpdateNotice(null);
+    lastRemoteCheckRef.current = Date.now();
     setMapName(map.name);
     const initialProOps = map.proOps && typeof map.proOps === 'object' ? (map.proOps as ProOpsDocument) : null;
     setProOps(initialProOps);
@@ -2238,12 +2425,30 @@ const App: React.FC = () => {
       setSavedMaps(prev =>
         prev
           .map(item =>
-            item.id === mapId ? { ...item, name: map.name, updatedAt: map.updatedAt } : item
+            item.id === mapId
+              ? {
+                  ...item,
+                  name: map.name,
+                  updatedAt: map.updatedAt,
+                  ...(typeof map.revision === 'number' ? { revision: map.revision } : {})
+                }
+              : item
           )
           .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       );
       if (currentMapRef.current?.id === mapId) {
-        setCurrentMap(prev => prev?.id === mapId ? { ...prev, name: map.name, updatedAt: map.updatedAt } : prev);
+        setCurrentMap(prev => {
+          if (prev?.id !== mapId) return prev;
+          // 仅当 revision 连续递增（证明期间没有其他设备改动几何）时才同步推进本地基准版本；
+          // 若出现版本跳跃，则保留旧基准 revision 以便后续保存几何时仍能触发 409 冲突保护。
+          const isConsecutive =
+            typeof map.revision !== 'number' ||
+            typeof prev.revision !== 'number' ||
+            map.revision === prev.revision + 1;
+          return isConsecutive
+            ? { ...prev, name: map.name, updatedAt: map.updatedAt, revision: map.revision ?? prev.revision }
+            : { ...prev, name: map.name };
+        });
         setMapName(map.name);
       }
       closeRenameMapModal();
@@ -3732,6 +3937,38 @@ const App: React.FC = () => {
 
           <Content className={`metro-content${workspaceMode === 'pro' ? ' is-pro-mode' : ''}`}>
             <div className="metro-canvas-stage">
+              {remoteUpdateNotice && currentMap && remoteUpdateNotice.id === currentMap.id ? (
+                <div
+                  className={`metro-remote-sync-banner${dirty ? ' is-dirty' : ''}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="metro-remote-sync-banner__dot" aria-hidden="true" />
+                  <span className="metro-remote-sync-banner__text">
+                    {dirty
+                      ? language === 'en-US'
+                        ? 'Another device updated this map while you have unsaved edits'
+                        : '另一台设备已更新云端版本，本机也有未保存修改'
+                      : language === 'en-US'
+                        ? `Updated on another device${typeof remoteUpdateNotice.revision === 'number' ? ` (v${remoteUpdateNotice.revision})` : ''}`
+                        : `另一台设备已更新此地图${typeof remoteUpdateNotice.revision === 'number' ? `（v${remoteUpdateNotice.revision}）` : ''}`}
+                  </span>
+                  <div className="metro-remote-sync-banner__actions">
+                    <Button size="small" type="primary" onClick={handleOpenBannerConflict}>
+                      {dirty
+                        ? language === 'en-US'
+                          ? 'Resolve'
+                          : '处理冲突'
+                        : language === 'en-US'
+                          ? 'Sync Latest'
+                          : '同步最新版'}
+                    </Button>
+                    <Button size="small" type="text" onClick={() => setRemoteUpdateNotice(null)}>
+                      {language === 'en-US' ? 'Dismiss' : '稍后'}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
               {(!previewMode || guestReady) ? (
                 <React.Suspense fallback={<div className="metro-guest-loading" role="status">正在加载线网画布…</div>}>
@@ -3950,7 +4187,7 @@ const App: React.FC = () => {
           title="保存地图"
           open={saveMapVisible}
           onCancel={() => setSaveMapVisible(false)}
-          onOk={handleSaveMap}
+          onOk={() => { void handleSaveMap(); }}
           confirmLoading={saveMapSaving}
           okText="保存"
           cancelText="取消"
@@ -3961,7 +4198,7 @@ const App: React.FC = () => {
                 <Button onClick={() => { void handleSaveLocalProject(true); }}>
                   保存到本机 (.metro)
                 </Button>
-                <Button type="primary" loading={saveMapSaving} onClick={handleSaveMap}>
+                <Button type="primary" loading={saveMapSaving} onClick={() => { void handleSaveMap(); }}>
                   保存到云端
                 </Button>
               </Space>
@@ -3971,11 +4208,22 @@ const App: React.FC = () => {
           <Input
             value={mapName}
             onChange={(event) => setMapName(event.target.value)}
-            onPressEnter={handleSaveMap}
+            onPressEnter={() => { void handleSaveMap(); }}
             placeholder="请输入地图名称（留空将自动命名）"
             maxLength={40}
           />
         </DraggableModal>
+
+        <SaveConflictModal
+          open={Boolean(saveConflict)}
+          conflict={saveConflict}
+          language={language}
+          busyAction={saveConflictBusy}
+          onCancel={() => setSaveConflict(null)}
+          onSaveAsCopy={() => { void handleConflictSaveAsCopy(); }}
+          onLoadLatest={() => { void handleConflictLoadLatest(); }}
+          onForceOverwrite={() => { void handleConflictForceOverwrite(); }}
+        />
 
         <DraggableModal
           title="我的地图"

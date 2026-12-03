@@ -10,9 +10,15 @@ module.exports = function registerMapRoutes(app, ctx) {
     res.json({ maps });
   }));
 
+  app.get('/api/maps/:id/meta', auth, asyncHandler(async (req, res) => {
+    const meta = await storage.getMapMeta(req.userId, req.params.id);
+    if (!meta) return res.status(404).json({ code: 'MAP_NOT_FOUND', message: '地图不存在或已在其他设备被删除' });
+    res.json({ map: meta });
+  }));
+
   app.get('/api/maps/:id', auth, asyncHandler(async (req, res) => {
     const map = await storage.getMap(req.userId, req.params.id);
-    if (!map) return res.status(404).json({ message: '地图不存在' });
+    if (!map) return res.status(404).json({ code: 'MAP_NOT_FOUND', message: '地图不存在或已在其他设备被删除' });
     res.json({ map: { ...map, mapSettings: normalizeMapSettings(map.mapSettings) } });
   }));
 
@@ -68,17 +74,51 @@ module.exports = function registerMapRoutes(app, ctx) {
   }));
 
   app.put('/api/maps/:id', auth, useWriteLimiter, asyncHandler(async (req, res) => {
-    const { name, lines, stations, sections, mapSettings, proOps } = req.body || {};
+    const {
+      name,
+      lines,
+      stations,
+      sections,
+      mapSettings,
+      proOps,
+      expectedRevision,
+      expectedUpdatedAt,
+      forceOverwrite
+    } = req.body || {};
+    if (expectedRevision !== undefined && expectedRevision !== null) {
+      const parsed = Number(expectedRevision);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        return res.status(400).json({ message: '版本号格式无效' });
+      }
+    }
     const safetyCheck = validateMapSafetyLimits({ lines, stations, sections, isCreate: false });
     if (!safetyCheck.ok) {
       return res.status(safetyCheck.status).json({ code: safetyCheck.code, message: safetyCheck.message });
     }
-    const map = await storage.updateMap(req.userId, req.params.id, { name, lines, stations, sections, mapSettings });
-    if (!map) return res.status(404).json({ message: '地图不存在' });
-    if (proOps && typeof proOps === 'object') {
-      await storage.saveMapProOps(req.userId, map.id, proOps);
+    const result = await storage.updateMap(req.userId, req.params.id, {
+      name,
+      lines,
+      stations,
+      sections,
+      mapSettings,
+      expectedRevision,
+      expectedUpdatedAt,
+      forceOverwrite: Boolean(forceOverwrite)
+    });
+    if (!result) {
+      return res.status(404).json({ code: 'MAP_NOT_FOUND', message: '地图不存在或已在其他设备被删除' });
     }
-    res.json({ map });
+    if (result.conflict) {
+      return res.status(409).json({
+        code: 'MAP_VERSION_CONFLICT',
+        message: '云端地图已被另一台设备更新，为避免覆盖另一端编辑，已暂停保存',
+        serverMap: result.serverMap
+      });
+    }
+    if (proOps && typeof proOps === 'object') {
+      await storage.saveMapProOps(req.userId, result.id, proOps);
+    }
+    res.json({ map: result });
   }));
 
   app.delete('/api/maps/:id', auth, useWriteLimiter, asyncHandler(async (req, res) => {

@@ -99,6 +99,24 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
     return crypto.randomBytes(32).toString('hex');
   }
 
+  function normalizeRevision(value) {
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 1 ? n : 1;
+  }
+
+  function buildJsonMapMeta(map) {
+    return {
+      id: map.id,
+      name: map.name,
+      createdAt: map.createdAt,
+      updatedAt: map.updatedAt,
+      revision: normalizeRevision(map.revision),
+      lineCount: Array.isArray(map.lines) ? map.lines.length : 0,
+      stationCount: Array.isArray(map.stations) ? map.stations.filter(s => s?.kind !== 'junction').length : 0,
+      sectionCount: Array.isArray(map.sections) ? map.sections.length : 0
+    };
+  }
+
   function rowToMap(row) {
     if (!row) return null;
     return {
@@ -110,7 +128,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       sections: row.sections || [],
       mapSettings: normalizeMapSettings(row.map_settings),
       createdAt: toIsoDate(row.created_at),
-      updatedAt: toIsoDate(row.updated_at)
+      updatedAt: toIsoDate(row.updated_at),
+      revision: normalizeRevision(row.revision)
     };
   }
 
@@ -165,10 +184,12 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
           stations JSONB NOT NULL DEFAULT '[]'::jsonb,
           sections JSONB NOT NULL DEFAULT '[]'::jsonb,
           map_settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+          revision INTEGER NOT NULL DEFAULT 1,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
 
+        ALTER TABLE maps ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1;
         CREATE INDEX IF NOT EXISTS maps_user_updated_idx ON maps(user_id, updated_at DESC);
 
         -- 专业运营模式旁路表：与 maps 主表物理隔离，普通绘图加载/保存零读写开销
@@ -400,7 +421,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         // 用 jsonb_array_length 在数据库侧直接拿到三个 array 字段的长度，
         // 比把整张 map 拉回应用层再 .length 便宜得多。
         const { rows } = await pgPool.query(
-          `SELECT id, name, created_at, updated_at,
+          `SELECT id, name, created_at, updated_at, COALESCE(revision, 1) AS revision,
                   jsonb_array_length(COALESCE(lines, '[]'::jsonb))    AS line_count,
                   COALESCE((SELECT count(*) FROM jsonb_array_elements(COALESCE(stations, '[]'::jsonb)) elem WHERE COALESCE(elem->>'kind', 'station') <> 'junction'), 0) AS station_count,
                   jsonb_array_length(COALESCE(sections, '[]'::jsonb)) AS section_count
@@ -414,6 +435,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
           name: row.name,
           createdAt: toIsoDate(row.created_at),
           updatedAt: toIsoDate(row.updated_at),
+          revision: normalizeRevision(row.revision),
           lineCount: Number(row.line_count) || 0,
           stationCount: Number(row.station_count) || 0,
           sectionCount: Number(row.section_count) || 0
@@ -424,15 +446,39 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       return db.maps
         .filter(map => map.userId === userId)
         .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
-        .map(map => ({
-          id: map.id,
-          name: map.name,
-          updatedAt: map.updatedAt,
-          createdAt: map.createdAt,
-          lineCount: Array.isArray(map.lines) ? map.lines.length : 0,
-          stationCount: Array.isArray(map.stations) ? map.stations.filter(s => s?.kind !== 'junction').length : 0,
-          sectionCount: Array.isArray(map.sections) ? map.sections.length : 0
-        }));
+        .map(map => buildJsonMapMeta(map));
+    },
+
+    async getMapMeta(userId, mapId) {
+      if (pgPool) {
+        await ensurePgSchema();
+        const { rows } = await pgPool.query(
+          `SELECT id, name, created_at, updated_at, COALESCE(revision, 1) AS revision,
+                  jsonb_array_length(COALESCE(lines, '[]'::jsonb))    AS line_count,
+                  COALESCE((SELECT count(*) FROM jsonb_array_elements(COALESCE(stations, '[]'::jsonb)) elem WHERE COALESCE(elem->>'kind', 'station') <> 'junction'), 0) AS station_count,
+                  jsonb_array_length(COALESCE(sections, '[]'::jsonb)) AS section_count
+           FROM maps
+           WHERE id = $1 AND user_id = $2
+           LIMIT 1`,
+          [mapId, userId]
+        );
+        const row = rows[0];
+        if (!row) return null;
+        return {
+          id: String(row.id),
+          name: row.name,
+          createdAt: toIsoDate(row.created_at),
+          updatedAt: toIsoDate(row.updated_at),
+          revision: normalizeRevision(row.revision),
+          lineCount: Number(row.line_count) || 0,
+          stationCount: Number(row.station_count) || 0,
+          sectionCount: Number(row.section_count) || 0
+        };
+      }
+
+      const db = readJsonDb();
+      const map = db.maps.find(item => item.id === mapId && item.userId === userId);
+      return map ? buildJsonMapMeta(map) : null;
     },
 
     async getMap(userId, mapId) {
@@ -444,7 +490,9 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
 
       const db = readJsonDb();
       const map = db.maps.find(item => item.id === mapId && item.userId === userId);
-      return map ? { ...map, mapSettings: normalizeMapSettings(map.mapSettings) } : null;
+      return map
+        ? { ...map, revision: normalizeRevision(map.revision), mapSettings: normalizeMapSettings(map.mapSettings) }
+        : null;
     },
 
     async createMap(userId, { name, lines, stations, sections, mapSettings, clientDraftId }) {
@@ -460,13 +508,15 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         await ensurePgSchema();
         const id = importId || generateId();
         const { rows } = await pgPool.query(
-          `INSERT INTO maps (id, user_id, name, lines, stations, sections, map_settings, created_at, updated_at)
-           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9)
+          `INSERT INTO maps (id, user_id, name, lines, stations, sections, map_settings, revision, created_at, updated_at)
+           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, 1, $8, $9)
            ON CONFLICT (id) DO UPDATE SET
              name = EXCLUDED.name, lines = EXCLUDED.lines, stations = EXCLUDED.stations,
-             sections = EXCLUDED.sections, map_settings = EXCLUDED.map_settings, updated_at = EXCLUDED.updated_at
+             sections = EXCLUDED.sections, map_settings = EXCLUDED.map_settings,
+             revision = COALESCE(maps.revision, 1) + 1,
+             updated_at = EXCLUDED.updated_at
            WHERE maps.user_id = EXCLUDED.user_id
-           RETURNING id, name, created_at, updated_at`,
+           RETURNING id, name, created_at, updated_at, revision`,
           [
             id,
             userId,
@@ -480,15 +530,36 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
           ]
         );
         const row = rows[0];
-        return { id: String(row.id), name: row.name, createdAt: toIsoDate(row.created_at), updatedAt: toIsoDate(row.updated_at) };
+        return {
+          id: String(row.id),
+          name: row.name,
+          createdAt: toIsoDate(row.created_at),
+          updatedAt: toIsoDate(row.updated_at),
+          revision: normalizeRevision(row.revision)
+        };
       }
 
       const db = readJsonDb();
       const existing = importId ? db.maps.find(map => map.id === importId && map.userId === userId) : null;
       if (existing) {
-        Object.assign(existing, { name: mapName, lines, stations, sections, mapSettings: normalizedMapSettings, updatedAt: now });
+        const nextRevision = normalizeRevision(existing.revision) + 1;
+        Object.assign(existing, {
+          name: mapName,
+          lines,
+          stations,
+          sections,
+          mapSettings: normalizedMapSettings,
+          revision: nextRevision,
+          updatedAt: now
+        });
         writeJsonDb(db);
-        return { id: existing.id, name: existing.name, createdAt: existing.createdAt, updatedAt: now };
+        return {
+          id: existing.id,
+          name: existing.name,
+          createdAt: existing.createdAt,
+          updatedAt: now,
+          revision: nextRevision
+        };
       }
       const map = {
         id: importId || String(db.seq.map++),
@@ -498,15 +569,28 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         stations,
         sections,
         mapSettings: normalizedMapSettings,
+        revision: 1,
         createdAt: now,
         updatedAt: now
       };
       db.maps.push(map);
       writeJsonDb(db);
-      return { id: map.id, name: map.name, createdAt: now, updatedAt: now };
+      return { id: map.id, name: map.name, createdAt: now, updatedAt: now, revision: 1 };
     },
 
     async updateMap(userId, mapId, updates) {
+      const forceOverwrite = Boolean(updates?.forceOverwrite);
+      const hasExpectedRevision =
+        !forceOverwrite &&
+        updates?.expectedRevision !== undefined &&
+        updates?.expectedRevision !== null;
+      const expectedRevision = hasExpectedRevision ? Number(updates.expectedRevision) : null;
+      const hasExpectedUpdatedAt =
+        !forceOverwrite &&
+        !hasExpectedRevision &&
+        typeof updates?.expectedUpdatedAt === 'string' &&
+        updates.expectedUpdatedAt.trim().length > 0;
+
       if (pgPool) {
         await ensurePgSchema();
         const current = await this.getMap(userId, mapId);
@@ -519,6 +603,29 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
           mapSettings: updates.mapSettings ? normalizeMapSettings(updates.mapSettings) : current.mapSettings
         };
         const now = new Date().toISOString();
+        const params = [
+          mapId,
+          userId,
+          next.name,
+          JSON.stringify(next.lines),
+          JSON.stringify(next.stations),
+          JSON.stringify(next.sections),
+          JSON.stringify(next.mapSettings),
+          now
+        ];
+        let guardSql = '';
+        if (hasExpectedRevision) {
+          params.push(expectedRevision);
+          guardSql = ' AND COALESCE(revision, 1) = $9';
+        } else if (hasExpectedUpdatedAt) {
+          const parsedMs = Date.parse(updates.expectedUpdatedAt);
+          if (!Number.isFinite(parsedMs)) {
+            const latestMeta = await this.getMapMeta(userId, mapId);
+            return latestMeta ? { conflict: true, serverMap: latestMeta } : null;
+          }
+          params.push(new Date(parsedMs).toISOString());
+          guardSql = " AND date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $9::timestamptz)";
+        }
         const { rows } = await pgPool.query(
           `UPDATE maps
            SET name = $3,
@@ -526,35 +633,55 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
                stations = $5::jsonb,
                sections = $6::jsonb,
                map_settings = $7::jsonb,
-               updated_at = $8
-           WHERE id = $1 AND user_id = $2
-           RETURNING id, name, created_at, updated_at`,
-          [
-            mapId,
-            userId,
-            next.name,
-            JSON.stringify(next.lines),
-            JSON.stringify(next.stations),
-            JSON.stringify(next.sections),
-            JSON.stringify(next.mapSettings),
-            now
-          ]
+               updated_at = $8,
+               revision = COALESCE(revision, 1) + 1
+           WHERE id = $1 AND user_id = $2${guardSql}
+           RETURNING id, name, created_at, updated_at, revision`,
+          params
         );
         const row = rows[0];
-        return row ? { id: String(row.id), name: row.name, createdAt: toIsoDate(row.created_at), updatedAt: toIsoDate(row.updated_at) } : null;
+        if (!row) {
+          const latestMeta = await this.getMapMeta(userId, mapId);
+          return latestMeta ? { conflict: true, serverMap: latestMeta } : null;
+        }
+        return {
+          id: String(row.id),
+          name: row.name,
+          createdAt: toIsoDate(row.created_at),
+          updatedAt: toIsoDate(row.updated_at),
+          revision: normalizeRevision(row.revision)
+        };
       }
 
       const db = readJsonDb();
       const map = db.maps.find(item => item.id === mapId && item.userId === userId);
       if (!map) return null;
+      const currentRevision = normalizeRevision(map.revision);
+      if (hasExpectedRevision && currentRevision !== expectedRevision) {
+        return { conflict: true, serverMap: buildJsonMapMeta(map) };
+      }
+      if (hasExpectedUpdatedAt) {
+        const expectedMs = Date.parse(updates.expectedUpdatedAt);
+        const actualMs = Date.parse(map.updatedAt);
+        if (!Number.isFinite(expectedMs) || Math.abs(actualMs - expectedMs) > 1) {
+          return { conflict: true, serverMap: buildJsonMapMeta(map) };
+        }
+      }
       if (typeof updates.name === 'string' && updates.name.trim()) map.name = updates.name.trim();
       if (Array.isArray(updates.lines)) map.lines = updates.lines;
       if (Array.isArray(updates.stations)) map.stations = updates.stations;
       if (Array.isArray(updates.sections)) map.sections = updates.sections;
       if (updates.mapSettings) map.mapSettings = normalizeMapSettings(updates.mapSettings);
+      map.revision = currentRevision + 1;
       map.updatedAt = new Date().toISOString();
       writeJsonDb(db);
-      return { id: map.id, name: map.name, updatedAt: map.updatedAt, createdAt: map.createdAt };
+      return {
+        id: map.id,
+        name: map.name,
+        updatedAt: map.updatedAt,
+        createdAt: map.createdAt,
+        revision: map.revision
+      };
     },
 
     async deleteMap(userId, mapId) {

@@ -23,12 +23,14 @@ const API_BASE_URL = (process.env.REACT_APP_API_BASE_URL || '').replace(/\/$/, '
 export class ApiError extends Error {
   status: number;
   code?: string;
+  data?: Record<string, any>;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, data?: Record<string, any>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.data = data;
     Object.setPrototypeOf(this, ApiError.prototype);
   }
 }
@@ -58,6 +60,7 @@ export interface MapSummary {
   name: string;
   createdAt: string;
   updatedAt: string;
+  revision?: number;
   // 列表里展示用，老服务端可能不带这些字段，前端按 0 兜底
   lineCount?: number;
   stationCount?: number;
@@ -235,7 +238,7 @@ async function request<T>(
   const url = `${API_BASE_URL}${path}`;
   const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.message || '请求失败', res.status, data.code);
+  if (!res.ok) throw new ApiError(data.message || '请求失败', res.status, data.code, data);
   if (authMode === 'login') {
     touchAuthActivity();
   }
@@ -413,10 +416,24 @@ export const api = {
   updateMe: (payload: { username?: string; avatar?: string; password?: string }) =>
     request<{ user: UserDto }>('/api/me', { method: 'PUT', body: JSON.stringify(payload) }, 'login'),
   listMaps: () => request<{ maps: MapSummary[] }>('/api/maps', {}, 'login'),
+  getMapMeta: (id: string) => request<{ map: MapSummary }>(`/api/maps/${id}/meta`, {}, 'login'),
   getMap: (id: string) => request<{ map: FullMap }>(`/api/maps/${id}`, {}, 'login'),
   createMap: (payload: { gallerySourceToken?: string; sourcePrivateMapId?: string; clientDraftId?: string; name: string; lines: Line[]; stations: Station[]; sections: Section[]; mapSettings?: MapSettings; proOps?: ProOpsDocument | null }) =>
     request<{ map: MapSummary }>('/api/maps', { method: 'POST', body: JSON.stringify(payload) }, 'login'),
-  updateMap: (id: string, payload: { name?: string; lines?: Line[]; stations?: Station[]; sections?: Section[]; mapSettings?: MapSettings; proOps?: ProOpsDocument | null }) =>
+  updateMap: (
+    id: string,
+    payload: {
+      name?: string;
+      lines?: Line[];
+      stations?: Station[];
+      sections?: Section[];
+      mapSettings?: MapSettings;
+      proOps?: ProOpsDocument | null;
+      expectedRevision?: number;
+      expectedUpdatedAt?: string;
+      forceOverwrite?: boolean;
+    }
+  ) =>
     request<{ map: MapSummary }>(`/api/maps/${id}`, { method: 'PUT', body: JSON.stringify(payload) }, 'login'),
   deleteMap: (id: string) => request<{ ok: boolean }>(`/api/maps/${id}`, { method: 'DELETE' }, 'login'),
   getMapProOps: (id: string) =>
