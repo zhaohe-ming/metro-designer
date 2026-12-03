@@ -489,7 +489,9 @@ const membership = createMembershipService({
   storage,
   galleryAdmins: resolveGalleryAdmins(process.env.GALLERY_ADMIN_EMAILS)
 });
-console.log(`[membership] mode=${membership.getMode()}`);
+console.log(
+  `[membership] mode=${membership.getMode()} inviteGate=${membership.getInviteGateMode()} earlyBirdEndAt=${membership.getEarlyBirdEndAt() || 'unset'}`
+);
 
 registerAuthRoutes(app, {
   storage,
@@ -515,7 +517,8 @@ registerAuthRoutes(app, {
   signUpgradeToken,
   EMAIL_TOKEN_TTL_MS,
   MAX_AVATAR_LENGTH,
-  emailSendGuard
+  emailSendGuard,
+  membership
 });
 
 const aiService = registerAiRoutes(app, {

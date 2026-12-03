@@ -27,7 +27,8 @@ module.exports = function registerAuthRoutes(app, ctx) {
     signUpgradeToken,
     EMAIL_TOKEN_TTL_MS,
     MAX_AVATAR_LENGTH,
-    emailSendGuard
+    emailSendGuard,
+    membership
   } = ctx;
 
   // 注册：新用户走纯邮箱路径。注册成功后并不直接 issue JWT —— 必须先点验证邮件链接。
@@ -42,6 +43,30 @@ module.exports = function registerAuthRoutes(app, ctx) {
     if (!passwordCheck.ok) return res.status(400).json({ message: passwordCheck.message });
     const usernameCheck = validateUsername(req.body?.username);
     if (!usernameCheck.ok) return res.status(400).json({ message: usernameCheck.message });
+
+    const regPolicy = membership?.getPublicRegistrationPolicy?.();
+    const rawInviteCode = String(req.body?.inviteCode || '').trim();
+    let validatedInviteCode = null;
+    if (regPolicy?.inviteRequired) {
+      if (!rawInviteCode) {
+        return res.status(400).json({
+          code: 'INVITE_CODE_REQUIRED',
+          message: '当前处于内测邀请期，请输入内测免费码或早鸟付费买断码完成注册'
+        });
+      }
+      const preview = await membership.previewInviteCode(rawInviteCode);
+      if (!preview.valid) {
+        await escalateViolation('invite_guess', clientKey(req), req);
+        return res.status(400).json({ code: 'INVITE_CODE_INVALID', message: preview.reason || '邀请码无效' });
+      }
+      validatedInviteCode = preview.code;
+    } else if (rawInviteCode && membership) {
+      const preview = await membership.previewInviteCode(rawInviteCode);
+      if (!preview.valid) {
+        return res.status(400).json({ code: 'INVITE_CODE_INVALID', message: preview.reason || '邀请码无效' });
+      }
+      validatedInviteCode = preview.code;
+    }
 
     const existing = await storage.findUserByEmail(emailCheck.value);
     if (existing) {
@@ -61,6 +86,9 @@ module.exports = function registerAuthRoutes(app, ctx) {
       passwordHash,
       emailVerified: false
     });
+    if (validatedInviteCode && membership) {
+      await membership.setPendingInviteCode(user.id, validatedInviteCode);
+    }
     const raw = await storage.createEmailToken(user.id, 'verify', EMAIL_TOKEN_TTL_MS);
     const mailResult = await sendVerificationEmail({ to: emailCheck.value, username: usernameCheck.value, token: raw });
     if (!mailResult.ok) {
@@ -185,6 +213,9 @@ module.exports = function registerAuthRoutes(app, ctx) {
     const user = await storage.findUserById(consumed.userId);
     if (!user) return res.status(404).json({ message: '用户不存在' });
     await storage.updateUser(user.id, { emailVerified: true });
+    if (membership) {
+      await membership.consumePendingInviteOnVerify(user.id);
+    }
     const updated = await storage.findUserById(user.id);
     res.json({ status: 'ok', token: signLoginToken(user.id), user: sanitizeUser(updated) });
   }));

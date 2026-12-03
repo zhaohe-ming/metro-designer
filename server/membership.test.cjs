@@ -108,7 +108,7 @@ test('invite code generation, preview, atomic redemption, stacking, referral bon
   assert.equal(ctx1.limits.allowSvgExport, true);
 
   // Exhausted single-use code cannot be redeemed by user2
-  await assert.rejects(() => service.redeemInviteCode('u_user2', singleCode.code), /已用完/);
+  await assert.rejects(() => service.redeemInviteCode('u_user2', singleCode.code), /已领完|已用完/);
 
   // Referral code: user1 invites user2 -> user2 gets +14d Pro and user1 gets +15d bonus
   const ref = await service.ensurePersonalReferralCode('u_user1');
@@ -140,4 +140,99 @@ test('invite code generation, preview, atomic redemption, stacking, referral bon
   const previewDisabled = await service.previewInviteCode(foundingCode.code);
   assert.equal(previewDisabled.valid, false);
   await assert.rejects(() => service.redeemInviteCode('u_user1', foundingCode.code), /已停用/);
+});
+
+test('strict beta_free vs beta_founding rules, expired-Pro upgrade, and EARLY_BIRD_END_AT deadline + 7d grace window', async () => {
+  const deadlineIso = '2027-02-01T00:00:00.000Z';
+  const db = {
+    users: [
+      { id: 'u_admin', email: '3855166698@qq.com', username: '站长', emailVerified: true },
+      { id: 'u_a', email: 'a@example.test', username: 'A', emailVerified: true },
+      { id: 'u_b', email: 'b@example.test', username: 'B', emailVerified: true }
+    ],
+    maps: [],
+    user_entitlements: {},
+    invite_codes: [],
+    invite_redemptions: []
+  };
+  const storage = {
+    async findUserById(id) {
+      return db.users.find(u => u.id === String(id)) || null;
+    },
+    async listMaps() {
+      return [];
+    }
+  };
+  const service = createMembershipService({
+    pgPool: null,
+    readJsonDb: () => db,
+    writeJsonDb: () => {},
+    storage,
+    galleryAdmins: new Set(['3855166698@qq.com']),
+    modeOverride: 'live',
+    inviteGateModeOverride: 'required',
+    earlyBirdEndAtOverride: deadlineIso
+  });
+
+  const beforeDeadline = Date.parse('2027-01-10T00:00:00.000Z');
+  const policyBefore = service.getPublicRegistrationPolicy(beforeDeadline);
+  assert.equal(policyBefore.phase, 'early_bird');
+  assert.equal(policyBefore.inviteRequired, true);
+  assert.equal(policyBefore.pricing.earlyBirdFoundingCny, 99);
+  assert.equal(policyBefore.pricing.regularFoundingCny, 299);
+  assert.equal(policyBefore.pricing.monthlyProCny, 19.9);
+  assert.equal(policyBefore.pricing.yearlyProCny, 149);
+
+  // Generate 2 free codes and 2 paid codes
+  const [free1, free2] = await service.generateAdminInvites('u_admin', { kind: 'beta_free', count: 2, maxUses: 5 });
+  const [paid1, paid2] = await service.generateAdminInvites('u_admin', { kind: 'beta_founding', count: 2, maxUses: 1 });
+  assert.match(free1.code, /^FREE-/);
+  assert.equal(free1.grantDays, 14);
+  assert.match(paid1.code, /^PAID-/);
+  assert.equal(paid1.grantTier, 'founding');
+
+  // User A redeems free1 -> gets 14d Pro; cannot stack a second beta_free code!
+  await service.redeemInviteCode('u_a', free1.code, { nowMs: beforeDeadline });
+  const ctxAPro = await service.resolveUserContext('u_a', beforeDeadline + 2 * 86400_000);
+  assert.equal(ctxAPro.realTier, 'pro');
+  await assert.rejects(
+    () => service.redeemInviteCode('u_a', free2.code, { nowMs: beforeDeadline + 3 * 86400_000 }),
+    /仅可核销一次/
+  );
+
+  // 16 days later (still before deadline), User A's 14d Pro has expired back to Free -> upgrades permanently via paid1!
+  const afterTrialBeforeDeadline = beforeDeadline + 16 * 86400_000;
+  const ctxAExpired = await service.resolveUserContext('u_a', afterTrialBeforeDeadline);
+  assert.equal(ctxAExpired.realTier, 'free');
+  await service.redeemInviteCode('u_a', paid1.code, { nowMs: afterTrialBeforeDeadline });
+  const ctxAFounding = await service.resolveUserContext('u_a', afterTrialBeforeDeadline);
+  assert.equal(ctxAFounding.realTier, 'founding');
+  assert.equal(ctxAFounding.foundingNumber, 1);
+
+  // 2 days AFTER deadline (inside 7-day grace window):
+  // - Registration invite wall lifts automatically
+  // - beta_free codes are rejected
+  // - Already-issued beta_founding paid code STILL redeems cleanly
+  const inGrace = Date.parse(deadlineIso) + 2 * 86400_000;
+  const policyAfter = service.getPublicRegistrationPolicy(inGrace);
+  assert.equal(policyAfter.phase, 'public_launch');
+  assert.equal(policyAfter.inviteRequired, false);
+  assert.equal(policyAfter.graceActive, true);
+  await assert.rejects(() => service.redeemInviteCode('u_b', free2.code, { nowMs: inGrace }), /失效/);
+  await service.redeemInviteCode('u_b', paid2.code, { nowMs: inGrace });
+  const ctxBFounding = await service.resolveUserContext('u_b', inGrace);
+  assert.equal(ctxBFounding.realTier, 'founding');
+
+  // 8 days AFTER deadline (past 7-day grace window): beta_founding also expires
+  const afterGrace = Date.parse(deadlineIso) + 8 * 86400_000;
+  const [paid3] = await service.generateAdminInvites('u_admin', { kind: 'beta_founding', count: 1, maxUses: 1 });
+  await assert.rejects(() => service.redeemInviteCode('u_admin', paid3.code, { nowMs: afterGrace }), /宽限期已结束/);
+
+  // Admin can simulate public_launch vs early_bird phase independently
+  const simLaunch = await service.setAdminOverride('u_admin', { phase: 'public_launch' });
+  assert.equal(simLaunch.phase, 'public_launch');
+  assert.equal(simLaunch.earlyBirdActive, false);
+  const simEarly = await service.setAdminOverride('u_admin', { phase: 'early_bird' });
+  assert.equal(simEarly.phase, 'early_bird');
+  assert.equal(simEarly.earlyBirdActive, true);
 });

@@ -4,8 +4,41 @@ import { getStoredToken } from './authSession';
 const API_BASE_URL = (process.env.REACT_APP_API_BASE_URL || '').replace(/\/$/, '');
 
 export type MembershipMode = 'off' | 'admin_only' | 'live';
+export type InviteGateMode = 'off' | 'required';
+export type LaunchPhase = 'early_bird' | 'public_launch';
 export type MembershipTier = 'free' | 'pro' | 'founding';
-export type InviteCodeKind = 'single' | 'campaign' | 'referral' | 'edu';
+export type InviteCodeKind = 'beta_free' | 'beta_founding' | 'single' | 'campaign' | 'referral' | 'edu';
+
+export interface PricingCatalog {
+  earlyBirdFoundingCny: number;
+  regularFoundingCny: number;
+  monthlyProCny: number;
+  yearlyProCny: number;
+  earlyBirdDiscountLabel: string;
+  freeBetaTrialDays: number;
+  paidCodeGraceDays: number;
+}
+
+export const DEFAULT_PRICING_CATALOG: PricingCatalog = {
+  earlyBirdFoundingCny: 99,
+  regularFoundingCny: 299,
+  monthlyProCny: 19.9,
+  yearlyProCny: 149,
+  earlyBirdDiscountLabel: '约 3.3 折',
+  freeBetaTrialDays: 14,
+  paidCodeGraceDays: 7
+};
+
+export interface RegistrationPolicy {
+  phase: LaunchPhase;
+  earlyBirdActive: boolean;
+  earlyBirdEndAt: string | null;
+  graceActive: boolean;
+  graceEndAt: string | null;
+  inviteGateMode: InviteGateMode;
+  inviteRequired: boolean;
+  pricing: PricingCatalog;
+}
 
 export interface MembershipLimits {
   maxCloudMaps: number | null;
@@ -70,6 +103,12 @@ export interface InvitePreviewResult {
 
 export interface MembershipSnapshot {
   mode: MembershipMode;
+  inviteGateMode: InviteGateMode;
+  phase: LaunchPhase;
+  earlyBirdActive: boolean;
+  earlyBirdEndAt: string | null;
+  graceActive: boolean;
+  pricing: PricingCatalog;
   uiVisible: boolean;
   enforced: boolean;
   isAdmin: boolean;
@@ -79,6 +118,7 @@ export interface MembershipSnapshot {
   expiresAt: string | null;
   foundingNumber: number | null;
   adminOverrideTier: MembershipTier | null;
+  adminOverridePhase: LaunchPhase | null;
   limits: MembershipLimits;
   usage: MembershipUsage | null;
   myReferralCode: InviteCodeRecord | null;
@@ -87,6 +127,12 @@ export interface MembershipSnapshot {
 
 export const DEFAULT_UNRESTRICTED_MEMBERSHIP: MembershipSnapshot = {
   mode: 'admin_only',
+  inviteGateMode: 'off',
+  phase: 'early_bird',
+  earlyBirdActive: true,
+  earlyBirdEndAt: null,
+  graceActive: false,
+  pricing: DEFAULT_PRICING_CATALOG,
   uiVisible: false,
   enforced: false,
   isAdmin: false,
@@ -96,6 +142,7 @@ export const DEFAULT_UNRESTRICTED_MEMBERSHIP: MembershipSnapshot = {
   expiresAt: null,
   foundingNumber: null,
   adminOverrideTier: null,
+  adminOverridePhase: null,
   limits: {
     maxCloudMaps: null,
     maxPublicGallery: null,
@@ -123,7 +170,7 @@ export function getTierDisplayMeta(
 ): { label: string; shortLabel: string; accent: string; toneClass: string } {
   if (tier === 'founding') {
     return {
-      label: isEn ? 'Founding Lifetime' : 'Founding 终身买断',
+      label: isEn ? 'Founding Lifetime' : 'Founding 永久买断版',
       shortLabel: 'Founding',
       accent: '#d97706',
       toneClass: 'is-founding'
@@ -171,6 +218,27 @@ async function membershipRequest<T>(path: string, init: RequestInit = {}): Promi
   return data as T;
 }
 
+export async function fetchRegistrationPolicy(): Promise<RegistrationPolicy | null> {
+  try {
+    const resp = await fetch(`${API_BASE_URL}/api/auth/registration-policy`);
+    if (!resp.ok) return null;
+    return (await resp.json()) as RegistrationPolicy;
+  } catch {
+    return null;
+  }
+}
+
+export async function previewPublicInviteCode(code: string): Promise<InvitePreviewResult> {
+  const resp = await fetch(
+    `${API_BASE_URL}/api/invites/public-preview?code=${encodeURIComponent(code.trim())}`
+  );
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    return { valid: false, reason: data?.message || '邀请码校验失败' };
+  }
+  return data as InvitePreviewResult;
+}
+
 export async function fetchMyMembership(): Promise<MembershipSnapshot> {
   const token = getStoredToken();
   if (!token) return DEFAULT_UNRESTRICTED_MEMBERSHIP;
@@ -182,11 +250,13 @@ export async function fetchMyMembership(): Promise<MembershipSnapshot> {
 }
 
 export async function setAdminMembershipOverride(
-  tier: MembershipTier | null
+  patch: MembershipTier | null | { tier?: MembershipTier | null; phase?: LaunchPhase | null }
 ): Promise<MembershipSnapshot> {
+  const body =
+    patch && typeof patch === 'object' ? patch : { tier: patch };
   return membershipRequest<MembershipSnapshot>('/api/membership/admin-override', {
     method: 'PUT',
-    body: JSON.stringify({ tier })
+    body: JSON.stringify(body)
   });
 }
 

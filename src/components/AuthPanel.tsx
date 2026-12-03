@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Typography, message } from 'antd';
 import {
   ArrowRightOutlined,
+  GiftOutlined,
   LockOutlined,
   MailOutlined,
   ReloadOutlined,
@@ -11,6 +12,12 @@ import AuthBrandPanel from './AuthBrandPanel';
 import AndroidDownloadLink from './AndroidDownloadLink';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import { api, LoginResult, UserDto } from '../api';
+import {
+  fetchRegistrationPolicy,
+  InvitePreviewResult,
+  previewPublicInviteCode,
+  RegistrationPolicy
+} from '../lib/membership';
 
 // 登录态切换：把所有"需要在登录卡里展示的中间态"集中在这里管，避免 App.tsx 处理多个分支。
 // 状态机：
@@ -68,6 +75,22 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
   const [pollKey, setPollKey] = useState('');
   const [hint, setHint] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
+  const [regPolicy, setRegPolicy] = useState<RegistrationPolicy | null>(null);
+  const [invitePreview, setInvitePreview] = useState<InvitePreviewResult | null>(null);
+  const initialInviteFromUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    return (new URLSearchParams(window.location.search).get('invite') || '').trim().toUpperCase();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchRegistrationPolicy().then((policy) => {
+      if (!cancelled && policy) setRegPolicy(policy);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // 跨设备轮询：onAuthenticated 是 prop，组件卸载/状态切换时要 clear interval，
   // 用 ref 拿最新引用避免闭包陈旧。
   const onAuthenticatedRef = useRef(onAuthenticated);
@@ -166,6 +189,7 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
     password: string;
     confirm: string;
     username: string;
+    inviteCode?: string;
   }) => {
     setLoading(true);
     setErrorBanner('');
@@ -173,7 +197,8 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
       const result = await api.register({
         email: values.email,
         password: values.password,
-        username: values.username
+        username: values.username,
+        inviteCode: values.inviteCode
       });
       setPendingEmail(result.email);
       setPollKey(result.pollKey);
@@ -441,6 +466,40 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
                     autoComplete="new-password"
                   />
                 </Form.Item>
+                {regPolicy?.inviteRequired ? (
+                  <Form.Item
+                    name="inviteCode"
+                    label="内测邀请码（免费码 / 早鸟付费码）"
+                    initialValue={initialInviteFromUrl || undefined}
+                    rules={[{ required: true, message: '当前处于内测邀请期，请输入有效邀请码' }]}
+                    extra={
+                      invitePreview ? (
+                        <span style={{ color: invitePreview.valid ? '#059669' : '#dc2626', fontSize: 12 }}>
+                          {invitePreview.valid
+                            ? `✅ ${invitePreview.description}`
+                            : `❌ ${invitePreview.reason || '邀请码无效'}`}
+                        </span>
+                      ) : (
+                        '免费码可永久保留登录 + 14 天 Pro 体验；付费码直接解锁 ¥99 早鸟永久买断'
+                      )
+                    }
+                  >
+                    <Input
+                      prefix={<GiftOutlined />}
+                      placeholder="例如 FREE-XXXX-XXXX 或 PAID-XXXX-XXXX"
+                      size="large"
+                      maxLength={32}
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (!val) {
+                          setInvitePreview(null);
+                          return;
+                        }
+                        void previewPublicInviteCode(val).then(setInvitePreview);
+                      }}
+                    />
+                  </Form.Item>
+                ) : null}
                 <Button className="auth-submit-btn" type="primary" htmlType="submit" block size="large" loading={loading}>
                   注册并发送验证邮件
                   <ArrowRightOutlined />

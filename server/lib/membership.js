@@ -1,12 +1,24 @@
 const crypto = require('crypto');
 
 const VALID_MODES = new Set(['off', 'admin_only', 'live']);
+const VALID_GATE_MODES = new Set(['off', 'required']);
+const VALID_PHASES = new Set(['early_bird', 'public_launch']);
 const VALID_TIERS = new Set(['free', 'pro', 'founding']);
-const VALID_INVITE_KINDS = new Set(['single', 'campaign', 'referral', 'edu']);
+const VALID_INVITE_KINDS = new Set(['beta_free', 'beta_founding', 'single', 'campaign', 'referral', 'edu']);
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const DEFAULT_AI_EDIT_UNRESTRICTED = Math.max(1, Number(process.env.AI_DAILY_EDIT_LIMIT) || 20);
 const DEFAULT_AI_TRANSLATE_UNRESTRICTED = Math.max(1, Number(process.env.AI_DAILY_TRANSLATE_LIMIT) || 80);
+
+const PRICING_CATALOG = {
+  earlyBirdFoundingCny: 99,
+  regularFoundingCny: 299,
+  monthlyProCny: 19.9,
+  yearlyProCny: 149,
+  earlyBirdDiscountLabel: '约 3.3 折',
+  freeBetaTrialDays: 14,
+  paidCodeGraceDays: 7
+};
 
 const TIER_LIMITS = {
   free: {
@@ -84,6 +96,79 @@ function resolveMembershipMode(raw = process.env.MEMBERSHIP_MODE) {
   return 'admin_only';
 }
 
+function resolveInviteGateMode(raw = process.env.INVITE_GATE_MODE) {
+  const normalized = String(raw ?? 'off').trim().toLowerCase();
+  if (VALID_GATE_MODES.has(normalized)) return normalized;
+  return 'off';
+}
+
+function resolveEarlyBirdEndAt(raw = process.env.EARLY_BIRD_END_AT) {
+  const str = String(raw ?? '').trim();
+  if (!str) return null;
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function resolveLaunchPhase({ earlyBirdEndAt, nowMs = Date.now(), phaseOverride = null } = {}) {
+  if (phaseOverride && VALID_PHASES.has(phaseOverride)) {
+    const isEarly = phaseOverride === 'early_bird';
+    return {
+      phase: phaseOverride,
+      earlyBirdActive: isEarly,
+      freeCodesOpen: isEarly,
+      foundingCodesOpen: isEarly,
+      graceActive: false,
+      earlyBirdEndAt: earlyBirdEndAt || null,
+      graceEndAt: null
+    };
+  }
+  if (!earlyBirdEndAt) {
+    return {
+      phase: 'early_bird',
+      earlyBirdActive: true,
+      freeCodesOpen: true,
+      foundingCodesOpen: true,
+      graceActive: false,
+      earlyBirdEndAt: null,
+      graceEndAt: null
+    };
+  }
+  const endMs = Date.parse(earlyBirdEndAt);
+  const graceMs = endMs + PRICING_CATALOG.paidCodeGraceDays * 86400_000;
+  const graceEndAt = new Date(graceMs).toISOString();
+  if (nowMs < endMs) {
+    return {
+      phase: 'early_bird',
+      earlyBirdActive: true,
+      freeCodesOpen: true,
+      foundingCodesOpen: true,
+      graceActive: false,
+      earlyBirdEndAt,
+      graceEndAt
+    };
+  }
+  if (nowMs <= graceMs) {
+    return {
+      phase: 'public_launch',
+      earlyBirdActive: false,
+      freeCodesOpen: false,
+      foundingCodesOpen: true,
+      graceActive: true,
+      earlyBirdEndAt,
+      graceEndAt
+    };
+  }
+  return {
+    phase: 'public_launch',
+    earlyBirdActive: false,
+    freeCodesOpen: false,
+    foundingCodesOpen: false,
+    graceActive: false,
+    earlyBirdEndAt,
+    graceEndAt
+  };
+}
+
 function isMembershipActiveForUser(mode, isAdmin) {
   if (mode === 'off') return false;
   if (mode === 'admin_only') return Boolean(isAdmin);
@@ -106,6 +191,8 @@ function randomCodeChunk(len) {
 }
 
 function generateFormattedCode(kind) {
+  if (kind === 'beta_free') return `FREE-${randomCodeChunk(4)}-${randomCodeChunk(4)}`;
+  if (kind === 'beta_founding') return `PAID-${randomCodeChunk(4)}-${randomCodeChunk(4)}`;
   if (kind === 'referral') return `INV-${randomCodeChunk(6)}`;
   if (kind === 'edu') return `EDU-${randomCodeChunk(4)}-${randomCodeChunk(4)}`;
   if (kind === 'campaign') return `BETA-${randomCodeChunk(4)}`;
@@ -154,16 +241,23 @@ function addDaysFromBase(currentExpiresAt, grantDays, nowMs = Date.now()) {
 }
 
 function formatCodeSummary(row) {
+  const kind = VALID_INVITE_KINDS.has(row.kind) ? row.kind : 'single';
+  const grantTier = kind === 'beta_founding' ? 'founding' : kind === 'beta_free' ? 'pro' : (row.grantTier === 'founding' ? 'founding' : 'pro');
+  const grantDays = grantTier === 'founding'
+    ? null
+    : kind === 'beta_free'
+      ? (Number(row.grantDays) || PRICING_CATALOG.freeBetaTrialDays)
+      : (Number(row.grantDays) || 14);
   return {
     code: row.code,
-    kind: row.kind,
+    kind,
     batchTag: row.batchTag || '',
     createdByUserId: row.createdByUserId || null,
     maxUses: Number(row.maxUses) || 1,
     usedCount: Number(row.usedCount) || 0,
     remainingUses: Math.max(0, (Number(row.maxUses) || 1) - (Number(row.usedCount) || 0)),
-    grantTier: row.grantTier === 'founding' ? 'founding' : 'pro',
-    grantDays: row.grantTier === 'founding' ? null : (Number(row.grantDays) || 14),
+    grantTier,
+    grantDays,
     expiresAt: toIsoOrNull(row.expiresAt),
     disabled: Boolean(row.disabled),
     createdAt: toIsoOrNull(row.createdAt) || new Date().toISOString()
@@ -171,8 +265,11 @@ function formatCodeSummary(row) {
 }
 
 function describeCodeBenefit(codeSummary) {
-  if (codeSummary.grantTier === 'founding') {
-    return '永久解锁 Founding 创始终身买断版全部权益';
+  if (codeSummary.kind === 'beta_founding' || codeSummary.grantTier === 'founding') {
+    return '早鸟付费买断码：永久解锁 Founding 创始终身版全部权益（已注册或 Pro 过期账号可直接升级）';
+  }
+  if (codeSummary.kind === 'beta_free') {
+    return `内测免费邀请码：永久保留云端登录资格 + ${codeSummary.grantDays || 14} 天 Pro 完整体验`;
   }
   const days = codeSummary.grantDays || 14;
   if (codeSummary.kind === 'edu') {
@@ -192,12 +289,41 @@ function createMembershipService({
   storage,
   galleryAdmins,
   modeOverride,
+  inviteGateModeOverride,
+  earlyBirdEndAtOverride,
   aiDefaults
 }) {
   let schemaPromise = null;
 
   function getMode() {
     return resolveMembershipMode(modeOverride !== undefined ? modeOverride : process.env.MEMBERSHIP_MODE);
+  }
+
+  function getInviteGateMode() {
+    return resolveInviteGateMode(inviteGateModeOverride !== undefined ? inviteGateModeOverride : process.env.INVITE_GATE_MODE);
+  }
+
+  function getEarlyBirdEndAt() {
+    return resolveEarlyBirdEndAt(earlyBirdEndAtOverride !== undefined ? earlyBirdEndAtOverride : process.env.EARLY_BIRD_END_AT);
+  }
+
+  function getRealLaunchPhase(nowMs = Date.now()) {
+    return resolveLaunchPhase({ earlyBirdEndAt: getEarlyBirdEndAt(), nowMs });
+  }
+
+  function getPublicRegistrationPolicy(nowMs = Date.now()) {
+    const phaseState = getRealLaunchPhase(nowMs);
+    const inviteGateMode = getInviteGateMode();
+    return {
+      phase: phaseState.phase,
+      earlyBirdActive: phaseState.earlyBirdActive,
+      earlyBirdEndAt: phaseState.earlyBirdEndAt,
+      graceActive: phaseState.graceActive,
+      graceEndAt: phaseState.graceEndAt,
+      inviteGateMode,
+      inviteRequired: inviteGateMode === 'required' && phaseState.earlyBirdActive,
+      pricing: PRICING_CATALOG
+    };
   }
 
   function isAdminEmail(email) {
@@ -217,13 +343,17 @@ function createMembershipService({
           founding_number INT,
           expires_at TIMESTAMPTZ,
           admin_override_tier TEXT,
+          admin_override_phase TEXT,
+          pending_invite_code TEXT,
           referral_bonus_days INT NOT NULL DEFAULT 0,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE user_entitlements ADD COLUMN IF NOT EXISTS admin_override_phase TEXT;
+        ALTER TABLE user_entitlements ADD COLUMN IF NOT EXISTS pending_invite_code TEXT;
 
         CREATE TABLE IF NOT EXISTS invite_codes (
           code TEXT PRIMARY KEY,
-          kind TEXT NOT NULL DEFAULT 'single',
+          kind TEXT NOT NULL DEFAULT 'beta_free',
           batch_tag TEXT NOT NULL DEFAULT '',
           created_by_user_id TEXT,
           max_uses INT NOT NULL DEFAULT 1,
@@ -240,12 +370,14 @@ function createMembershipService({
           id TEXT PRIMARY KEY,
           code TEXT NOT NULL REFERENCES invite_codes(code) ON DELETE CASCADE,
           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          code_kind TEXT NOT NULL DEFAULT 'single',
           granted_tier TEXT NOT NULL,
           granted_days INT,
           new_expires_at TIMESTAMPTZ,
           redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           UNIQUE(code, user_id)
         );
+        ALTER TABLE invite_redemptions ADD COLUMN IF NOT EXISTS code_kind TEXT NOT NULL DEFAULT 'single';
         CREATE INDEX IF NOT EXISTS invite_redemptions_user_idx ON invite_redemptions(user_id, redeemed_at DESC);
       `);
     }
@@ -263,6 +395,7 @@ function createMembershipService({
 
   function mapEntitlementRow(row) {
     if (!row) return null;
+    const rawPhase = row.admin_override_phase ?? row.adminOverridePhase;
     return {
       userId: String(row.user_id ?? row.userId),
       tier: VALID_TIERS.has(row.tier) ? row.tier : 'free',
@@ -272,6 +405,8 @@ function createMembershipService({
       adminOverrideTier: VALID_TIERS.has(row.admin_override_tier ?? row.adminOverrideTier)
         ? (row.admin_override_tier ?? row.adminOverrideTier)
         : null,
+      adminOverridePhase: VALID_PHASES.has(rawPhase) ? rawPhase : null,
+      pendingInviteCode: row.pending_invite_code ?? row.pendingInviteCode ?? null,
       referralBonusDays: Number(row.referral_bonus_days ?? row.referralBonusDays ?? 0),
       updatedAt: toIsoOrNull(row.updated_at ?? row.updatedAt) || new Date().toISOString()
     };
@@ -319,8 +454,9 @@ function createMembershipService({
     return maxNum + 1;
   }
 
-  async function resolveUserContext(userId) {
+  async function resolveUserContext(userId, nowMs = Date.now()) {
     const mode = getMode();
+    const realPhase = getRealLaunchPhase(nowMs);
     if (!userId) {
       return {
         mode,
@@ -333,6 +469,12 @@ function createMembershipService({
         expiresAt: null,
         foundingNumber: null,
         adminOverrideTier: null,
+        adminOverridePhase: null,
+        phase: realPhase.phase,
+        earlyBirdActive: realPhase.earlyBirdActive,
+        earlyBirdEndAt: realPhase.earlyBirdEndAt,
+        graceActive: realPhase.graceActive,
+        pricing: PRICING_CATALOG,
         limits: makeUnrestrictedLimits(aiDefaults)
       };
     }
@@ -349,17 +491,31 @@ function createMembershipService({
         expiresAt: null,
         foundingNumber: null,
         adminOverrideTier: null,
+        adminOverridePhase: null,
+        phase: realPhase.phase,
+        earlyBirdActive: realPhase.earlyBirdActive,
+        earlyBirdEndAt: realPhase.earlyBirdEndAt,
+        graceActive: realPhase.graceActive,
+        pricing: PRICING_CATALOG,
         limits: makeUnrestrictedLimits(aiDefaults)
       };
     }
     const isAdmin = isAdminEmail(user.email);
     const active = isMembershipActiveForUser(mode, isAdmin);
     const ent = await readEntitlement(user.id);
-    const real = computeRealTier(ent);
+    const real = computeRealTier(ent, nowMs);
     const adminOverrideTier = isAdmin && ent?.adminOverrideTier && VALID_TIERS.has(ent.adminOverrideTier)
       ? ent.adminOverrideTier
       : null;
+    const adminOverridePhase = isAdmin && ent?.adminOverridePhase && VALID_PHASES.has(ent.adminOverridePhase)
+      ? ent.adminOverridePhase
+      : null;
     const effectiveTier = adminOverrideTier || real.tier;
+    const effectivePhase = resolveLaunchPhase({
+      earlyBirdEndAt: getEarlyBirdEndAt(),
+      nowMs,
+      phaseOverride: adminOverridePhase
+    });
 
     return {
       mode,
@@ -372,31 +528,57 @@ function createMembershipService({
       expiresAt: adminOverrideTier ? null : real.expiresAt,
       foundingNumber: real.foundingNumber,
       adminOverrideTier,
+      adminOverridePhase,
+      phase: effectivePhase.phase,
+      earlyBirdActive: effectivePhase.earlyBirdActive,
+      earlyBirdEndAt: effectivePhase.earlyBirdEndAt,
+      graceActive: effectivePhase.graceActive,
+      pricing: PRICING_CATALOG,
       limits: active ? { ...TIER_LIMITS[effectiveTier] } : makeUnrestrictedLimits(aiDefaults)
     };
   }
 
-  async function setAdminOverride(userId, tier) {
+  async function setAdminOverride(userId, tierOrOptions) {
     const user = await storage.findUserById(userId);
     if (!user || !isAdminEmail(user.email)) {
       const err = new Error('仅管理员可使用内测身份切换');
       err.status = 403;
       throw err;
     }
-    const cleanTier = tier === null || tier === '' || tier === 'real' ? null : String(tier).trim().toLowerCase();
-    if (cleanTier !== null && !VALID_TIERS.has(cleanTier)) {
-      const err = new Error('无效的会员模拟档位');
-      err.status = 400;
-      throw err;
+    const hasObjectArg = tierOrOptions && typeof tierOrOptions === 'object' && !Array.isArray(tierOrOptions);
+    const hasTierField = hasObjectArg ? Object.prototype.hasOwnProperty.call(tierOrOptions, 'tier') : true;
+    const hasPhaseField = hasObjectArg && Object.prototype.hasOwnProperty.call(tierOrOptions, 'phase');
+    const rawTier = hasObjectArg ? tierOrOptions.tier : tierOrOptions;
+    const rawPhase = hasObjectArg ? tierOrOptions.phase : undefined;
+
+    const prevEnt = await readEntitlement(userId);
+    let nextTier = prevEnt?.adminOverrideTier || null;
+    let nextPhase = prevEnt?.adminOverridePhase || null;
+
+    if (hasTierField) {
+      const cleanTier = rawTier === null || rawTier === '' || rawTier === 'real' ? null : String(rawTier).trim().toLowerCase();
+      if (cleanTier !== null && !VALID_TIERS.has(cleanTier)) {
+        throw Object.assign(new Error('无效的会员模拟档位'), { status: 400 });
+      }
+      nextTier = cleanTier;
     }
+    if (hasPhaseField) {
+      const cleanPhase = rawPhase === null || rawPhase === '' || rawPhase === 'real' ? null : String(rawPhase).trim().toLowerCase();
+      if (cleanPhase !== null && !VALID_PHASES.has(cleanPhase)) {
+        throw Object.assign(new Error('无效的商业阶段模拟值'), { status: 400 });
+      }
+      nextPhase = cleanPhase;
+    }
+
     const now = new Date().toISOString();
     if (pgPool) {
       await ensureSchema();
       await pgPool.query(
-        `INSERT INTO user_entitlements (user_id, tier, source, admin_override_tier, updated_at)
-         VALUES ($1, 'free', 'default', $2, $3)
-         ON CONFLICT (user_id) DO UPDATE SET admin_override_tier = $2, updated_at = $3`,
-        [String(userId), cleanTier, now]
+        `INSERT INTO user_entitlements (user_id, tier, source, admin_override_tier, admin_override_phase, updated_at)
+         VALUES ($1, 'free', 'default', $2, $3, $4)
+         ON CONFLICT (user_id) DO UPDATE
+           SET admin_override_tier = $2, admin_override_phase = $3, updated_at = $4`,
+        [String(userId), nextTier, nextPhase, now]
       );
     } else {
       const db = ensureJsonSections(readJsonDb());
@@ -406,16 +588,58 @@ function createMembershipService({
         source: 'default',
         foundingNumber: null,
         expiresAt: null,
+        pendingInviteCode: null,
         referralBonusDays: 0
       };
       db.user_entitlements[String(userId)] = {
         ...prev,
-        adminOverrideTier: cleanTier,
+        adminOverrideTier: nextTier,
+        adminOverridePhase: nextPhase,
         updatedAt: now
       };
       writeJsonDb(db);
     }
     return resolveUserContext(userId);
+  }
+
+  async function setPendingInviteCode(userId, rawCode) {
+    const code = rawCode ? normalizeInviteCode(rawCode) : null;
+    const now = new Date().toISOString();
+    if (pgPool) {
+      await ensureSchema();
+      await pgPool.query(
+        `INSERT INTO user_entitlements (user_id, tier, source, pending_invite_code, updated_at)
+         VALUES ($1, 'free', 'default', $2, $3)
+         ON CONFLICT (user_id) DO UPDATE SET pending_invite_code = $2, updated_at = $3`,
+        [String(userId), code, now]
+      );
+      return;
+    }
+    const db = ensureJsonSections(readJsonDb());
+    const prev = db.user_entitlements[String(userId)] || {
+      userId: String(userId),
+      tier: 'free',
+      source: 'default',
+      foundingNumber: null,
+      expiresAt: null,
+      adminOverrideTier: null,
+      adminOverridePhase: null,
+      referralBonusDays: 0
+    };
+    db.user_entitlements[String(userId)] = { ...prev, pendingInviteCode: code, updatedAt: now };
+    writeJsonDb(db);
+  }
+
+  async function consumePendingInviteOnVerify(userId) {
+    const ent = await readEntitlement(userId);
+    const pending = ent?.pendingInviteCode;
+    if (!pending) return null;
+    await setPendingInviteCode(userId, null);
+    try {
+      return await redeemInviteCode(userId, pending);
+    } catch {
+      return null;
+    }
   }
 
   async function ensurePersonalReferralCode(userId) {
@@ -468,7 +692,26 @@ function createMembershipService({
     return mapInviteRow(record);
   }
 
-  async function previewInviteCode(rawCode) {
+  function validateCodeLifecycle(codeRow, nowMs = Date.now()) {
+    if (!codeRow) return { ok: false, status: 404, reason: '未找到该邀请码，请检查拼写' };
+    if (codeRow.disabled) return { ok: false, status: 400, reason: '该邀请码已停用' };
+    if (codeRow.expiresAt && Date.parse(codeRow.expiresAt) <= nowMs) {
+      return { ok: false, status: 400, reason: '该邀请码已过期' };
+    }
+    if (codeRow.usedCount >= codeRow.maxUses) {
+      return { ok: false, status: 400, reason: '该邀请码名额已领完' };
+    }
+    const phaseState = getRealLaunchPhase(nowMs);
+    if (codeRow.kind === 'beta_free' && !phaseState.freeCodesOpen) {
+      return { ok: false, status: 400, reason: '内测免费邀请码已随正式上线失效，现在可直接注册使用' };
+    }
+    if (codeRow.kind === 'beta_founding' && !phaseState.foundingCodesOpen) {
+      return { ok: false, status: 400, reason: '早鸟付费买断码核销宽限期已结束，请按正式版方案升级' };
+    }
+    return { ok: true };
+  }
+
+  async function previewInviteCode(rawCode, { nowMs = Date.now() } = {}) {
     const code = normalizeInviteCode(rawCode);
     if (!code) return { valid: false, reason: '邀请码格式无效（需 4–32 位字母数字）' };
     let row = null;
@@ -480,14 +723,8 @@ function createMembershipService({
       const db = ensureJsonSections(readJsonDb());
       row = mapInviteRow(db.invite_codes.find(c => c.code === code));
     }
-    if (!row) return { valid: false, reason: '未找到该邀请码，请检查拼写' };
-    if (row.disabled) return { valid: false, reason: '该邀请码已停用' };
-    if (row.expiresAt && Date.parse(row.expiresAt) <= Date.now()) {
-      return { valid: false, reason: '该邀请码已过期' };
-    }
-    if (row.usedCount >= row.maxUses) {
-      return { valid: false, reason: '该邀请码名额已领完' };
-    }
+    const life = validateCodeLifecycle(row, nowMs);
+    if (!life.ok) return { valid: false, reason: life.reason };
     return {
       valid: true,
       code: row.code,
@@ -499,15 +736,12 @@ function createMembershipService({
     };
   }
 
-  async function redeemInviteCode(userId, rawCode) {
+  async function redeemInviteCode(userId, rawCode, { nowMs = Date.now() } = {}) {
     const code = normalizeInviteCode(rawCode);
     if (!code) {
-      const err = new Error('邀请码格式无效');
-      err.status = 400;
-      throw err;
+      throw Object.assign(new Error('邀请码格式无效'), { status: 400 });
     }
-    const nowIso = new Date().toISOString();
-    const nowMs = Date.parse(nowIso);
+    const nowIso = new Date(nowMs).toISOString();
 
     if (pgPool) {
       await ensureSchema();
@@ -516,14 +750,9 @@ function createMembershipService({
         await client.query('BEGIN');
         const codeRes = await client.query('SELECT * FROM invite_codes WHERE code = $1 FOR UPDATE', [code]);
         const codeRow = mapInviteRow(codeRes.rows[0]);
-        if (!codeRow) throw Object.assign(new Error('未找到该邀请码'), { status: 404 });
-        if (codeRow.disabled) throw Object.assign(new Error('该邀请码已停用'), { status: 400 });
-        if (codeRow.expiresAt && Date.parse(codeRow.expiresAt) <= nowMs) {
-          throw Object.assign(new Error('该邀请码已过期'), { status: 400 });
-        }
-        if (codeRow.usedCount >= codeRow.maxUses) {
-          throw Object.assign(new Error('该邀请码名额已用完'), { status: 400 });
-        }
+        const life = validateCodeLifecycle(codeRow, nowMs);
+        if (!life.ok) throw Object.assign(new Error(life.reason), { status: life.status });
+
         if (codeRow.kind === 'referral' && codeRow.createdByUserId === String(userId)) {
           throw Object.assign(new Error('不能兑换自己生成的专属邀请码'), { status: 400 });
         }
@@ -535,6 +764,28 @@ function createMembershipService({
           throw Object.assign(new Error('您已兑换过该邀请码'), { status: 409 });
         }
 
+        // 严格规则：同一账号全生命周期仅允许核销 1 次内测免费码（beta_free）
+        if (codeRow.kind === 'beta_free') {
+          const prevFree = await client.query(
+            "SELECT id FROM invite_redemptions WHERE user_id = $1 AND code_kind = 'beta_free' LIMIT 1",
+            [String(userId)]
+          );
+          if (prevFree.rows[0]) {
+            throw Object.assign(
+              new Error('每个账号仅可核销一次内测免费体验码；如需长期解锁 Pro，可使用早鸟付费买断码'),
+              { status: 409 }
+            );
+          }
+        }
+
+        const entRes = await client.query('SELECT * FROM user_entitlements WHERE user_id = $1 FOR UPDATE', [String(userId)]);
+        const curEnt = mapEntitlementRow(entRes.rows[0]);
+        const curReal = computeRealTier(curEnt, nowMs);
+
+        if (codeRow.grantTier === 'founding' && curReal.tier === 'founding') {
+          throw Object.assign(new Error('您已是 Founding 创始终身会员，无需重复兑换付费买断码'), { status: 409 });
+        }
+
         const incRes = await client.query(
           'UPDATE invite_codes SET used_count = used_count + 1 WHERE code = $1 AND used_count < max_uses RETURNING *',
           [code]
@@ -542,10 +793,6 @@ function createMembershipService({
         if (!incRes.rows[0]) {
           throw Object.assign(new Error('该邀请码名额已用完'), { status: 409 });
         }
-
-        const entRes = await client.query('SELECT * FROM user_entitlements WHERE user_id = $1 FOR UPDATE', [String(userId)]);
-        const curEnt = mapEntitlementRow(entRes.rows[0]);
-        const curReal = computeRealTier(curEnt, nowMs);
 
         let nextTier = curReal.tier;
         let nextExpiresAt = curReal.expiresAt;
@@ -571,9 +818,9 @@ function createMembershipService({
 
         const redemptionId = `red_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         await client.query(
-          `INSERT INTO invite_redemptions (id, code, user_id, granted_tier, granted_days, new_expires_at, redeemed_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [redemptionId, code, String(userId), codeRow.grantTier, codeRow.grantDays, nextExpiresAt, nowIso]
+          `INSERT INTO invite_redemptions (id, code, user_id, code_kind, granted_tier, granted_days, new_expires_at, redeemed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [redemptionId, code, String(userId), codeRow.kind, codeRow.grantTier, codeRow.grantDays, nextExpiresAt, nowIso]
         );
 
         // 好友裂变奖励：邀请人每次获赠 +15 天 Pro（上限 90 天）
@@ -605,6 +852,7 @@ function createMembershipService({
         await client.query('COMMIT');
         return {
           code: codeRow.code,
+          kind: codeRow.kind,
           grantedTier: codeRow.grantTier,
           grantedDays: codeRow.grantDays,
           newExpiresAt: nextExpiresAt,
@@ -624,23 +872,29 @@ function createMembershipService({
     if (idx < 0) throw Object.assign(new Error('未找到该邀请码'), { status: 404 });
     const rawRow = db.invite_codes[idx];
     const codeRow = mapInviteRow(rawRow);
-    if (codeRow.disabled) throw Object.assign(new Error('该邀请码已停用'), { status: 400 });
-    if (codeRow.expiresAt && Date.parse(codeRow.expiresAt) <= nowMs) {
-      throw Object.assign(new Error('该邀请码已过期'), { status: 400 });
-    }
-    if (codeRow.usedCount >= codeRow.maxUses) {
-      throw Object.assign(new Error('该邀请码名额已用完'), { status: 400 });
-    }
+    const life = validateCodeLifecycle(codeRow, nowMs);
+    if (!life.ok) throw Object.assign(new Error(life.reason), { status: life.status });
+
     if (codeRow.kind === 'referral' && codeRow.createdByUserId === String(userId)) {
       throw Object.assign(new Error('不能兑换自己生成的专属邀请码'), { status: 400 });
     }
     if (db.invite_redemptions.some(r => r.code === code && r.userId === String(userId))) {
       throw Object.assign(new Error('您已兑换过该邀请码'), { status: 409 });
     }
+    if (codeRow.kind === 'beta_free' && db.invite_redemptions.some(r => r.userId === String(userId) && r.codeKind === 'beta_free')) {
+      throw Object.assign(
+        new Error('每个账号仅可核销一次内测免费体验码；如需长期解锁 Pro，可使用早鸟付费买断码'),
+        { status: 409 }
+      );
+    }
 
-    rawRow.usedCount = (Number(rawRow.usedCount) || 0) + 1;
     const curEnt = mapEntitlementRow(db.user_entitlements[String(userId)]);
     const curReal = computeRealTier(curEnt, nowMs);
+    if (codeRow.grantTier === 'founding' && curReal.tier === 'founding') {
+      throw Object.assign(new Error('您已是 Founding 创始终身会员，无需重复兑换付费买断码'), { status: 409 });
+    }
+
+    rawRow.usedCount = (Number(rawRow.usedCount) || 0) + 1;
     let nextTier = curReal.tier;
     let nextExpiresAt = curReal.expiresAt;
     let nextFounding = curReal.foundingNumber;
@@ -661,6 +915,8 @@ function createMembershipService({
       foundingNumber: nextFounding,
       expiresAt: nextExpiresAt,
       adminOverrideTier: curEnt?.adminOverrideTier || null,
+      adminOverridePhase: curEnt?.adminOverridePhase || null,
+      pendingInviteCode: curEnt?.pendingInviteCode || null,
       referralBonusDays: curEnt?.referralBonusDays || 0,
       updatedAt: nowIso
     };
@@ -669,6 +925,7 @@ function createMembershipService({
       id: `red_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       code,
       userId: String(userId),
+      codeKind: codeRow.kind,
       grantedTier: codeRow.grantTier,
       grantedDays: codeRow.grantDays,
       newExpiresAt: nextExpiresAt,
@@ -689,6 +946,8 @@ function createMembershipService({
           foundingNumber: invEnt?.foundingNumber || null,
           expiresAt: addDaysFromBase(invReal.expiresAt, bonusDays, nowMs),
           adminOverrideTier: invEnt?.adminOverrideTier || null,
+          adminOverridePhase: invEnt?.adminOverridePhase || null,
+          pendingInviteCode: invEnt?.pendingInviteCode || null,
           referralBonusDays: alreadyBonus + bonusDays,
           updatedAt: nowIso
         };
@@ -698,6 +957,7 @@ function createMembershipService({
     writeJsonDb(db);
     return {
       code: codeRow.code,
+      kind: codeRow.kind,
       grantedTier: codeRow.grantTier,
       grantedDays: codeRow.grantDays,
       newExpiresAt: nextExpiresAt,
@@ -716,6 +976,7 @@ function createMembershipService({
       return rows.map(r => ({
         id: r.id,
         code: r.code,
+        codeKind: r.code_kind || 'single',
         grantedTier: r.granted_tier,
         grantedDays: r.granted_days,
         newExpiresAt: toIsoOrNull(r.new_expires_at),
@@ -730,10 +991,20 @@ function createMembershipService({
   }
 
   async function generateAdminInvites(adminUserId, options = {}) {
-    const kind = VALID_INVITE_KINDS.has(options.kind) ? options.kind : 'single';
-    const grantTier = options.grantTier === 'founding' ? 'founding' : 'pro';
-    const grantDays = grantTier === 'founding' ? null : Math.max(1, Math.min(3650, Math.round(Number(options.grantDays) || 30)));
-    const maxUses = Math.max(1, Math.min(5000, Math.round(Number(options.maxUses) || (kind === 'single' ? 1 : 50))));
+    const kind = VALID_INVITE_KINDS.has(options.kind) ? options.kind : 'beta_free';
+    // 严格区分免费码（14天Pro）与付费码（Founding永久买断）
+    const grantTier = kind === 'beta_founding'
+      ? 'founding'
+      : kind === 'beta_free'
+        ? 'pro'
+        : (options.grantTier === 'founding' ? 'founding' : 'pro');
+    const grantDays = grantTier === 'founding'
+      ? null
+      : kind === 'beta_free'
+        ? PRICING_CATALOG.freeBetaTrialDays
+        : Math.max(1, Math.min(3650, Math.round(Number(options.grantDays) || 14)));
+    const defaultMaxUses = kind === 'beta_founding' || kind === 'single' ? 1 : 50;
+    const maxUses = Math.max(1, Math.min(5000, Math.round(Number(options.maxUses) || defaultMaxUses)));
     const batchTag = String(options.batchTag || '').trim().slice(0, 48);
     const customCode = options.customCode ? normalizeInviteCode(options.customCode) : '';
     const count = customCode ? 1 : Math.max(1, Math.min(50, Math.round(Number(options.count) || 1)));
@@ -835,9 +1106,15 @@ function createMembershipService({
 
   return {
     getMode,
+    getInviteGateMode,
+    getEarlyBirdEndAt,
+    getRealLaunchPhase,
+    getPublicRegistrationPolicy,
     isAdminEmail,
     resolveUserContext,
     setAdminOverride,
+    setPendingInviteCode,
+    consumePendingInviteOnVerify,
     ensurePersonalReferralCode,
     previewInviteCode,
     redeemInviteCode,
@@ -849,9 +1126,13 @@ function createMembershipService({
 }
 
 module.exports = {
+  PRICING_CATALOG,
   TIER_LIMITS,
   makeUnrestrictedLimits,
   resolveMembershipMode,
+  resolveInviteGateMode,
+  resolveEarlyBirdEndAt,
+  resolveLaunchPhase,
   isMembershipActiveForUser,
   normalizeInviteCode,
   describeCodeBenefit,
