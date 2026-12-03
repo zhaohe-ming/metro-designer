@@ -187,6 +187,34 @@ test('official New York City 2026 all-mode gallery seed validates with 30+ lines
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
+test('official Greater London 2026 all-mode gallery seed validates with 21 TfL lines, 450+ stations, london cityStyle, and london_wide basemap', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const { publication } = require('./lib/galleryDomain');
+  const ldn = seeds.find(item => item.id === 'example-london-full');
+  assert.ok(ldn, 'official London seed should be registered in gallerySeeds');
+  assert.equal(ldn.category, 'real');
+  assert.equal(ldn.city, '伦敦');
+  const pub = publication(ldn, ldn.snapshot, ldn.author);
+  const clean = pub.snapshot;
+  assert.equal(clean.lines.length, 21, 'London seed should contain 21 TfL rail/tube/elizabeth/overground/dlr/tram/cable lines');
+  assert.ok(clean.stations.length >= 450, 'London seed should have 450+ unique stations');
+  assert.equal(clean.mapSettings.cityStyle, 'london');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'london_wide');
+  const lineNames = new Set(clean.lines.map(l => l.name));
+  for (const requiredLine of ['Bakerloo', 'Central', 'Circle', 'District', 'Hammersmith & City', 'Jubilee', 'Metropolitan', 'Northern', 'Piccadilly', 'Victoria', 'Waterloo & City', 'Elizabeth line', 'Lioness', 'Mildmay', 'Windrush', 'Weaver', 'Suffragette', 'Liberty', 'DLR', 'London Trams', 'IFS Cloud Cable Car']) {
+    assert.ok(lineNames.has(requiredLine), `missing required London line: ${requiredLine}`);
+  }
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ["King's Cross St. Pancras", 'Paddington', 'Waterloo', 'Bank', 'Canary Wharf', 'Stratford', 'Heathrow Terminal 5', 'Battersea Power Station', 'Barking Riverside', 'Reading', 'Shenfield', 'Wimbledon', 'East Croydon', 'Richmond']) {
+    assert.ok(names.has(required), `missing required London station: ${required}`);
+  }
+  const art = artwork(pub);
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
 test('all 6 fictional gallery seeds have bespoke light-city basemaps, full unique station names, paper labelDensity, and label-free covers', () => {
   const seeds = require('./lib/gallerySeeds');
   const fictionalIds = [
@@ -217,14 +245,15 @@ test('all 6 fictional gallery seeds have bespoke light-city basemaps, full uniqu
   }
 });
 
-test('all 5 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
+test('all 6 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
   const seeds = require('./lib/gallerySeeds');
   const expected = [
     { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },
     { id: 'example-beijing-full', minSegs: 28, minPatterns: 4 },
     { id: 'example-gba-full', minSegs: 70, minPatterns: 5 },
     { id: 'example-tokyo-full', minSegs: 85, minPatterns: 5 },
-    { id: 'example-newyork-full', minSegs: 30, minPatterns: 5 }
+    { id: 'example-newyork-full', minSegs: 30, minPatterns: 5 },
+    { id: 'example-london-full', minSegs: 40, minPatterns: 6 }
   ];
   for (const spec of expected) {
     const seed = seeds.find(item => item.id === spec.id);

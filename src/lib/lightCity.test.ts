@@ -367,4 +367,24 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(normalized.baseMap.lightCity?.archetype).toBe('newyork_wide');
     expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
+
+  test('london_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'london_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'london_wide',
+          seed: 202606,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'ldn_lbl', type: 'label', kind: 'district', x: 0, y: 0, text: 'WESTMINSTER' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('london_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
+  });
 });

@@ -93,7 +93,8 @@ const FEATHERED_REAL_CITY_ARCHETYPES = new Set<LightCityArchetype>([
   'gba_wide',
   'beijing_wide',
   'tokyo_wide',
-  'newyork_wide'
+  'newyork_wide',
+  'london_wide'
 ]);
 
 export function shouldFeatherLightCityEdges(lightCity: Pick<LightCitySettings, 'archetype'> | undefined): boolean {

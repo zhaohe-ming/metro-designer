@@ -128,6 +128,7 @@ export type LightCityArchetype =
   | 'beijing_wide'
   | 'tokyo_wide'
   | 'newyork_wide'
+  | 'london_wide'
   | 'london'
   | 'tokyo'
   | 'paris'
@@ -310,6 +311,7 @@ export const normalizeLightCitySettings = (raw: unknown): LightCitySettings | un
     'beijing_wide',
     'tokyo_wide',
     'newyork_wide',
+    'london_wide',
     'london',
     'tokyo',
     'paris',
