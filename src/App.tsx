@@ -37,6 +37,7 @@ import { gallery, Work } from './gallery/api';
 import './gallery/gallery.css';
 import DraggableModal from './components/DraggableModal';
 import ElasticCapsuleTabs from './components/ElasticCapsuleTabs';
+import CityStylePicker from './components/CityStylePicker';
 import Sidebar from './components/Sidebar';
 import Toolbar from './components/Toolbar';
 import type { VideoExportConfig } from './components/VideoExportModal';
@@ -60,10 +61,12 @@ import {
   DEFAULT_MAP_SETTINGS,
   LightCityArchetype,
   Line,
+  LineStrokeStyle,
   MapSettings,
   Section,
   Station,
   isJunctionStation,
+  normalizeLineStrokeStyle,
   normalizeMapSettings,
   normalizeSections
 } from './types';
@@ -777,12 +780,16 @@ const App: React.FC = () => {
   };
 
   const normalizeLoadedLines = (loadedLines: any[] = []): Line[] =>
-    loadedLines.map((line) => ({
-      ...line,
-      stationIds: Array.isArray(line.stationIds) ? line.stationIds : [],
-      sectionIds: Array.isArray(line.sectionIds) ? line.sectionIds : [],
-      lastAddedStationId: typeof line.lastAddedStationId === 'string' ? line.lastAddedStationId : undefined
-    }));
+    loadedLines.map((line) => {
+      const normalizedStyle = normalizeLineStrokeStyle(line.lineStyle);
+      return {
+        ...line,
+        lineStyle: normalizedStyle !== 'solid' ? normalizedStyle : undefined,
+        stationIds: Array.isArray(line.stationIds) ? line.stationIds : [],
+        sectionIds: Array.isArray(line.sectionIds) ? line.sectionIds : [],
+        lastAddedStationId: typeof line.lastAddedStationId === 'string' ? line.lastAddedStationId : undefined
+      };
+    });
 
   const fileToDataUrl = (file: File) =>
     new Promise<string>((resolve, reject) => {
@@ -992,17 +999,19 @@ const App: React.FC = () => {
     );
   };
 
-  const handleAddLine = useCallback((name: string, color: string) => {
+  const handleAddLine = useCallback((name: string, color: string, lineStyle?: LineStrokeStyle) => {
     if (linesRef.current.some((line) => line.color === color)) {
       message.error('该颜色已被其他线路占用，请选择其他颜色');
       return false;
     }
 
     pushHistory();
+    const normalizedStyle = normalizeLineStrokeStyle(lineStyle);
     const newLine: Line = {
       id: createId(),
       name,
       color,
+      ...(normalizedStyle !== 'solid' ? { lineStyle: normalizedStyle } : {}),
       stationIds: [],
       sectionIds: [],
       lastAddedStationId: undefined
@@ -1021,8 +1030,8 @@ const App: React.FC = () => {
     setCurrentLineId(id);
   }, []);
 
-  const handleSidebarAddLine = useCallback((name: string, color: string) => {
-    return handleAddLine(name, color);
+  const handleSidebarAddLine = useCallback((name: string, color: string, lineStyle?: LineStrokeStyle) => {
+    return handleAddLine(name, color, lineStyle);
   }, [handleAddLine]);
 
   const handleAddStation = (station: Station) => {
@@ -1195,15 +1204,28 @@ const App: React.FC = () => {
     message.success('线路已删除');
   }, [pushHistory]);
 
-  const handleChangeLineColor = useCallback((lineId: string, newColor: string) => {
+  const handleChangeLineColor = useCallback((lineId: string, newColor: string, newLineStyle?: LineStrokeStyle) => {
     if (linesRef.current.some((line) => line.id !== lineId && line.color === newColor)) {
       message.error('该颜色已被其他线路占用，请选择其他颜色');
       return false;
     }
 
     pushHistory();
-    setLines((prev) => prev.map((line) => (line.id === lineId ? { ...line, color: newColor } : line)));
-    message.success('线路颜色已更新');
+    setLines((prev) =>
+      prev.map((line) => {
+        if (line.id !== lineId) return line;
+        const resolvedStyle =
+          newLineStyle !== undefined ? normalizeLineStrokeStyle(newLineStyle) : normalizeLineStrokeStyle(line.lineStyle);
+        const nextLine: Line = { ...line, color: newColor };
+        if (resolvedStyle !== 'solid') {
+          nextLine.lineStyle = resolvedStyle;
+        } else {
+          delete nextLine.lineStyle;
+        }
+        return nextLine;
+      })
+    );
+    message.success(newLineStyle !== undefined ? '线路颜色与轨道制式已更新' : '线路颜色已更新');
     return true;
   }, [pushHistory]);
 
@@ -4047,19 +4069,15 @@ const App: React.FC = () => {
 
                     <section className="metro-settings-section">
                       <div className="metro-settings-label">{text.cityStyle}</div>
-                      <ElasticCapsuleTabs
+                      <CityStylePicker
                         ariaLabel={text.cityStyle}
                         value={mapSettings.cityStyle}
+                        canvasTheme={mapSettings.canvasTheme}
+                        language={language}
                         onChange={(next) => {
                           pushHistory();
                           setMapSettings((prev) => normalizeMapSettings({ ...prev, cityStyle: next }));
                         }}
-                        options={[
-                          { value: 'standard', label: text.cityStyleStandard },
-                          { value: 'beijing', label: text.cityStyleBeijing },
-                          { value: 'shanghai', label: text.cityStyleShanghai },
-                          { value: 'mtr', label: text.cityStyleMtr }
-                        ]}
                       />
                     </section>
 

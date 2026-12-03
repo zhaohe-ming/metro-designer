@@ -59,9 +59,15 @@ import {
   TerrainSnapResult
 } from '../lib/lightCityCanvas';
 import { LightCitySculptBar, TerrainTool } from './LightCitySculptBar';
-import { getCityStylePreset } from '../stylePresets';
+import { getCityStylePreset, resolveLineBadgeVisual } from '../stylePresets';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from '../lib/canvasTheme';
-import { planInterchange, buildCurvedArrowPath } from '../lib/interchange';
+import {
+  planInterchange,
+  buildCurvedArrowPath,
+  computeCapsuleLayout,
+  computeHubCapsuleLayout
+} from '../lib/interchange';
+import { computeStationTangentAngles, getTrackStrokePasses } from '../lib/lineTrackStyle';
 import {
   computeCornerHandleInfo,
   radiusFromCornerHandleDrag,
@@ -444,7 +450,7 @@ const Canvas: React.FC<CanvasProps> = ({
   const drawingPreviewLineRef = useRef<any>(null);
   const tempDragWaypointRef = useRef<any>(null);
   const guideLineRefs = useRef<Array<any>>([null, null, null, null]);
-  const sectionVisNodeMapRef = useRef<Map<string, any>>(new Map());
+  const sectionVisNodeMapRef = useRef<Map<string, Map<number, any>>>(new Map());
   const sectionHitNodeMapRef = useRef<Map<string, any>>(new Map());
   const stationGroupNodeMapRef = useRef<Map<string, any>>(new Map());
 
@@ -1898,15 +1904,15 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const lineCornerRadius = Math.max(0, mapSettings.cornerRadius || 0);
 
-  // O(1) 命令式更新某条区间 Konva 线条坐标（直取 Map 引用，零全树搜索）
+  // O(1) 命令式更新某条区间 Konva 线条坐标（直取 Map 引用，零全树搜索；同步更新所有多层轨道笔触）
   const updateSectionKonvaLineImperative = (
     section: Section,
     stationOverrides?: Map<string, { x: number; y: number }>,
     overrideWaypoints?: Waypoint[]
   ) => {
-    const visNode = sectionVisNodeMapRef.current.get(section.id);
+    const visNodes = sectionVisNodeMapRef.current.get(section.id);
     const hitNode = sectionHitNodeMapRef.current.get(section.id);
-    if (!visNode && !hitNode) return;
+    if ((!visNodes || visNodes.size === 0) && !hitNode) return;
     const start = stationById.get(section.startStationId);
     const end = stationById.get(section.endStationId);
     if (!start || !end) return;
@@ -1928,7 +1934,7 @@ const Canvas: React.FC<CanvasProps> = ({
     ];
     const directedOffset = sectionParallelOffsetRef.current.get(section.id) || 0;
     const { renderFlat } = buildSectionRenderGeometry(controlPoints, directedOffset, lineCornerRadius);
-    visNode?.points?.(renderFlat);
+    visNodes?.forEach((node) => node?.points?.(renderFlat));
     hitNode?.points?.(renderFlat);
   };
 
@@ -3814,9 +3820,16 @@ const Canvas: React.FC<CanvasProps> = ({
       stage.find('.zoom-sized-dot').forEach((node: any) => node.scale({ x: dotRatio, y: dotRatio }));
       stage.find('.zoom-sized-label-rel').forEach((node: any) => node.scale({ x: relLabelRatio, y: relLabelRatio }));
       stage.find('.zoom-sized-pill').forEach((node: any) => node.scale({ x: pillRatio, y: pillRatio }));
-      stage
-        .find('.zoom-sized-stroke')
-        .forEach((node: any) => node.strokeWidth(stylePreset.lineWidth * elementStrokeScale));
+      stage.find('.zoom-sized-stroke').forEach((node: any) => {
+        const baseW = typeof node.getAttr === 'function' ? node.getAttr('baseStrokeWidth') : undefined;
+        const nextW =
+          (typeof baseW === 'number' && Number.isFinite(baseW) ? baseW : stylePreset.lineWidth) * elementStrokeScale;
+        node.strokeWidth(nextW);
+        const baseDash = typeof node.getAttr === 'function' ? node.getAttr('baseDash') : undefined;
+        if (Array.isArray(baseDash) && baseDash.length > 0) {
+          node.dash(baseDash.map((d: number) => d * elementStrokeScale));
+        }
+      });
     };
     syncZoomElementSizesRef.current = synchronize;
     if (!interactionSnapshotActiveRef.current) {
@@ -4320,6 +4333,18 @@ const Canvas: React.FC<CanvasProps> = ({
     sectionById
   ]);
 
+  const lightCityPalette = getLightCityPalette(isDarkCanvas);
+  const effectiveCanvasBg = isLightCityMode ? lightCityPalette.canvasBg : canvasBackgroundColor;
+  const stationTangentAngles = useMemo(
+    () =>
+      computeStationTangentAngles(
+        stations,
+        sections,
+        (st) => stationDisplayPoints[st.id] || { x: st.x, y: st.y }
+      ),
+    [stations, sections, stationDisplayPoints]
+  );
+
   const fastNetworkScene = useMemo<FastNetworkScene | null>(() => {
     if (!canvasSceneReady || isAmapMode || terrainEditMode || !useFastInteractionProxy) {
       return null;
@@ -4333,6 +4358,7 @@ const Canvas: React.FC<CanvasProps> = ({
       fastSegments.push({
         flatPoints: seg.renderFlat,
         color: seg.line.color,
+        lineStyle: seg.line.lineStyle,
         isSelected: selectedSectionId === seg.section.id,
         bounds
       });
@@ -4409,6 +4435,7 @@ const Canvas: React.FC<CanvasProps> = ({
         ny: dotNudge ? dotNudge.dy : 0,
         kind: isJunction ? 'junction' : isInterchangeStation ? 'interchange' : 'normal',
         color: stationColor,
+        tangentDeg: stationTangentAngles.get(station.id) || 0,
         showJunctionHandle,
         interchangePlan,
         outerStrokeColor,
@@ -4455,6 +4482,9 @@ const Canvas: React.FC<CanvasProps> = ({
         baseLabelScale: labelScale,
         basePillScale: pillScale,
         lineWidth: stylePreset.lineWidth,
+        lineCasingWidth: stylePreset.lineCasingWidth,
+        surfaceColor: effectiveCanvasBg,
+        isDark: isDarkCanvas,
         stationShape: stylePreset.stationShape,
         normalStationRadius: scaledNormalStationRadius,
         normalStationStrokeWidth: scaledNormalStationStrokeWidth,
@@ -4472,6 +4502,7 @@ const Canvas: React.FC<CanvasProps> = ({
         labelFill: readableLabelText,
         labelStroke: isLargeGraph ? canvasPalette.labelShadow : undefined,
         labelStrokeWidth: isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0,
+        lineBadgeStyle: stylePreset.lineBadgeStyle,
         lineBadgeFill: lineBadgeColors.fill,
         lineBadgeText: lineBadgeColors.text,
         lineBadgeFontSize: scaledLineLabelFontSize,
@@ -4489,6 +4520,8 @@ const Canvas: React.FC<CanvasProps> = ({
     selectedSectionId,
     lineNamePlacements,
     isDarkCanvas,
+    effectiveCanvasBg,
+    stationTangentAngles,
     currentLine,
     stations,
     readOnly,
@@ -4671,6 +4704,16 @@ const Canvas: React.FC<CanvasProps> = ({
         });
       };
 
+      const strokePasses = getTrackStrokePasses({
+        color: seg.line.color,
+        lineStyle: seg.line.lineStyle || 'solid',
+        baseWidth: isSelectedSec ? scaledLineWidth * 1.18 : scaledLineWidth,
+        isDark: isDarkCanvas,
+        surfaceColor: effectiveCanvasBg,
+        presetCasingWidth: stylePreset.lineCasingWidth * strokeScale
+      });
+      const invStrokeScale = 1 / Math.max(1e-4, strokeScale);
+
       result.push(
         <Line
           key={`${seg.section.id}_${slotIndex}_hit`}
@@ -4695,29 +4738,49 @@ const Canvas: React.FC<CanvasProps> = ({
           onDblClick={handleSectionDblClick}
           onContextMenu={handleSectionContextMenu}
         />,
-        <Line
-          key={`${seg.section.id}_${slotIndex}`}
-          id={`sec_vis_${seg.section.id}`}
-          ref={(node) => {
-            if (node) sectionVisNodeMapRef.current.set(seg.section.id, node);
-            else sectionVisNodeMapRef.current.delete(seg.section.id);
-          }}
-          name="zoom-sized-stroke"
-          points={renderFlat}
-          stroke={seg.line.color}
-          strokeWidth={isSelectedSec ? scaledLineWidth * 1.18 : scaledLineWidth}
-          lineCap="round"
-          lineJoin="round"
-          perfectDrawEnabled={false}
-          shadowForStrokeEnabled={false}
-          shadowEnabled={!suppressShadow}
-          shadowColor={suppressShadow ? undefined : seg.line.color}
-          shadowBlur={suppressShadow ? 0 : isSelectedSec ? stylePreset.lineShadowBlur + 4 : stylePreset.lineShadowBlur}
-          shadowOpacity={
-            suppressShadow ? 0 : Math.max(canvasPalette.lineShadowOpacity, stylePreset.lineShadowOpacity)
-          }
-          listening={false}
-        />
+        ...strokePasses.map((pass, passIdx) => {
+          const enableShadow = !suppressShadow && Boolean(pass.isShadowBase);
+          return (
+            <Line
+              key={`${seg.section.id}_${slotIndex}_p${passIdx}`}
+              id={passIdx === 0 ? `sec_vis_${seg.section.id}` : `sec_vis_${seg.section.id}_p${passIdx}`}
+              ref={(node) => {
+                let passMap = sectionVisNodeMapRef.current.get(seg.section.id);
+                if (node) {
+                  if (!passMap) {
+                    passMap = new Map();
+                    sectionVisNodeMapRef.current.set(seg.section.id, passMap);
+                  }
+                  passMap.set(passIdx, node);
+                } else if (passMap) {
+                  passMap.delete(passIdx);
+                  if (passMap.size === 0) sectionVisNodeMapRef.current.delete(seg.section.id);
+                }
+              }}
+              name="zoom-sized-stroke"
+              baseStrokeWidth={pass.width * invStrokeScale}
+              baseDash={pass.dash ? pass.dash.map((d) => d * invStrokeScale) : undefined}
+              points={renderFlat}
+              stroke={pass.stroke}
+              strokeWidth={pass.width}
+              dash={pass.dash}
+              opacity={pass.opacity}
+              lineCap={pass.lineCap}
+              lineJoin="round"
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+              shadowEnabled={enableShadow}
+              shadowColor={enableShadow ? seg.line.color : undefined}
+              shadowBlur={
+                enableShadow ? (isSelectedSec ? stylePreset.lineShadowBlur + 4 : stylePreset.lineShadowBlur) : 0
+              }
+              shadowOpacity={
+                enableShadow ? Math.max(canvasPalette.lineShadowOpacity, stylePreset.lineShadowOpacity) : 0
+              }
+              listening={false}
+            />
+          );
+        })
       );
     });
     return result;
@@ -4738,9 +4801,6 @@ const Canvas: React.FC<CanvasProps> = ({
         : activeTool === 'draw'
           ? 'crosshair'
           : 'default';
-
-  const lightCityPalette = getLightCityPalette(isDarkCanvas);
-  const effectiveCanvasBg = isLightCityMode ? lightCityPalette.canvasBg : canvasBackgroundColor;
 
   return (
     <div
@@ -5350,32 +5410,45 @@ const Canvas: React.FC<CanvasProps> = ({
                       message.success?.('已恢复该线路名称标签的自动跟随排布');
                     }}
                   >
-                    <Rect
-                      width={label.width}
-                      height={label.height}
-                      cornerRadius={label.height / 2}
-                      fill={lineBadgeColors.fill}
-                      stroke={label.line.color}
-                      strokeWidth={isAmapMode ? Math.max(1.5, scaledLineLabelStrokeWidth) : scaledLineLabelStrokeWidth}
-                      shadowEnabled={!suppressShadows}
-                      shadowForStrokeEnabled={false}
-                      shadowColor={suppressShadows ? undefined : label.line.color}
-                      shadowBlur={suppressShadows ? 0 : isAmapMode ? 8 : 4}
-                      shadowOpacity={suppressShadows ? 0 : isAmapMode ? 0.22 : 0.16}
-                      perfectDrawEnabled={false}
-                    />
-                    <Text
-                      text={label.labelText}
-                      width={label.width}
-                      height={label.height}
-                      align="center"
-                      verticalAlign="middle"
-                      wrap="none"
-                      fontSize={scaledLineLabelFontSize}
-                      fontStyle={`${stylePreset.lineLabelFontWeight}`}
-                      fill={lineBadgeColors.text}
-                      perfectDrawEnabled={false}
-                    />
+                    {(() => {
+                      const badgeVis = resolveLineBadgeVisual(stylePreset, label.line.color, lineBadgeColors);
+                      const badgeStrokeW =
+                        badgeVis.strokeWidth > 0
+                          ? isAmapMode
+                            ? Math.max(1.5, scaledLineLabelStrokeWidth)
+                            : scaledLineLabelStrokeWidth
+                          : 0;
+                      return (
+                        <>
+                          <Rect
+                            width={label.width}
+                            height={label.height}
+                            cornerRadius={label.height * badgeVis.cornerRadiusRatio}
+                            fill={badgeVis.fill}
+                            stroke={badgeStrokeW > 0 ? badgeVis.stroke : undefined}
+                            strokeWidth={badgeStrokeW}
+                            shadowEnabled={!suppressShadows}
+                            shadowForStrokeEnabled={false}
+                            shadowColor={suppressShadows ? undefined : label.line.color}
+                            shadowBlur={suppressShadows ? 0 : isAmapMode ? 8 : 4}
+                            shadowOpacity={suppressShadows ? 0 : isAmapMode ? 0.22 : 0.16}
+                            perfectDrawEnabled={false}
+                          />
+                          <Text
+                            text={label.labelText}
+                            width={label.width}
+                            height={label.height}
+                            align="center"
+                            verticalAlign="middle"
+                            wrap="none"
+                            fontSize={scaledLineLabelFontSize}
+                            fontStyle={`${stylePreset.lineLabelFontWeight}`}
+                            fill={badgeVis.text}
+                            perfectDrawEnabled={false}
+                          />
+                        </>
+                      );
+                    })()}
                   </Group>
                 );
               })}
@@ -5825,6 +5898,86 @@ const Canvas: React.FC<CanvasProps> = ({
                           );
                         }
 
+                        if (plan.shape === 'capsule') {
+                          const cap = computeCapsuleLayout(scaledInterchangeRadius, plan.colors);
+                          return (
+                            <>
+                              <Rect
+                                x={-cap.width / 2}
+                                y={-cap.height / 2}
+                                width={cap.width}
+                                height={cap.height}
+                                cornerRadius={cap.cornerRadius}
+                                fill={canvasPalette.stationStroke}
+                                stroke={darkOutline}
+                                strokeWidth={scaledInterchangeStrokeWidth}
+                                shadowColor={canvasPalette.dotShadow}
+                                shadowBlur={suppressShadows ? 0 : 6}
+                                perfectDrawEnabled={false}
+                              />
+                              {cap.dots.map((dot, i) => (
+                                <Circle
+                                  key={`cap_dot_${i}`}
+                                  x={dot.cx}
+                                  y={0}
+                                  radius={cap.dotRadius}
+                                  fill={dot.color}
+                                  listening={false}
+                                  perfectDrawEnabled={false}
+                                />
+                              ))}
+                            </>
+                          );
+                        }
+
+                        if (plan.shape === 'hubCapsule') {
+                          const hub = computeHubCapsuleLayout(scaledInterchangeRadius, plan.colors);
+                          return (
+                            <>
+                              <Rect
+                                x={-hub.width / 2}
+                                y={-hub.height / 2}
+                                width={hub.width}
+                                height={hub.height}
+                                cornerRadius={hub.cornerRadius}
+                                fill={canvasPalette.stationStroke}
+                                stroke={darkOutline}
+                                strokeWidth={scaledInterchangeStrokeWidth}
+                                shadowColor={canvasPalette.dotShadow}
+                                shadowBlur={suppressShadows ? 0 : 6}
+                                perfectDrawEnabled={false}
+                              />
+                              {hub.bars.map((bar, i) => (
+                                <Rect
+                                  key={`hub_bar_${i}`}
+                                  x={bar.x}
+                                  y={bar.y}
+                                  width={hub.barWidth}
+                                  height={hub.barHeight}
+                                  cornerRadius={hub.barRadius}
+                                  fill={bar.color}
+                                  listening={false}
+                                  perfectDrawEnabled={false}
+                                />
+                              ))}
+                            </>
+                          );
+                        }
+
+                        if (plan.shape === 'beckRing') {
+                          return (
+                            <Circle
+                              radius={scaledInterchangeRadius}
+                              fill={canvasPalette.stationStroke}
+                              stroke={darkOutline}
+                              strokeWidth={scaledInterchangeStrokeWidth}
+                              shadowColor={canvasPalette.dotShadow}
+                              shadowBlur={suppressShadows ? 0 : 6}
+                              perfectDrawEnabled={false}
+                            />
+                          );
+                        }
+
                         return (
                           <>
                             <Circle
@@ -5851,6 +6004,76 @@ const Canvas: React.FC<CanvasProps> = ({
                       const dotNudge = stationTrackNudges.get(station.id);
                       const nx = dotNudge ? dotNudge.dx : 0;
                       const ny = dotNudge ? dotNudge.dy : 0;
+                      const tangentDeg = stationTangentAngles.get(station.id) || 0;
+
+                      if (stylePreset.stationShape === 'pill') {
+                        const pw = scaledNormalStationRadius * 1.15;
+                        const ph = scaledNormalStationRadius * 2.1;
+                        return (
+                          <Group x={nx} y={ny} rotation={tangentDeg}>
+                            <Rect
+                              x={-pw / 2}
+                              y={-ph / 2}
+                              width={pw}
+                              height={ph}
+                              cornerRadius={pw / 2}
+                              fill={canvasPalette.stationStroke}
+                              stroke={stationColor}
+                              strokeWidth={scaledNormalStationStrokeWidth}
+                              shadowEnabled={!suppressShadows}
+                              shadowForStrokeEnabled={false}
+                              shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
+                              shadowBlur={suppressShadows ? 0 : 4}
+                              perfectDrawEnabled={false}
+                            />
+                          </Group>
+                        );
+                      }
+
+                      if (stylePreset.stationShape === 'squarePill') {
+                        const size = scaledNormalStationRadius * 1.92;
+                        return (
+                          <Rect
+                            x={nx - size / 2}
+                            y={ny - size / 2}
+                            width={size}
+                            height={size}
+                            cornerRadius={size * 0.28}
+                            fill={canvasPalette.stationStroke}
+                            stroke={stationColor}
+                            strokeWidth={scaledNormalStationStrokeWidth}
+                            shadowEnabled={!suppressShadows}
+                            shadowForStrokeEnabled={false}
+                            shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
+                            shadowBlur={suppressShadows ? 0 : 4}
+                            perfectDrawEnabled={false}
+                          />
+                        );
+                      }
+
+                      if (stylePreset.stationShape === 'tick') {
+                        const tickLen = scaledNormalStationRadius * 1.85;
+                        const tickW = Math.max(scaledNormalStationStrokeWidth, scaledNormalStationRadius * 0.56);
+                        return (
+                          <Group x={nx} y={ny}>
+                            <Circle
+                              radius={Math.max(scaledNormalStationRadius * 1.65, 8 * dotScale)}
+                              fill="rgba(0,0,0,0.001)"
+                            />
+                            <Group rotation={tangentDeg}>
+                              <Line
+                                points={[0, 0, 0, -tickLen]}
+                                stroke={stationColor}
+                                strokeWidth={tickW}
+                                lineCap="butt"
+                                listening={false}
+                                perfectDrawEnabled={false}
+                              />
+                            </Group>
+                          </Group>
+                        );
+                      }
+
                       return stylePreset.stationShape === 'ring' ? (
                         <Circle
                           x={nx}

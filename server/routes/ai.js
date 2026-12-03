@@ -342,7 +342,7 @@ module.exports = function registerAiRoutes(app, ctx) {
           type: 'object',
           properties: {
             canvasTheme: { type: 'string', enum: ['light', 'dark'] },
-            cityStyle: { type: 'string', enum: ['standard', 'beijing', 'shanghai', 'mtr'] },
+            cityStyle: { type: 'string', enum: ['standard', 'beijing', 'shanghai', 'mtr', 'tokyo', 'london'] },
             cornerRadius: { type: 'number', description: '线路转角圆角半径 0-40' },
             hideWaypoints: { type: 'boolean', description: '是否默认隐藏途经点控制柄' },
             lightCityArchetype: {
@@ -578,7 +578,7 @@ module.exports = function registerAiRoutes(app, ctx) {
         );
       case 'configure_map': {
         if (op.canvasTheme !== undefined && !['light', 'dark'].includes(op.canvasTheme)) return false;
-        if (op.cityStyle !== undefined && !['standard', 'beijing', 'shanghai', 'mtr'].includes(op.cityStyle)) return false;
+        if (op.cityStyle !== undefined && !['standard', 'beijing', 'shanghai', 'mtr', 'tokyo', 'london'].includes(op.cityStyle)) return false;
         if (
           op.cornerRadius !== undefined &&
           (typeof op.cornerRadius !== 'number' || op.cornerRadius < 0 || op.cornerRadius > 40)

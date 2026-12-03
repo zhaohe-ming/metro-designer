@@ -665,7 +665,9 @@ export function applyNetworkOperations(
           op.cityStyle === 'standard' ||
           op.cityStyle === 'beijing' ||
           op.cityStyle === 'shanghai' ||
-          op.cityStyle === 'mtr'
+          op.cityStyle === 'mtr' ||
+          op.cityStyle === 'tokyo' ||
+          op.cityStyle === 'london'
         ) {
           updated.cityStyle = op.cityStyle;
         }

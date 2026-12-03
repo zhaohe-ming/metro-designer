@@ -20,8 +20,19 @@ import {
   Waypoint,
   isJunctionStation
 } from '../types';
-import { getCityStylePreset } from '../stylePresets';
-import { planInterchange, degToRad, fillCurvedArrowCanvas2d } from './interchange';
+import { getCityStylePreset, getSolidBadgeTextColor } from '../stylePresets';
+import {
+  planInterchange,
+  degToRad,
+  fillCurvedArrowCanvas2d,
+  computeCapsuleLayout,
+  computeHubCapsuleLayout
+} from './interchange';
+import {
+  computeStationTangentAngles,
+  getTrackStrokePasses,
+  strokeTrackPassesCanvas2d
+} from './lineTrackStyle';
 import { drawLightCityToCanvas2D, getLightCityPalette } from './lightCityCanvas';
 import { computeNetworkParallelLayout } from './offsetPath';
 import {
@@ -567,6 +578,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
   videoParallelLayout.bySectionId.forEach((meta, secId) => {
     videoSectionOffsets.set(secId, meta.directedOffset);
   });
+  const videoStationTangentAngles = computeStationTangentAngles(allStations, allSections, stationWorld);
 
   const sectionPoints = new Map(
     allSections.map((section) => [
@@ -1632,6 +1644,41 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           ctx.fill();
           const rInner = Math.max(0, r - ringW);
           plan.sectors.forEach((s) => fillArcBand(point.x, point.y, r, rInner, s.startDeg, s.sweepDeg, s.color));
+        } else if (plan.shape === 'capsule') {
+          const cap = computeCapsuleLayout(r, plan.colors);
+          roundRect(ctx, point.x - cap.width / 2, point.y - cap.height / 2, cap.width, cap.height, cap.cornerRadius);
+          ctx.fillStyle = mutedStationFill;
+          ctx.fill();
+          ctx.strokeStyle = darkOutlineColor;
+          ctx.lineWidth = ringW;
+          ctx.stroke();
+          cap.dots.forEach((dot) => {
+            ctx.fillStyle = dot.color;
+            ctx.beginPath();
+            ctx.arc(point.x + dot.cx, point.y, cap.dotRadius, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        } else if (plan.shape === 'hubCapsule') {
+          const hub = computeHubCapsuleLayout(r, plan.colors);
+          roundRect(ctx, point.x - hub.width / 2, point.y - hub.height / 2, hub.width, hub.height, hub.cornerRadius);
+          ctx.fillStyle = mutedStationFill;
+          ctx.fill();
+          ctx.strokeStyle = darkOutlineColor;
+          ctx.lineWidth = ringW;
+          ctx.stroke();
+          hub.bars.forEach((bar) => {
+            roundRect(ctx, point.x + bar.x, point.y + bar.y, hub.barWidth, hub.barHeight, hub.barRadius);
+            ctx.fillStyle = bar.color;
+            ctx.fill();
+          });
+        } else if (plan.shape === 'beckRing') {
+          ctx.fillStyle = mutedStationFill;
+          ctx.strokeStyle = darkOutlineColor;
+          ctx.lineWidth = ringW;
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
         } else {
           ctx.fillStyle = mutedStationFill;
           ctx.strokeStyle = darkOutlineColor;
@@ -1657,24 +1704,66 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
 
       const r = Math.max(1.35 * uiScale, preset.normalStationRadius * stationScale);
       const sw = Math.max(0.7 * uiScale, preset.normalStationStrokeWidth * stationScale);
+      const tangentDeg = videoStationTangentAngles.get(station.id) || 0;
       if (!isActive) {
         ctx.globalAlpha = 0.52;
         ctx.fillStyle = mutedStationFill;
         ctx.strokeStyle = mutedStationStroke;
         ctx.lineWidth = sw;
-      } else if (preset.stationShape === 'ring') {
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (preset.stationShape === 'pill') {
+        const pw = r * 1.15;
+        const ph = r * 2.1;
+        ctx.save();
+        ctx.translate(point.x, point.y);
+        ctx.rotate(degToRad(tangentDeg));
+        roundRect(ctx, -pw / 2, -ph / 2, pw, ph, pw / 2);
         ctx.fillStyle = mutedStationFill;
+        ctx.fill();
         ctx.strokeStyle = fallbackColor;
         ctx.lineWidth = sw;
-      } else {
-        ctx.fillStyle = fallbackColor;
-        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.restore();
+      } else if (preset.stationShape === 'squarePill') {
+        const size = r * 1.92;
+        roundRect(ctx, point.x - size / 2, point.y - size / 2, size, size, size * 0.28);
+        ctx.fillStyle = mutedStationFill;
+        ctx.fill();
+        ctx.strokeStyle = fallbackColor;
         ctx.lineWidth = sw;
+        ctx.stroke();
+      } else if (preset.stationShape === 'tick') {
+        const tickLen = r * 1.85;
+        const tickW = Math.max(sw, r * 0.56);
+        ctx.save();
+        ctx.translate(point.x, point.y);
+        ctx.rotate(degToRad(tangentDeg));
+        ctx.strokeStyle = fallbackColor;
+        ctx.lineWidth = tickW;
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -tickLen);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        if (preset.stationShape === 'ring') {
+          ctx.fillStyle = mutedStationFill;
+          ctx.strokeStyle = fallbackColor;
+          ctx.lineWidth = sw;
+        } else {
+          ctx.fillStyle = fallbackColor;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = sw;
+        }
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
-      ctx.beginPath();
-      ctx.arc(point.x, point.y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
       ctx.restore();
     };
 
@@ -1795,16 +1884,27 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         drawn.push(best);
         ctx.save();
         ctx.globalAlpha = lineAlpha;
-        roundRect(ctx, best.x, best.y, best.width, best.height, best.height / 2);
-        ctx.fillStyle = usesDarkVideoSurface ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.94)';
-        ctx.strokeStyle = line.color;
-        ctx.lineWidth = Math.max(1.3 * uiScale, 1.6 * uiScale);
-        ctx.fill();
-        ctx.stroke();
+        const isSolidBadge = preset.lineBadgeStyle === 'solid' || preset.lineBadgeStyle === 'squareSolid';
+        const badgeRadius = preset.lineBadgeStyle === 'squareSolid' ? best.height * 0.26 : best.height / 2;
+        roundRect(ctx, best.x, best.y, best.width, best.height, badgeRadius);
+        if (isSolidBadge) {
+          ctx.fillStyle = line.color;
+          ctx.fill();
+        } else {
+          ctx.fillStyle = usesDarkVideoSurface ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.94)';
+          ctx.strokeStyle = line.color;
+          ctx.lineWidth = Math.max(1.3 * uiScale, 1.6 * uiScale);
+          ctx.fill();
+          ctx.stroke();
+        }
         ctx.font = `700 ${pillFontPx}px ${SANS_STACK}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = usesDarkVideoSurface ? '#f8fafc' : line.color;
+        ctx.fillStyle = isSolidBadge
+          ? getSolidBadgeTextColor(line.color)
+          : usesDarkVideoSurface
+            ? '#f8fafc'
+            : line.color;
         ctx.fillText(label, best.x + best.width / 2, best.y + best.height / 2);
         ctx.restore();
       });
@@ -1863,15 +1963,46 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       // 当有新线正在生长时，既有老线微退至 0.84 沉稳亮度突出当期焦点；片尾总览全部恢复 1.0
       const settledAlpha = growingPlans.length > 0 ? 0.84 : lerp(0.9, 1.0, outroProgress);
 
-      // 2. 已开通线路（带桥式底衬描边防交叉糊色）
+      // 2. 已开通线路（带桥式底衬描边防交叉糊色 + 完整支持国铁/高铁/城际/轻轨/规划线型）
       completedPlans.forEach((plan) => {
-        drawPolylinePoints(plan.points, surfaceCasingColor, casingLw, settledAlpha * 0.9);
-        drawPolylinePoints(plan.points, plan.line.color, baseLw, settledAlpha);
+        const lineStyle = plan.line.lineStyle || 'solid';
+        const effectiveCasingW =
+          lineStyle === 'hsr-double'
+            ? casingLw * 1.24
+            : lineStyle === 'rail-checkered' || lineStyle === 'suburban-casing'
+              ? casingLw * 1.12
+              : casingLw;
+        if (lineStyle !== 'planned-dashed' && lineStyle !== 'tram-fine') {
+          drawPolylinePoints(plan.points, surfaceCasingColor, effectiveCasingW, settledAlpha * 0.9);
+        }
+        strokeTrackPassesCanvas2d(
+          ctx,
+          () => {
+            if (plan.points.length < 2) return;
+            ctx.beginPath();
+            const p0 = worldToCanvas(plan.points[0]);
+            ctx.moveTo(p0.x, p0.y);
+            for (let pi = 1; pi < plan.points.length; pi += 1) {
+              const pt = worldToCanvas(plan.points[pi]);
+              ctx.lineTo(pt.x, pt.y);
+            }
+          },
+          {
+            color: plan.line.color,
+            lineStyle,
+            baseWidth: baseLw,
+            isDark: usesDarkVideoSurface,
+            surfaceColor: surfaceCasingColor,
+            presetCasingWidth: 0,
+            alphaMultiplier: settledAlpha
+          }
+        );
       });
 
-      // 3. 当前正在破土延伸的新线（外层柔光晕 + 桥式底衬 + 100% 饱满主线）
+      // 3. 当前正在破土延伸的新线（外层柔光晕 + 桥式底衬 + 100% 饱满主线/轨道纹）
       growingPlans.forEach(({ plan, dist }) => {
         if (dist <= 0.2) return;
+        const lineStyle = plan.line.lineStyle || 'solid';
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -1881,22 +2012,46 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         strokePathSlice(ctx, plan.metrics, 0, dist);
         ctx.restore();
 
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.globalAlpha = 0.94;
-        ctx.strokeStyle = surfaceCasingColor;
-        ctx.lineWidth = casingLw;
-        strokePathSlice(ctx, plan.metrics, 0, dist);
-        ctx.restore();
+        if (lineStyle !== 'planned-dashed' && lineStyle !== 'tram-fine') {
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.globalAlpha = 0.94;
+          ctx.strokeStyle = surfaceCasingColor;
+          ctx.lineWidth =
+            lineStyle === 'hsr-double'
+              ? casingLw * 1.24
+              : lineStyle === 'rail-checkered' || lineStyle === 'suburban-casing'
+                ? casingLw * 1.12
+                : casingLw;
+          strokePathSlice(ctx, plan.metrics, 0, dist);
+          ctx.restore();
+        }
 
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = plan.line.color;
-        ctx.lineWidth = baseLw * 1.08;
-        strokePathSlice(ctx, plan.metrics, 0, dist);
-        ctx.restore();
+        const growPasses = getTrackStrokePasses({
+          color: plan.line.color,
+          lineStyle,
+          baseWidth: baseLw * 1.08,
+          isDark: usesDarkVideoSurface,
+          surfaceColor: surfaceCasingColor,
+          presetCasingWidth: 0
+        });
+        for (let pi = 0; pi < growPasses.length; pi += 1) {
+          const pass = growPasses[pi];
+          ctx.save();
+          ctx.globalAlpha = pass.opacity;
+          ctx.strokeStyle = pass.stroke;
+          ctx.lineWidth = pass.width;
+          ctx.lineCap = pass.lineCap;
+          ctx.lineJoin = 'round';
+          if (pass.dash && pass.dash.length > 0) {
+            ctx.setLineDash(pass.dash);
+          } else {
+            ctx.setLineDash([]);
+          }
+          strokePathSlice(ctx, plan.metrics, 0, dist);
+          ctx.restore();
+        }
       });
 
       // 4. 站点圆点与换乘枢纽符号

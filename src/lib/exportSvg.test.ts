@@ -60,4 +60,47 @@ describe('buildMetroSvg', () => {
     const circles = svg.match(/<circle /g) || [];
     expect(circles).toHaveLength(3);
   });
+
+  it('exports checkered National Rail tracks and Tokyo/London/MTR distinct station and interchange geometry', () => {
+    const baseInput = {
+      lines: [
+        { id: 'jr', name: '京广线', color: '#1f2937', lineStyle: 'rail-checkered' as const, stationIds: ['a', 'b'], sectionIds: ['s1'] },
+        { id: 'm1', name: '1号线', color: '#e11d48', stationIds: ['b', 'c'], sectionIds: ['s2'] }
+      ],
+      stations: [
+        { id: 'a', name: '北京西', x: 0, y: 0 },
+        { id: 'b', name: '换乘枢纽', x: 140, y: 0 },
+        { id: 'c', name: '东站', x: 140, y: 140 }
+      ],
+      sections: [
+        { id: 's1', lineId: 'jr', startStationId: 'a', endStationId: 'b' },
+        { id: 's2', lineId: 'm1', startStationId: 'b', endStationId: 'c' }
+      ]
+    };
+
+    const tokyoSvg = buildMetroSvg({
+      ...baseInput,
+      mapSettings: { ...DEFAULT_MAP_SETTINGS, cityStyle: 'tokyo' }
+    });
+    // Checkered rail track emits dashed top pass with line color + white bed + Tokyo bridge casing
+    expect(tokyoSvg).toContain('stroke-dasharray=');
+    expect(tokyoSvg).toContain('stroke-linecap="butt"');
+    expect(tokyoSvg).toContain('stroke="#1f2937"');
+    expect(tokyoSvg).toContain('stroke="#ffffff"');
+
+    const londonSvg = buildMetroSvg({
+      ...baseInput,
+      mapSettings: { ...DEFAULT_MAP_SETTINGS, cityStyle: 'london' }
+    });
+    // London Beck emits perpendicular <line> ticks for normal stations
+    expect(londonSvg).toContain('<line x1="0" y1="0"');
+
+    const mtrSvg = buildMetroSvg({
+      ...baseInput,
+      mapSettings: { ...DEFAULT_MAP_SETTINGS, cityStyle: 'mtr' }
+    });
+    // MTR renders solid line-colored pill badge (no border stroke on pill)
+    expect(mtrSvg).toContain('fill="#1f2937"');
+    expect(mtrSvg).toContain('fill="#e11d48"');
+  });
 });

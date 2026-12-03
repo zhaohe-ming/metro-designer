@@ -131,9 +131,11 @@ describe('normalizeMapSettings', () => {
     );
   });
 
-  it('未知 cityStyle 归一到 standard', () => {
-    expect(normalizeMapSettings({ cityStyle: 'tokyo' as any }).cityStyle).toBe('standard');
+  it('支持全部 6 套官方 cityStyle，未知值归一到 standard', () => {
+    expect(normalizeMapSettings({ cityStyle: 'tokyo' }).cityStyle).toBe('tokyo');
+    expect(normalizeMapSettings({ cityStyle: 'london' }).cityStyle).toBe('london');
     expect(normalizeMapSettings({ cityStyle: 'mtr' }).cityStyle).toBe('mtr');
+    expect(normalizeMapSettings({ cityStyle: 'mars' as any }).cityStyle).toBe('standard');
   });
 
   it('高德 zoom 收紧到 3..20', () => {

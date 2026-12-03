@@ -151,6 +151,8 @@ export type InterchangePlan = {
   shape: InterchangeShape;
   /** 外圈描边颜色提示 */
   outerStroke: 'dark' | 'lineColor' | 'none';
+  /** 经过该换乘站的去重线路颜色列表（供 capsule / hubCapsule 绘制内部色点/色条） */
+  colors: string[];
   /** 等分扇形/弧段（用于 lineColorArcs；curvedArrows 不用这个，用 curvedArrows 字段） */
   sectors: Sector[];
   /** 弧形箭头规划（用于 curvedArrows） */
@@ -162,9 +164,12 @@ export function planInterchange(
   outerStroke: 'dark' | 'lineColor' | 'none',
   lineColors: string[]
 ): InterchangePlan {
+  const uniqueColors = Array.from(new Set(lineColors.filter(Boolean)));
+  const colors = uniqueColors.length > 0 ? uniqueColors : lineColors;
   return {
     shape,
     outerStroke,
+    colors,
     sectors: shape === 'lineColorArcs' ? computeEqualSectors(lineColors) : [],
     curvedArrows: shape === 'curvedArrows' ? planCurvedArrows(lineColors) : []
   };
@@ -172,3 +177,57 @@ export function planInterchange(
 
 /** 把度数换成弧度（Canvas 2D 用） */
 export const degToRad = (deg: number) => (deg * Math.PI) / 180;
+
+/**
+ * 港铁管道风「横向圆角胶囊换乘站」布局（居中于 (0, 0)），供 4 套渲染器统一复用。
+ */
+export function computeCapsuleLayout(icR: number, colors: readonly string[]) {
+  const palette = colors.length > 0 ? colors.slice(0, 4) : ['#0f172a', '#64748b'];
+  const count = Math.max(2, palette.length);
+  const height = icR * 1.48;
+  const dotRadius = icR * 0.24;
+  const gap = dotRadius * 2.55;
+  const width = Math.max(icR * 2.25, height + (count - 1) * gap * 0.85);
+  const span = (count - 1) * gap;
+  const startX = -span / 2;
+  const dots = palette.map((color, idx) => ({
+    cx: palette.length === 1 ? 0 : startX + idx * gap,
+    color
+  }));
+  return {
+    width,
+    height,
+    cornerRadius: height / 2,
+    dotRadius,
+    dots
+  };
+}
+
+/**
+ * 东京铁道风「圆角矩形枢纽框换乘站」布局（居中于 (0, 0)），供 4 套渲染器统一复用。
+ */
+export function computeHubCapsuleLayout(icR: number, colors: readonly string[]) {
+  const palette = colors.length > 0 ? colors.slice(0, 4) : ['#0f172a', '#64748b'];
+  const count = Math.max(2, palette.length);
+  const height = icR * 1.46;
+  const barWidth = icR * 0.34;
+  const barHeight = height * 0.52;
+  const gap = barWidth * 1.55;
+  const width = Math.max(icR * 2.15, icR * 1.05 + count * gap);
+  const span = (count - 1) * gap;
+  const startX = -span / 2;
+  const bars = palette.map((color, idx) => ({
+    x: (palette.length === 1 ? 0 : startX + idx * gap) - barWidth / 2,
+    y: -barHeight / 2,
+    color
+  }));
+  return {
+    width,
+    height,
+    cornerRadius: icR * 0.34,
+    barWidth,
+    barHeight,
+    barRadius: barWidth * 0.36,
+    bars
+  };
+}

@@ -392,19 +392,33 @@ const LIGHT_CITY_ARCH_ALIASES: Record<
   纯画布: 'plain'
 };
 
-const PRESET_ALIASES: Record<string, 'standard' | 'beijing' | 'shanghai' | 'mtr'> = {
+const PRESET_ALIASES: Record<string, 'standard' | 'beijing' | 'shanghai' | 'mtr' | 'tokyo' | 'london'> = {
   standard: 'standard',
   modern: 'standard',
   现代: 'standard',
+  现代导视: 'standard',
   beijing: 'beijing',
   classic: 'beijing',
   经典: 'beijing',
+  经典图册: 'beijing',
   shanghai: 'shanghai',
   bold: 'shanghai',
+  minimal: 'shanghai',
   粗体: 'shanghai',
+  极简: 'shanghai',
+  沪派极简: 'shanghai',
   mtr: 'mtr',
   tube: 'mtr',
-  管道: 'mtr'
+  管道: 'mtr',
+  港铁管道: 'mtr',
+  tokyo: 'tokyo',
+  rail: 'tokyo',
+  东京: 'tokyo',
+  东京铁道: 'tokyo',
+  london: 'london',
+  beck: 'london',
+  伦敦: 'london',
+  伦敦贝克: 'london'
 };
 
 function looksLikeNaturalLanguage(trimmed: string): boolean {
@@ -838,7 +852,7 @@ export function interpretCommand(input: string, ctx: CommandContext): ResolvedCo
     case 'preset': {
       const rawArg = (rest[0]?.value || '').trim().toLowerCase();
       const style = PRESET_ALIASES[rawArg] || PRESET_ALIASES[rest[0]?.value || ''];
-      if (!style) return err('用法：preset modern(现代) | classic(经典) | bold(粗体) | mtr(管道)');
+      if (!style) return err('用法：preset modern(现代导视) | classic(经典图册) | minimal(沪派极简) | mtr(港铁管道) | tokyo(东京铁道) | london(伦敦贝克)');
       return {
         kind: 'ops',
         ops: [{ type: 'configure_map', cityStyle: style }],
@@ -1246,10 +1260,12 @@ export function getCommandCompletions(input: string, ctx: CommandContext): Comma
   } else if (verb === 'preset') {
     if (argIndex === 0) {
       return matchKeywords([
-        { word: 'modern', hint: '现代风格' },
-        { word: 'classic', hint: '经典圆环' },
-        { word: 'bold', hint: '粗体换乘' },
-        { word: 'mtr', hint: '港铁管道' }
+        { word: 'modern', hint: '现代导视' },
+        { word: 'classic', hint: '经典图册' },
+        { word: 'minimal', hint: '沪派极简' },
+        { word: 'mtr', hint: '港铁管道' },
+        { word: 'tokyo', hint: '东京铁道' },
+        { word: 'london', hint: '伦敦贝克' }
       ]);
     }
   } else if (verb === 'waypoints') {

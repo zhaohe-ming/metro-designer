@@ -143,7 +143,7 @@ export type AIOperation =
   | {
       type: 'configure_map';
       canvasTheme?: 'light' | 'dark';
-      cityStyle?: 'standard' | 'beijing' | 'shanghai' | 'mtr';
+      cityStyle?: 'standard' | 'beijing' | 'shanghai' | 'mtr' | 'tokyo' | 'london';
       cornerRadius?: number;
       hideWaypoints?: boolean;
       lightCityArchetype?:

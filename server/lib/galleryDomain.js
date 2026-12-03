@@ -56,10 +56,14 @@ function snapshot(map, includeNotes) {
       ...(item.waypoints?.length ? { waypoints: item.waypoints.map(cleanWaypoint) } : {}),
       ...(parallelOrder.length >= 2 ? { parallelOrder } : {}) };
   });
+  const VALID_LINE_STYLES = ['solid', 'rail-checkered', 'hsr-double', 'suburban-casing', 'tram-fine', 'planned-dashed'];
   const lines = map.lines.map(item => {
     if (!Array.isArray(item.stationIds) || !item.stationIds.every(id => stationIds.has(id))) throw fail('线路的站点列表无效');
     const customLabel = item.labelPosition && typeof item.labelPosition === 'object' && finite(item.labelPosition.x) && finite(item.labelPosition.y)
       ? point(item.labelPosition)
+      : undefined;
+    const lineStyle = typeof item.lineStyle === 'string' && VALID_LINE_STYLES.includes(item.lineStyle) && item.lineStyle !== 'solid'
+      ? item.lineStyle
       : undefined;
     return {
       id: item.id,
@@ -67,7 +71,8 @@ function snapshot(map, includeNotes) {
       color: color(item.color),
       stationIds: [...item.stationIds],
       sectionIds: sections.filter(edge => edge.lineId === item.id).map(edge => edge.id),
-      ...(customLabel ? { labelPosition: customLabel } : {})
+      ...(customLabel ? { labelPosition: customLabel } : {}),
+      ...(lineStyle ? { lineStyle } : {})
     };
   });
   const mapSettings = normalizeMapSettings(map.mapSettings);
@@ -148,6 +153,9 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
   const ultraDense = graph.stations.length > 550;
   const dense = graph.stations.length > 150;
   const routeStrokeW = ultraDense ? 1.75 : dense ? 2.5 : 4.2;
+  const lc = !geo && graph.mapSettings.baseMap.mode === 'light-city' ? graph.mapSettings.baseMap.lightCity : null;
+  const surfaceBg = lc ? (dark ? '#0f172a' : '#f6f7f9') : (dark ? '#0b2035' : '#f8fbfd');
+  const sleeperWhite = dark ? '#e2e8f0' : '#ffffff';
   const routes = graph.sections.map(edge => {
     const wps = edge.waypoints || [];
     const sA = byId.get(edge.startStationId), sB = byId.get(edge.endStationId);
@@ -164,7 +172,39 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
     }
     const radii = [0, ...wps.map(wp => typeof wp.radius === 'number' ? wp.radius * scale : undefined), 0];
     const d = buildRoundedRouteSvgPath(pts, radii, defaultCornerR);
-    return `<path d="${d}" fill="none" stroke="${color(lineById.get(edge.lineId).color)}" stroke-width="${routeStrokeW}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const lineObj = lineById.get(edge.lineId);
+    const strokeCol = color(lineObj.color);
+    const ls = lineObj.lineStyle || 'solid';
+    if (ls === 'rail-checkered') {
+      const outerW = +(routeStrokeW * 1.16 + Math.max(0.9, routeStrokeW * 0.28)).toFixed(2);
+      const innerW = +Math.max(0.8, routeStrokeW * 1.16 - Math.max(0.8, routeStrokeW * 0.24)).toFixed(2);
+      const pitch = +Math.max(3.5, routeStrokeW * 2.15).toFixed(2);
+      return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${outerW}" stroke-linejoin="round" stroke-linecap="butt"/><path d="${d}" fill="none" stroke="${sleeperWhite}" stroke-width="${innerW}" stroke-linejoin="round" stroke-linecap="butt"/><path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${innerW}" stroke-dasharray="${pitch} ${pitch}" stroke-linejoin="round" stroke-linecap="butt"/>`;
+    }
+    if (ls === 'hsr-double') {
+      const outerW = +(routeStrokeW * 1.32 + Math.max(1.1, routeStrokeW * 0.32)).toFixed(2);
+      const innerW = +Math.max(1.0, routeStrokeW * 1.32 - Math.max(0.9, routeStrokeW * 0.28)).toFixed(2);
+      const dashOn = +Math.max(5.5, routeStrokeW * 3.5).toFixed(2);
+      const dashOff = +Math.max(3.5, routeStrokeW * 1.9).toFixed(2);
+      return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${outerW}" stroke-linejoin="round" stroke-linecap="butt"/><path d="${d}" fill="none" stroke="${sleeperWhite}" stroke-width="${innerW}" stroke-linejoin="round" stroke-linecap="butt"/><path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${innerW}" stroke-dasharray="${dashOn} ${dashOff}" stroke-linejoin="round" stroke-linecap="butt"/>`;
+    }
+    if (ls === 'suburban-casing') {
+      const outerW = +(routeStrokeW * 1.16).toFixed(2);
+      const coreW = +Math.max(0.75, routeStrokeW * 0.42).toFixed(2);
+      return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${outerW}" stroke-linejoin="round" stroke-linecap="round"/><path d="${d}" fill="none" stroke="${surfaceBg}" stroke-width="${coreW}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+    if (ls === 'tram-fine') {
+      const haloW = +Math.max(1.5, routeStrokeW * 0.96).toFixed(2);
+      const coreW = +Math.max(1.0, routeStrokeW * 0.54).toFixed(2);
+      return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${haloW}" opacity="${dark ? 0.3 : 0.22}" stroke-linejoin="round" stroke-linecap="round"/><path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${coreW}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+    if (ls === 'planned-dashed') {
+      const dashW = +Math.max(1.2, routeStrokeW * 0.88).toFixed(2);
+      const dashOn = +Math.max(4, routeStrokeW * 2.25).toFixed(2);
+      const dashOff = +Math.max(3, routeStrokeW * 1.65).toFixed(2);
+      return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${dashW}" stroke-dasharray="${dashOn} ${dashOff}" opacity="0.78" stroke-linejoin="round" stroke-linecap="butt"/>`;
+    }
+    return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${routeStrokeW}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
   const dots = graph.stations.filter(st => st.kind !== 'junction').map(station => {
     const p = pos(station), colors = [...(memberships.get(station.id) || [])], transfer = colors.length > 1;
@@ -172,7 +212,6 @@ function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
     const sw = ultraDense ? (transfer ? 1.1 : 0.75) : dense ? (transfer ? 1.4 : 1.1) : (transfer ? 1.7 : 1.5);
     return `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${r}" fill="${dark ? '#0b2035' : '#ffffff'}" stroke="${transfer ? (dark ? '#ffffff' : '#18344b') : color(colors[0])}" stroke-width="${sw}"/>`;
   }).join('');
-  const lc = !geo && graph.mapSettings.baseMap.mode === 'light-city' ? graph.mapSettings.baseMap.lightCity : null;
   const lcSvg = lc && Array.isArray(lc.features) ? lc.features.map(f => {
     if (f.type === 'zone' && lc.layerVisibility?.zones !== false) {
       const fill = f.kind === 'park' ? (dark ? '#132620' : '#dfece3') : f.kind === 'island' ? (dark ? '#0f172a' : '#f6f7f9') : (dark ? '#141e30' : '#eceff4');

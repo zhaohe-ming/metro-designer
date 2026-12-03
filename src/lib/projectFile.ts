@@ -4,6 +4,7 @@ import {
   MapSettings,
   Section,
   Station,
+  normalizeLineStrokeStyle,
   normalizeMapSettings,
   normalizeSections
 } from '../types';
@@ -161,10 +162,12 @@ function normalizeLines(rawLines: unknown): Line[] {
               ...(typeof lp.lat === 'number' && Number.isFinite(lp.lat) ? { lat: lp.lat } : {})
             }
           : undefined;
+      const normalizedLineStyle = normalizeLineStrokeStyle(line.lineStyle);
       return {
         id: typeof line.id === 'string' && line.id.trim() ? line.id.trim() : `line_${idx}`,
         name: typeof line.name === 'string' && line.name.trim() ? line.name.trim() : `${idx + 1}号线`,
         color: typeof line.color === 'string' && line.color.trim() ? line.color.trim() : '#2563eb',
+        ...(normalizedLineStyle !== 'solid' ? { lineStyle: normalizedLineStyle } : {}),
         stationIds: Array.isArray(line.stationIds)
           ? line.stationIds.filter((id: unknown): id is string => typeof id === 'string')
           : [],

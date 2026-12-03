@@ -184,7 +184,7 @@ function normalizeMapSettings(settings) {
     mapStyle: 'dot-label',
     canvasTheme: settings && settings.canvasTheme === 'dark' ? 'dark' : 'light',
     cityStyle:
-      settings && ['standard', 'beijing', 'shanghai', 'mtr'].includes(settings.cityStyle)
+      settings && ['standard', 'beijing', 'shanghai', 'mtr', 'tokyo', 'london'].includes(settings.cityStyle)
         ? settings.cityStyle
         : 'standard',
     showLineNameLabels: !settings || settings.showLineNameLabels !== false,

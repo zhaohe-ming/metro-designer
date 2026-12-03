@@ -68,6 +68,28 @@ export interface LineLabelPosition {
   lat?: number;
 }
 
+export type LineStrokeStyle =
+  | 'solid'
+  | 'rail-checkered'
+  | 'hsr-double'
+  | 'suburban-casing'
+  | 'tram-fine'
+  | 'planned-dashed';
+
+export const VALID_LINE_STROKE_STYLES: readonly LineStrokeStyle[] = [
+  'solid',
+  'rail-checkered',
+  'hsr-double',
+  'suburban-casing',
+  'tram-fine',
+  'planned-dashed'
+];
+
+export const normalizeLineStrokeStyle = (raw: unknown): LineStrokeStyle =>
+  typeof raw === 'string' && (VALID_LINE_STROKE_STYLES as readonly string[]).includes(raw)
+    ? (raw as LineStrokeStyle)
+    : 'solid';
+
 export interface Line {
   id: string;
   name: string;
@@ -77,11 +99,13 @@ export interface Line {
   lastAddedStationId?: string;
   /** 用户在「选择」模式下手工拖拽自定义后的线路名胶囊中心位置（undefined 表示自动跟随首末站） */
   labelPosition?: LineLabelPosition;
+  /** 单线轨道制式 / 线型：默认 'solid'（标准地铁实线），可选国铁黑白相间/高铁双边/城际中空双轨/有轨电车/规划虚线 */
+  lineStyle?: LineStrokeStyle;
 }
 
 export type MapStyle = 'classic-badge' | 'dot-label';
 export type CanvasTheme = 'light' | 'dark';
-export type CityStyle = 'standard' | 'beijing' | 'shanghai' | 'mtr';
+export type CityStyle = 'standard' | 'beijing' | 'shanghai' | 'mtr' | 'tokyo' | 'london';
 export type DotLabelStyle = {
   fontSize: number;
   fontWeight: number;
@@ -443,10 +467,12 @@ export const normalizeMapSettings = (settings?: Partial<MapSettings> | null): Ma
   const dotLabelStyle = (settings?.dotLabelStyle || {}) as Partial<DotLabelStyle>;
   const baseMap = (settings?.baseMap || {}) as Partial<BaseMapSettings>;
   const amap = (baseMap.amap || {}) as Partial<AmapBaseMapSettings>;
-  const cityStyle =
+  const cityStyle: CityStyle =
     settings?.cityStyle === 'beijing' ||
     settings?.cityStyle === 'shanghai' ||
-    settings?.cityStyle === 'mtr'
+    settings?.cityStyle === 'mtr' ||
+    settings?.cityStyle === 'tokyo' ||
+    settings?.cityStyle === 'london'
       ? settings.cityStyle
       : 'standard';
   return {

@@ -296,3 +296,32 @@ test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly
   assert.equal(populated.proOps.ridershipConfig.demandZones.length, 1);
   assert.equal(populated.proOps.ridershipConfig.demandZones[0].kind, 'employment');
 });
+
+test('gallery snapshot and artwork preserve lineStyle and tokyo/london cityStyle presets', () => {
+  const snap = snapshot(
+    {
+      lines: [
+        { id: 'L1', name: '京沪国铁', color: '#1f2937', lineStyle: 'rail-checkered', stationIds: ['S1', 'S2'], sectionIds: ['E1'] },
+        { id: 'L2', name: '1号线', color: '#e11d48', lineStyle: 'invalid-style', stationIds: ['S2', 'S3'], sectionIds: ['E2'] }
+      ],
+      stations: [
+        { id: 'S1', name: '北京南', x: 0, y: 0 },
+        { id: 'S2', name: '枢纽站', x: 160, y: 0 },
+        { id: 'S3', name: '东站', x: 320, y: 80 }
+      ],
+      sections: [
+        { id: 'E1', lineId: 'L1', startStationId: 'S1', endStationId: 'S2' },
+        { id: 'E2', lineId: 'L2', startStationId: 'S2', endStationId: 'S3' }
+      ],
+      mapSettings: { cityStyle: 'tokyo', canvasTheme: 'light' }
+    },
+    false
+  );
+  assert.equal(snap.mapSettings.cityStyle, 'tokyo');
+  assert.equal(snap.lines[0].lineStyle, 'rail-checkered');
+  assert.equal(snap.lines[1].lineStyle, undefined);
+
+  const cover = artwork({ title: '国铁样式测试', snapshot: snap, coverCrop: { zoom: 1, x: 0, y: 0 } });
+  assert.match(cover.svg, /stroke-dasharray="/);
+  assert.match(cover.svg, /stroke-linecap="butt"/);
+});

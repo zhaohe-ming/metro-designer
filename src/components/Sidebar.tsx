@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ColorPicker, Dropdown, Input, Modal, Space, Tooltip, Typography, message } from 'antd';
 import type { InputRef } from 'antd';
 import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
-import { LINE_COLORS, Line, Station, isJunctionStation } from '../types';
+import { LINE_COLORS, Line, LineStrokeStyle, Station, isJunctionStation, normalizeLineStrokeStyle } from '../types';
+import { LINE_STROKE_STYLE_MAP } from '../lib/lineTrackStyle';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
+import { LineStylePicker, LineStyleSwatch } from './LineStyleSwatch';
 import { reorderIdsByDrag, triggerLightHaptic } from '../lib/mobileTouchAim';
+
+const MODAL_LINE_COLORS = [...LINE_COLORS, '#1f2937', '#475569'];
 
 const { Text } = Typography;
 
@@ -57,9 +61,9 @@ interface SidebarProps {
   currentLineId: string | null;
   onSelectLine: (id: string) => void;
   onDeselectLine: () => void;
-  onAddLine: (name: string, color: string) => boolean;
+  onAddLine: (name: string, color: string, lineStyle?: LineStrokeStyle) => boolean;
   onDeleteLine: (lineId: string) => void;
-  onChangeLineColor: (lineId: string, newColor: string) => boolean;
+  onChangeLineColor: (lineId: string, newColor: string, lineStyle?: LineStrokeStyle) => boolean;
   onChangeLineName?: (lineId: string, newName: string) => void;
   onRemoveStationFromLine: (lineId: string, stationId: string) => void;
   onReorderStations: (lineId: string, stationIds: string[]) => void;
@@ -112,7 +116,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         allStations: 'All stations',
         emptyStations: 'Click blank canvas area to add stations.',
         changeName: 'Rename',
-        changeColor: 'Change color',
+        changeColor: 'Color & track style',
         deleteLine: 'Delete line',
         confirmDelete: 'Confirm delete',
         confirmDeleteContent: (name: string) => `Delete line "${name}"? This cannot be undone.`,
@@ -120,9 +124,11 @@ const Sidebar: React.FC<SidebarProps> = ({
         cancel: 'Cancel',
         confirm: 'Confirm',
         nameModalTitle: 'Rename line',
-        colorModalTitle: 'Change line color',
+        colorModalTitle: 'Line color & track style',
         namePlaceholder: 'Enter a new line name',
         colorLabel: 'Line color',
+        trackStyleLabel: 'Track style',
+        trackStyleHint: 'Track pattern automatically adopts the line color (pick charcoal for classic B&W rail).',
         moreColors: 'More colors',
         createLineTitle: 'Create new line',
         createLineOk: 'Create',
@@ -164,7 +170,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         allStations: '全部站点',
         emptyStations: '在主画布中点击空白区域即可新增站点。',
         changeName: '修改名称',
-        changeColor: '修改颜色',
+        changeColor: '颜色与轨道制式',
         deleteLine: '删除线路',
         confirmDelete: '确认删除',
         confirmDeleteContent: (name: string) => `确定要删除线路“${name}”吗？删除后无法恢复。`,
@@ -172,9 +178,11 @@ const Sidebar: React.FC<SidebarProps> = ({
         cancel: '取消',
         confirm: '确认',
         nameModalTitle: '修改线路名称',
-        colorModalTitle: '修改线路颜色',
+        colorModalTitle: '修改线路颜色与轨道制式',
         namePlaceholder: '请输入新的线路名称',
         colorLabel: '选择线路颜色',
+        trackStyleLabel: '轨道制式（线型）',
+        trackStyleHint: '轨道花纹自动随线路主色着色（选深灰/黑色即为经典黑白国铁纹）',
         moreColors: '使用更多颜色',
         createLineTitle: '创建新线路',
         createLineOk: '创建线路',
@@ -223,6 +231,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     visible: false,
     lineId: null as string | null,
     currentColor: '',
+    lineStyle: 'solid' as LineStrokeStyle,
     showPicker: false
   });
   // "+ 新建" 模态从原顶部 Toolbar 搬过来：管理在"线路列表"自身才是正确位置
@@ -230,6 +239,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     visible: false,
     name: '',
     color: LINE_COLORS[0],
+    lineStyle: 'solid' as LineStrokeStyle,
     showPicker: false
   });
 
@@ -238,7 +248,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     if (handledCreateLineRequest.current === createLineRequest) return;
     handledCreateLineRequest.current = createLineRequest;
     if (createLineRequest > 0) {
-      setAddLineModal({ visible: true, name: '', color: LINE_COLORS[0], showPicker: false });
+      setAddLineModal({ visible: true, name: '', color: LINE_COLORS[0], lineStyle: 'solid', showPicker: false });
     }
   }, [createLineRequest]);
 
@@ -326,12 +336,13 @@ const Sidebar: React.FC<SidebarProps> = ({
       visible: true,
       name: '',
       color: LINE_COLORS[0],
+      lineStyle: 'solid',
       showPicker: false
     });
   };
 
   const closeAddLineModal = () => {
-    setAddLineModal({ visible: false, name: '', color: LINE_COLORS[0], showPicker: false });
+    setAddLineModal({ visible: false, name: '', color: LINE_COLORS[0], lineStyle: 'solid', showPicker: false });
   };
 
   const handleConfirmAddLine = () => {
@@ -340,7 +351,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       message.warning(text.lineNameRequired);
       return;
     }
-    const ok = onAddLine(trimmed, addLineModal.color);
+    const ok = onAddLine(trimmed, addLineModal.color, addLineModal.lineStyle);
     if (ok) closeAddLineModal();
   };
 
@@ -530,6 +541,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       visible: true,
       lineId: line.id,
       currentColor: line.color,
+      lineStyle: normalizeLineStrokeStyle(line.lineStyle),
       showPicker: false
     });
   };
@@ -547,6 +559,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       visible: false,
       lineId: null,
       currentColor: '',
+      lineStyle: 'solid',
       showPicker: false
     });
   };
@@ -566,7 +579,11 @@ const Sidebar: React.FC<SidebarProps> = ({
       return;
     }
 
-    const success = onChangeLineColor(colorChangeModal.lineId, colorChangeModal.currentColor);
+    const success = onChangeLineColor(
+      colorChangeModal.lineId,
+      colorChangeModal.currentColor,
+      colorChangeModal.lineStyle
+    );
     if (success) {
       closeColorModal();
     }
@@ -901,7 +918,15 @@ const Sidebar: React.FC<SidebarProps> = ({
                         {isReorderingLines ? (
                           <DragOutlined style={{ color: 'var(--color-text-muted, #a39b8c)', marginTop: 4, fontSize: 16 }} />
                         ) : (
-                          <span className="metro-line-card__swatch" style={{ backgroundColor: line.color }} />
+                          <span className="metro-line-card__swatch-wrap">
+                            <LineStyleSwatch
+                              color={line.color}
+                              lineStyle={line.lineStyle}
+                              width={22}
+                              height={12}
+                              baseWidth={3.6}
+                            />
+                          </span>
                         )}
 
                         <div style={{ minWidth: 0 }}>
@@ -945,6 +970,16 @@ const Sidebar: React.FC<SidebarProps> = ({
                       <span>{lineRealStations.length}{language === 'en-US' ? ' ' : ''}{text.stationUnit}</span>
                       <span aria-hidden="true">·</span>
                       <span>{line.sectionIds.length}{language === 'en-US' ? ' ' : ''}{text.sectionUnit}</span>
+                      {line.lineStyle && line.lineStyle !== 'solid' ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="metro-line-card__style-tag">
+                            {language === 'en-US'
+                              ? LINE_STROKE_STYLE_MAP[line.lineStyle]?.shortEn || line.lineStyle
+                              : LINE_STROKE_STYLE_MAP[line.lineStyle]?.shortZh || line.lineStyle}
+                          </span>
+                        </>
+                      ) : null}
                     </div>
 
                     {isExpanded ? (
@@ -1255,7 +1290,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       >
         <div className="metro-form-label">{text.colorLabel}</div>
         <div className="metro-color-grid">
-          {LINE_COLORS.map((color) => (
+          {MODAL_LINE_COLORS.map((color) => (
             <div
               key={color}
               className={`metro-color-swatch ${color === colorChangeModal.currentColor ? 'is-active' : ''}`}
@@ -1265,7 +1300,7 @@ const Sidebar: React.FC<SidebarProps> = ({
           ))}
         </div>
 
-        <div style={{ marginTop: 16 }}>
+        <div style={{ marginTop: 12 }}>
           <Button
             type="dashed"
             block
@@ -1276,7 +1311,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {colorChangeModal.showPicker ? (
-          <div style={{ marginTop: 16 }}>
+          <div style={{ marginTop: 12 }}>
             <ColorPicker
               value={colorChangeModal.currentColor || '#1890ff'}
               onChange={(color) =>
@@ -1289,6 +1324,18 @@ const Sidebar: React.FC<SidebarProps> = ({
             />
           </div>
         ) : null}
+
+        <div className="metro-line-style-section">
+          <div className="metro-form-label">{text.trackStyleLabel}</div>
+          <LineStylePicker
+            value={colorChangeModal.lineStyle}
+            color={colorChangeModal.currentColor || '#1890ff'}
+            language={language}
+            isDark={typeof document !== 'undefined' && document.body?.dataset?.interfaceTheme === 'dark'}
+            onChange={(nextStyle) => setColorChangeModal((prev) => ({ ...prev, lineStyle: nextStyle }))}
+          />
+          <div className="metro-line-style-hint">{text.trackStyleHint}</div>
+        </div>
       </DraggableModal>
 
       {/* 「+ 新建」模态：原本在顶部 Toolbar，搬到这里跟它的归属（线路设计台）放一起 */}
@@ -1313,7 +1360,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         <div className="metro-add-line-form__field">
           <div className="metro-form-label">{text.lineColorField}</div>
           <div className="metro-color-grid">
-            {LINE_COLORS.map((color) => (
+            {MODAL_LINE_COLORS.map((color) => (
               <div
                 key={color}
                 className={`metro-color-swatch ${addLineModal.color === color ? 'is-active' : ''}`}
@@ -1322,7 +1369,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               />
             ))}
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div style={{ marginTop: 12 }}>
             <Button
               type="dashed"
               block
@@ -1332,7 +1379,7 @@ const Sidebar: React.FC<SidebarProps> = ({
             </Button>
           </div>
           {addLineModal.showPicker ? (
-            <div style={{ marginTop: 16 }}>
+            <div style={{ marginTop: 12 }}>
               <ColorPicker
                 value={addLineModal.color}
                 onChange={(color) => setAddLineModal((prev) => ({ ...prev, color: color.toHexString() }))}
@@ -1340,6 +1387,17 @@ const Sidebar: React.FC<SidebarProps> = ({
               />
             </div>
           ) : null}
+        </div>
+        <div className="metro-add-line-form__field">
+          <div className="metro-form-label">{text.trackStyleLabel}</div>
+          <LineStylePicker
+            value={addLineModal.lineStyle}
+            color={addLineModal.color}
+            language={language}
+            isDark={typeof document !== 'undefined' && document.body?.dataset?.interfaceTheme === 'dark'}
+            onChange={(nextStyle) => setAddLineModal((prev) => ({ ...prev, lineStyle: nextStyle }))}
+          />
+          <div className="metro-line-style-hint">{text.trackStyleHint}</div>
         </div>
       </DraggableModal>
     </div>

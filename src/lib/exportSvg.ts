@@ -3,8 +3,14 @@
 // 与换乘站符号规划（interchange），输出完全独立、可无限放大不失真的标准 SVG 文档。
 
 import { Line, MapSettings, Section, Station, isJunctionStation } from '../types';
-import { getCityStylePreset } from '../stylePresets';
-import { buildCurvedArrowPath, planInterchange } from './interchange';
+import { getCityStylePreset, resolveLineBadgeVisual } from '../stylePresets';
+import {
+  buildCurvedArrowPath,
+  computeCapsuleLayout,
+  computeHubCapsuleLayout,
+  planInterchange
+} from './interchange';
+import { buildTrackStyleSvgPaths, computeStationTangentAngles } from './lineTrackStyle';
 import { buildSectionRenderGeometry, computeNetworkParallelLayout } from './offsetPath';
 import { deriveLineTopology } from './graphOps';
 import { getLightCityPalette } from './lightCityCanvas';
@@ -217,11 +223,19 @@ export function buildMetroSvg(params: {
     if (renderPoints.length < 2) return;
     const d = renderPoints.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${fmt(pt.x)} ${fmt(pt.y)}`).join(' ');
     lineSvgElements.push(
-      `  <path d="${d}" fill="none" stroke="${escapeXml(line.color)}" stroke-width="${fmt(stylePreset.lineWidth)}" stroke-linecap="round" stroke-linejoin="round" />`
+      ...buildTrackStyleSvgPaths(d, {
+        color: line.color,
+        lineStyle: line.lineStyle || 'solid',
+        baseWidth: stylePreset.lineWidth,
+        isDark,
+        surfaceColor: bg,
+        presetCasingWidth: stylePreset.lineCasingWidth
+      })
     );
   });
 
   // 站名排版与站点符号渲染（无站名道岔分岔点只保留线路连通拓扑，不绘站圆与站名）
+  const stationTangentAngles = computeStationTangentAngles(stations, validSections, (st) => ({ x: st.x, y: st.y }));
   const occupiedBoxes: Box[] = stations
     .filter((st) => !isJunctionStation(st))
     .map((st) => ({
@@ -273,6 +287,28 @@ export function buildMetroSvg(params: {
           const d = arcSectorPath(station.x, station.y, innerR, r, sec.startDeg, sec.sweepDeg);
           stationSvgElements.push(`  <path d="${d}" fill="${escapeXml(sec.color)}" />`);
         });
+      } else if (plan.shape === 'capsule') {
+        const cap = computeCapsuleLayout(r, plan.colors);
+        stationSvgElements.push(
+          `  <rect x="${fmt(station.x - cap.width / 2)}" y="${fmt(station.y - cap.height / 2)}" width="${fmt(cap.width)}" height="${fmt(cap.height)}" rx="${fmt(cap.cornerRadius)}" fill="${stationStrokeBg}" stroke="${darkOutline}" stroke-width="${fmt(stylePreset.interchangeStrokeWidth)}" />`,
+          ...cap.dots.map(
+            (dot) =>
+              `  <circle cx="${fmt(station.x + dot.cx)}" cy="${fmt(station.y)}" r="${fmt(cap.dotRadius)}" fill="${escapeXml(dot.color)}" />`
+          )
+        );
+      } else if (plan.shape === 'hubCapsule') {
+        const hub = computeHubCapsuleLayout(r, plan.colors);
+        stationSvgElements.push(
+          `  <rect x="${fmt(station.x - hub.width / 2)}" y="${fmt(station.y - hub.height / 2)}" width="${fmt(hub.width)}" height="${fmt(hub.height)}" rx="${fmt(hub.cornerRadius)}" fill="${stationStrokeBg}" stroke="${darkOutline}" stroke-width="${fmt(stylePreset.interchangeStrokeWidth)}" />`,
+          ...hub.bars.map(
+            (bar) =>
+              `  <rect x="${fmt(station.x + bar.x)}" y="${fmt(station.y + bar.y)}" width="${fmt(hub.barWidth)}" height="${fmt(hub.barHeight)}" rx="${fmt(hub.barRadius)}" fill="${escapeXml(bar.color)}" />`
+          )
+        );
+      } else if (plan.shape === 'beckRing') {
+        stationSvgElements.push(
+          `  <circle cx="${fmt(station.x)}" cy="${fmt(station.y)}" r="${fmt(r)}" fill="${stationStrokeBg}" stroke="${darkOutline}" stroke-width="${fmt(stylePreset.interchangeStrokeWidth)}" />`
+        );
       } else {
         stationSvgElements.push(
           `  <circle cx="${fmt(station.x)}" cy="${fmt(station.y)}" r="${fmt(r)}" fill="${stationStrokeBg}" stroke="${darkOutline}" stroke-width="${fmt(stylePreset.interchangeStrokeWidth)}" />`,
@@ -281,14 +317,35 @@ export function buildMetroSvg(params: {
       }
     } else {
       const r = stylePreset.normalStationRadius;
-      const fill = stylePreset.stationShape === 'ring' ? stationStrokeBg : primaryColor;
-      const stroke = stylePreset.stationShape === 'ring' ? primaryColor : stationStrokeBg;
       const nudge = parallelLayout.stationTrackNudges.get(station.id);
       const cx = nudge ? station.x + nudge.dx : station.x;
       const cy = nudge ? station.y + nudge.dy : station.y;
-      stationSvgElements.push(
-        `  <circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${fmt(stylePreset.normalStationStrokeWidth)}" />`
-      );
+      const tangentDeg = stationTangentAngles.get(station.id) || 0;
+
+      if (stylePreset.stationShape === 'pill') {
+        const pw = r * 1.15;
+        const ph = r * 2.1;
+        stationSvgElements.push(
+          `  <g transform="translate(${fmt(cx)} ${fmt(cy)}) rotate(${fmt(tangentDeg)})"><rect x="${fmt(-pw / 2)}" y="${fmt(-ph / 2)}" width="${fmt(pw)}" height="${fmt(ph)}" rx="${fmt(pw / 2)}" fill="${escapeXml(stationStrokeBg)}" stroke="${escapeXml(primaryColor)}" stroke-width="${fmt(stylePreset.normalStationStrokeWidth)}" /></g>`
+        );
+      } else if (stylePreset.stationShape === 'squarePill') {
+        const size = r * 1.92;
+        stationSvgElements.push(
+          `  <rect x="${fmt(cx - size / 2)}" y="${fmt(cy - size / 2)}" width="${fmt(size)}" height="${fmt(size)}" rx="${fmt(size * 0.28)}" fill="${escapeXml(stationStrokeBg)}" stroke="${escapeXml(primaryColor)}" stroke-width="${fmt(stylePreset.normalStationStrokeWidth)}" />`
+        );
+      } else if (stylePreset.stationShape === 'tick') {
+        const tickLen = r * 1.85;
+        const tickW = Math.max(stylePreset.normalStationStrokeWidth, r * 0.56);
+        stationSvgElements.push(
+          `  <g transform="translate(${fmt(cx)} ${fmt(cy)}) rotate(${fmt(tangentDeg)})"><line x1="0" y1="0" x2="0" y2="${fmt(-tickLen)}" stroke="${escapeXml(primaryColor)}" stroke-width="${fmt(tickW)}" stroke-linecap="butt" /></g>`
+        );
+      } else {
+        const fill = stylePreset.stationShape === 'ring' ? stationStrokeBg : primaryColor;
+        const stroke = stylePreset.stationShape === 'ring' ? primaryColor : stationStrokeBg;
+        stationSvgElements.push(
+          `  <circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${fmt(stylePreset.normalStationStrokeWidth)}" />`
+        );
+      }
     }
 
     if (station.labelPosition === 'hidden') return;
@@ -364,10 +421,15 @@ export function buildMetroSvg(params: {
       const rx = cx - pw / 2;
       const ry = cy - ph / 2;
 
+      const badgeVis = resolveLineBadgeVisual(stylePreset, line.color, lineBadgeColors);
+      const badgeStrokeAttr =
+        badgeVis.strokeWidth > 0
+          ? ` stroke="${escapeXml(badgeVis.stroke)}" stroke-width="${fmt(badgeVis.strokeWidth)}"`
+          : '';
       pillSvgElements.push(
         `  <g>`,
-        `    <rect x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(pw)}" height="${fmt(ph)}" rx="${fmt(ph / 2)}" fill="${escapeXml(lineBadgeColors.fill)}" stroke="${escapeXml(line.color)}" stroke-width="${fmt(stylePreset.lineLabelStrokeWidth)}" />`,
-        `    <text x="${fmt(cx)}" y="${fmt(cy + pFont * 0.35)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(pFont)}" font-weight="${stylePreset.lineLabelFontWeight}" fill="${escapeXml(lineBadgeColors.text)}">${escapeXml(labelText)}</text>`,
+        `    <rect x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(pw)}" height="${fmt(ph)}" rx="${fmt(ph * badgeVis.cornerRadiusRatio)}" fill="${escapeXml(badgeVis.fill)}"${badgeStrokeAttr} />`,
+        `    <text x="${fmt(cx)}" y="${fmt(cy + pFont * 0.35)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(pFont)}" font-weight="${stylePreset.lineLabelFontWeight}" fill="${escapeXml(badgeVis.text)}">${escapeXml(labelText)}</text>`,
         `  </g>`
       );
     });
