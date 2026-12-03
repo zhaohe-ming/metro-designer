@@ -91,6 +91,11 @@ test('official Greater Bay Area all-mode gallery seed validates with 70 lines, 1
   assert.ok(clean.stations.length >= 1000, 'GBA should have 1000+ unique stations');
   assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
   assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'gba_wide');
+  const seaPoly = clean.mapSettings.baseMap.lightCity.features.find(f => f.type === 'waterArea');
+  assert.ok(seaPoly && seaPoly.points.length >= 100 && seaPoly.points.length <= 395, 'GBA sea polygon must stay intact under 400-vertex cap');
+  const stById = new Map(clean.stations.map(s => [s.id, s.name]));
+  const shenzhan = clean.lines.find(l => l.name === '深湛铁路');
+  assert.deepEqual(shenzhan.stationIds.map(id => stById.get(id)), ['广州南站', '新会', '江门', '双水镇', '台山', '开平南']);
   const names = new Set(clean.stations.map(s => s.name));
   for (const required of ['广州南站', '广州白云站', '体育西路', '佛山西站', '东莞西站', '虎门火车站', '深圳北站', '福田', '深圳湾口岸', '光明城', '香港西九龙', '金钟', '妈阁', '横琴', '珠海机场', '惠州北', '肇庆', '飞霞']) {
     assert.ok(names.has(required), `missing required GBA station: ${required}`);
@@ -129,17 +134,27 @@ test('official Beijing 2026 full network gallery seed validates with all 28 oper
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
-test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates with 87 lines, 1200+ stations, zero stray kana, and tokyo_wide light-city basemap', () => {
+test('official Greater Tokyo (一都三县) 2026 all-mode gallery seed validates with 88 lines, 1200+ stations, zero stray kana, and tokyo_wide light-city basemap', () => {
   const seeds = require('./lib/gallerySeeds');
   const tk = seeds.find(item => item.id === 'example-tokyo-full');
   assert.ok(tk, 'example-tokyo-full seed must exist');
   assert.equal(tk.category, 'real');
   assert.equal(tk.city, '东京');
   const clean = snapshot(tk.snapshot, false);
-  assert.equal(clean.lines.length, 87);
+  assert.equal(clean.lines.length, 88);
   assert.ok(clean.stations.length >= 1200, 'Greater Tokyo should have 1200+ unique stations');
   assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
   assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'tokyo_wide');
+  const bayPoly = clean.mapSettings.baseMap.lightCity.features.find(f => f.id === 'tk_bay_1');
+  assert.ok(bayPoly && bayPoly.points.length >= 150 && bayPoly.points.length <= 395, 'Tokyo OSM bay polygon must stay intact under 400-vertex cap');
+  const stById = new Map(clean.stations.map(s => [s.id, s.name]));
+  const keioNew = clean.lines.find(l => l.name === '京王新线');
+  assert.ok(keioNew, '京王新线 must be split into a dedicated line');
+  assert.deepEqual(keioNew.stationIds.map(id => stById.get(id)), ['新宿', '初台', '幡谷', '笹冢']);
+  const noda = clean.lines.find(l => l.name === '东武野田线');
+  const nodaNames = noda.stationIds.map(id => stById.get(id));
+  const iHigashi = nodaNames.indexOf('东岩槻');
+  assert.deepEqual(nodaNames.slice(iHigashi, iHigashi + 4), ['东岩槻', '丰春', '八木崎', '春日部']);
   const names = new Set(clean.stations.map(s => s.name));
   for (const required of ['新宿', '涩谷', '池袋', '东京', '大手町', '银座', '品川', '高轮Gateway', '上野', '浅草', '押上', '秋叶原', '北千住', '六本木', '都厅前', '台场', '羽田机场第3航站楼', '成田机场第1航站楼', '横滨', '港未来', '新横滨', '镰仓高校前', '片濑江之岛', '横须贺中央', '大宫', '川越', '筑波', '千叶', '海滨幕张', '立川', '八王子', '奥多摩']) {
     assert.ok(names.has(required), `missing required Greater Tokyo station: ${required}`);
