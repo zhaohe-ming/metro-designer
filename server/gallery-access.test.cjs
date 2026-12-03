@@ -325,3 +325,39 @@ test('gallery snapshot and artwork preserve lineStyle and tokyo/london cityStyle
   assert.match(cover.svg, /stroke-dasharray="/);
   assert.match(cover.svg, /stroke-linecap="butt"/);
 });
+
+test('all 5 official mega-city seeds carry authentic multi-mode lineStyle and cityStyle presets', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const getSnap = (id) => snapshot(seeds.find(item => item.id === id).snapshot, false);
+
+  const tk = getSnap('example-tokyo-full');
+  assert.equal(tk.mapSettings.cityStyle, 'tokyo');
+  assert.equal(tk.lines.find(l => l.id === 'jr_jy').lineStyle, 'rail-checkered');
+  assert.equal(tk.lines.find(l => l.id === 'ty_ty').lineStyle, 'suburban-casing');
+  assert.equal(tk.lines.find(l => l.id === 'tk_sa').lineStyle, 'tram-fine');
+  assert.equal(tk.lines.find(l => l.id === 'tk_g').lineStyle, undefined);
+  assert.equal(tk.lines.filter(l => l.lineStyle === 'rail-checkered').length, 19);
+
+  const gba = getSnap('example-gba-full');
+  assert.equal(gba.lines.find(l => l.id === 'cr_gsg').lineStyle, 'hsr-double');
+  assert.equal(gba.lines.find(l => l.id === 'cr_gs').lineStyle, 'rail-checkered');
+  assert.equal(gba.lines.find(l => l.id === 'ic_gzgh').lineStyle, 'suburban-casing');
+  assert.equal(gba.lines.find(l => l.id === 'hk_ael').lineStyle, 'suburban-casing');
+  assert.equal(gba.lines.find(l => l.id === 'mo_taipa').lineStyle, 'tram-fine');
+
+  const bj = getSnap('example-beijing-full');
+  assert.equal(bj.mapSettings.cityStyle, 'beijing');
+  assert.equal(bj.lines.find(l => l.id === 'bj_dxj').lineStyle, 'suburban-casing');
+  assert.equal(bj.lines.find(l => l.id === 'bj_xj').lineStyle, 'tram-fine');
+
+  const sh = getSnap('example-shanghai-full');
+  assert.equal(sh.mapSettings.cityStyle, 'shanghai');
+  assert.equal(sh.lines.find(l => l.id === 'line_maglev').lineStyle, 'hsr-double');
+  assert.equal(sh.lines.find(l => l.id === 'line_airport').lineStyle, 'suburban-casing');
+  assert.equal(sh.lines.find(l => l.id === 'line_pj').lineStyle, 'tram-fine');
+
+  const ny = getSnap('example-newyork-full');
+  assert.equal(ny.mapSettings.cityStyle, 'standard');
+  assert.equal(ny.lines.find(l => l.id === 'ny_sir').lineStyle, 'suburban-casing');
+  assert.equal(ny.lines.find(l => l.id === 'ny_airtrain').lineStyle, 'tram-fine');
+});

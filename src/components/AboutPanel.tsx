@@ -22,12 +22,12 @@ const AboutPanel: React.FC<AboutPanelProps> = ({ open = true, language, onClose,
     <dl className="metro-about__versions">
       <div><dt>{en ? 'Platform' : '当前平台'}</dt><dd>{androidVersion ? 'Android' : desktopVersion ? 'Windows' : (en ? 'Web' : '网页版')}</dd></div>
       {(androidVersion || desktopVersion) && <div><dt>{en ? 'App version' : '客户端版本'}</dt><dd>v{androidVersion || desktopVersion}</dd></div>}
-      <div><dt>{en ? 'Web update' : '网页更新'}</dt><dd>2026-11-27</dd></div>
+      <div><dt>{en ? 'Web update' : '网页更新'}</dt><dd>2026-12-03</dd></div>
     </dl>
     <details className="metro-about__changes"><summary>{en ? 'What’s new' : '更新记录'}</summary>
-      <ul><li>{en ? 'Open geographic basemap styles and remembered selection.' : '支持免密钥四风格地理底图预览与上次选择记忆。'}</li>
-        <li>{en ? 'New canvas start actions and mobile interactions.' : '优化空白画布开始入口和移动端操作。'}</li>
-        <li>{en ? 'Product information and privacy resources.' : '补充产品信息、隐私与使用说明入口。'}</li></ul></details>
+      <ul><li>{en ? '6 classic city map styles and 6 per-line track styles (National Rail, HSR, Suburban, Tram, Planned), plus upgraded mega-city gallery seeds and single-line signage.' : '新增 6 套世界经典视觉风格与 6 种单线轨道制式（国铁/高铁/城际/轻轨/规划虚线），5 座官方特大城市广场线网与单线导视图同步升级。'}</li>
+        <li>{en ? 'Pro Ops ridership forecasting engine with congestion diagnosis, section heatmaps, and smoother tab transitions.' : '专业运营新增客流预测引擎、断面满载率热力与换乘压力诊断，优化大线网切换与动效流畅度。'}</li>
+        <li>{en ? 'Unified lightweight modal animations, faster large-network tool switching, and refreshed desktop & Android clients.' : '统一全站弹窗动效与无模糊轻盈遮罩，大线网工具切换零重绘，同步更新双端客户端。'}</li></ul></details>
     <nav className="metro-about__links" aria-label={en ? 'Product information' : '产品信息'}>
       <a href="/privacy.html" target="_blank" rel="noopener noreferrer">{en ? 'Privacy & data' : '隐私与数据说明'}<span aria-hidden="true">↗</span></a>
       <a href="/terms.html" target="_blank" rel="noopener noreferrer">{en ? 'Terms & your work' : '用户协议与作品说明'}<span aria-hidden="true">↗</span></a>

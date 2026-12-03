@@ -4,6 +4,7 @@ import { DownloadOutlined, FileImageOutlined } from '@ant-design/icons';
 import { Line, Section, Station } from '../types';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
+import { LineStyleSwatch } from './LineStyleSwatch';
 import { isAndroidClient, saveAndroidExport } from '../lib/androidClient';
 import { hasDesktopBridge, saveDesktopExport } from '../lib/desktopClient';
 import { sanitizeProjectFilename } from '../lib/projectFile';
@@ -158,7 +159,13 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
             value: l.id,
             label: (
               <span className="metro-signage-line-opt">
-                <i style={{ backgroundColor: l.color }} aria-hidden="true" />
+                <LineStyleSwatch
+                  color={l.color}
+                  lineStyle={l.lineStyle}
+                  width={22}
+                  height={11}
+                  baseWidth={3.6}
+                />
                 <span>{l.name}</span>
               </span>
             )

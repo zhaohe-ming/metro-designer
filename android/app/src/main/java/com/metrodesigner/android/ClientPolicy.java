@@ -27,6 +27,7 @@ public final class ClientPolicy {
         switch (mime.toLowerCase(Locale.ROOT)) {
             case "image/png": return ".png";
             case "image/jpeg": return ".jpg";
+            case "image/svg+xml": return ".svg";
             case "video/webm": return ".webm";
             case "video/mp4": return ".mp4";
             case "application/json": return ".json";

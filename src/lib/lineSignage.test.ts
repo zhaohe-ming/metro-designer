@@ -285,4 +285,45 @@ describe('lineSignage', () => {
       }
     });
   });
+
+  test('renders non-solid lineStyle tracks faithfully across strip, poster, loop, and branch layouts', () => {
+    const { stations, lines, sections, ginza } = makeSampleNetwork();
+    const jrLine: Line = {
+      ...ginza,
+      name: 'JR山手线',
+      color: '#9ACD32',
+      lineStyle: 'rail-checkered',
+      stationIds: [...ginza.stationIds, 'b1', 'b2'],
+      sectionIds: [...ginza.sectionIds, 'eb1', 'eb2']
+    };
+    const allSections: Section[] = [
+      ...sections,
+      { id: 'eb1', lineId: 'l_ginza', startStationId: 's4', endStationId: 'b1' },
+      { id: 'eb2', lineId: 'l_ginza', startStationId: 'b1', endStationId: 'b2' }
+    ];
+    const model = buildLineSignageModel({
+      line: jrLine,
+      lines: [jrLine, ...lines.slice(1)],
+      stations,
+      sections: allSections
+    });
+
+    const stripSvg = buildLineSignageSvg(model, { layout: 'strip', theme: 'light' });
+    expect(stripSvg).toContain('国铁 / JR 铁轨');
+    expect(stripSvg).toContain('stroke-dasharray="');
+    expect(stripSvg).toContain('stroke-linecap="butt"');
+
+    const hsrLine: Line = { ...ginza, name: '广深港高铁', color: '#334155', lineStyle: 'hsr-double' };
+    const hsrModel = buildLineSignageModel({ line: hsrLine, lines: [hsrLine, ...lines.slice(1)], stations, sections });
+    const posterSvg = buildLineSignageSvg(hsrModel, { layout: 'poster', theme: 'dark', language: 'en-US' });
+    expect(posterSvg).toContain('High-Speed Rail');
+    expect(posterSvg).toContain('stroke-dasharray="');
+    expect(posterSvg).toContain('stroke-linecap="butt"');
+
+    const suburbanLine: Line = { ...ginza, name: '市域机场线', color: '#005BAC', lineStyle: 'suburban-casing' };
+    const subModel = buildLineSignageModel({ line: suburbanLine, lines: [suburbanLine], stations, sections });
+    const subSvg = buildLineSignageSvg(subModel, { layout: 'strip', theme: 'light' });
+    expect(subSvg).toContain('城际 / 市域双轨');
+    expect(subSvg).toContain('stroke="#ffffff"');
+  });
 });

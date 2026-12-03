@@ -5,6 +5,8 @@ import static org.junit.Assert.*;
 
 public class ClientPolicyTest {
     @Test public void officialSiteBoundary() {
+        assertTrue(ClientPolicy.isSite("https://www.transitcanvas.com/?workbench=1"));
+        assertTrue(ClientPolicy.isSite("https://transitcanvas.com:443/"));
         assertTrue(ClientPolicy.isSite("https://www.metro-designer.com/?a=1"));
         assertTrue(ClientPolicy.isSite("https://metro-designer.com:443/"));
         for (String bad : new String[]{"http://www.metro-designer.com/", "https://www.metro-designer.com.evil.test/",
@@ -19,6 +21,7 @@ public class ClientPolicyTest {
     }
     @Test public void exportNamesStayDocuments() {
         assertEquals("_地图.png", ClientPolicy.filename("../地图", "image/png"));
+        assertEquals("导视图.svg", ClientPolicy.filename("导视图", "image/svg+xml"));
         assertEquals("design.apk.png", ClientPolicy.filename("design.apk", "image/png"));
         assertTrue(ClientPolicy.filename("a".repeat(200), "video/webm").length() <= 120);
         assertThrows(IllegalArgumentException.class, () -> ClientPolicy.extension("application/vnd.android.package-archive"));

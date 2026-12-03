@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const versionArg = (process.argv || []).find((arg) =>
   typeof arg === 'string' && arg.startsWith('--metro-desktop-version=')
 );
-const version = versionArg ? versionArg.slice('--metro-desktop-version='.length) : '1.2.0';
+const version = versionArg ? versionArg.slice('--metro-desktop-version='.length) : '1.3.0';
 
 contextBridge.exposeInMainWorld('metroDesktop', {
   version,

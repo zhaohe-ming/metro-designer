@@ -1,5 +1,6 @@
 import { isJunctionStation, Line, Section, Station } from '../types';
 import { deriveLineTopology } from './graphOps';
+import { buildTrackStyleSvgPaths, LINE_STROKE_STYLE_MAP } from './lineTrackStyle';
 
 export type SignageLayoutMode = 'strip' | 'poster';
 export type SignageTheme = 'light' | 'dark';
@@ -716,6 +717,7 @@ export function buildLineSignageSvg(
   const isDark = theme === 'dark';
   const isEn = options.language === 'en-US';
   const lineColor = model.line.color || '#2563eb';
+  const lineStyle = model.line.lineStyle || 'solid';
   const badgeInk = contrastInkForHex(lineColor);
 
   const bg = isDark ? '#0b1220' : '#ffffff';
@@ -729,6 +731,34 @@ export function buildLineSignageSvg(
   const chipInk = isDark ? '#cbd5e1' : '#334155';
   const fontStack =
     '"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",Inter,-apple-system,sans-serif';
+
+  const renderRailPath = (d: string, width = 10, includeDarkGlow = true): string[] => {
+    // 针对国铁黑白纹与高铁双轨适当收窄基准线宽，使总轨宽与车站圆环比例和谐
+    const effectiveBaseWidth =
+      lineStyle === 'hsr-double'
+        ? width * 0.78
+        : lineStyle === 'rail-checkered'
+          ? width * 0.84
+          : width;
+    const out: string[] = [];
+    if (isDark && includeDarkGlow && lineStyle !== 'planned-dashed' && lineStyle !== 'tram-fine') {
+      const glowCap = lineStyle === 'rail-checkered' || lineStyle === 'hsr-double' ? 'butt' : 'round';
+      out.push(
+        `<path d="${d}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="${(width * 2).toFixed(1)}" stroke-linecap="${glowCap}" stroke-linejoin="round"/>`
+      );
+    }
+    out.push(
+      ...buildTrackStyleSvgPaths(d, {
+        color: lineColor,
+        lineStyle,
+        baseWidth: effectiveBaseWidth,
+        isDark,
+        surfaceColor: bg,
+        presetCasingWidth: 0
+      })
+    );
+    return out;
+  };
 
   const firstStop = model.trunk[0];
   const lastStop = model.trunk[model.trunk.length - 1];
@@ -783,12 +813,40 @@ export function buildLineSignageSvg(
       `<text x="${36 + lineBadgeW + 18}" y="62" dominant-baseline="central" font-size="12.5" font-weight="500" fill="${textSub}">${escapeXml(statSummary)}</text>`
     ];
 
+    let rightPillEdge = width - 36;
     if (model.isLoop) {
       const loopTag = isEn ? 'LOOP' : '环线';
+      const loopW = 72;
+      const loopX = rightPillEdge - loopW;
       head.push(
-        `<rect x="${width - 108}" y="32" width="72" height="28" rx="14" fill="${chipBg}" stroke="${escapeXml(lineColor)}" stroke-width="1.5"/>`,
-        `<text x="${width - 72}" y="46.5" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="${textMain}">↺ ${loopTag}</text>`
+        `<rect x="${loopX}" y="32" width="${loopW}" height="28" rx="14" fill="${chipBg}" stroke="${escapeXml(lineColor)}" stroke-width="1.5"/>`,
+        `<text x="${loopX + loopW / 2}" y="46.5" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="${textMain}">↺ ${loopTag}</text>`
       );
+      rightPillEdge = loopX - 10;
+    }
+
+    if (lineStyle !== 'solid') {
+      const styleMeta = LINE_STROKE_STYLE_MAP[lineStyle];
+      const styleLabel = isEn ? styleMeta.labelEn : styleMeta.labelZh;
+      const labelW = Math.ceil(estimateLabelWidth(styleLabel, 11.5));
+      const pillW = labelW + 46;
+      const pillX = rightPillEdge - pillW;
+      if (pillX > 36 + lineBadgeW + 220) {
+        const swatchY = 46;
+        const swatchD = `M ${(pillX + 12).toFixed(1)} ${swatchY} L ${(pillX + 34).toFixed(1)} ${swatchY}`;
+        head.push(
+          `<rect x="${pillX}" y="32" width="${pillW}" height="28" rx="14" fill="${chipBg}" stroke="${border}" stroke-width="1.2"/>`,
+          ...buildTrackStyleSvgPaths(swatchD, {
+            color: lineColor,
+            lineStyle,
+            baseWidth: 3.4,
+            isDark,
+            surfaceColor: chipBg,
+            presetCasingWidth: 0
+          }),
+          `<text x="${pillX + 41}" y="46.5" dominant-baseline="central" font-size="11.5" font-weight="700" fill="${textMain}">${escapeXml(styleLabel)}</text>`
+        );
+      }
     }
 
     const footY = height - footerH;
@@ -897,14 +955,7 @@ export function buildLineSignageSvg(
     const body: string[] = [];
 
     // Main horizontal rail
-    if (isDark) {
-      body.push(
-        `<line x1="${x0.toFixed(1)}" y1="${mainRailY}" x2="${x1.toFixed(1)}" y2="${mainRailY}" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round"/>`
-      );
-    }
-    body.push(
-      `<line x1="${x0.toFixed(1)}" y1="${mainRailY}" x2="${x1.toFixed(1)}" y2="${mainRailY}" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round"/>`
-    );
+    body.push(...renderRailPath(`M ${x0.toFixed(1)} ${mainRailY} L ${x1.toFixed(1)} ${mainRailY}`, 10));
 
     // Loop return bar underneath transfers
     if (model.isLoop && count >= 3) {
@@ -923,9 +974,8 @@ export function buildLineSignageSvg(
       const elbowPreX = bendX - 8;
       const elbowPreY = startY - 14;
       const elbowPostX = Math.min(endX, bendX + 14);
-      body.push(
-        `<path d="M ${anchorX.toFixed(1)} ${mainRailY.toFixed(1)} L ${elbowPreX.toFixed(1)} ${elbowPreY.toFixed(1)} Q ${bendX.toFixed(1)} ${startY.toFixed(1)} ${elbowPostX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${startY.toFixed(1)}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`
-      );
+      const branchD = `M ${anchorX.toFixed(1)} ${mainRailY.toFixed(1)} L ${elbowPreX.toFixed(1)} ${elbowPreY.toFixed(1)} Q ${bendX.toFixed(1)} ${startY.toFixed(1)} ${elbowPostX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${startY.toFixed(1)}`;
+      body.push(...renderRailPath(branchD, 7.5, false));
       branch.stops.forEach((stop, sIdx) => {
         const sx = stopXs[sIdx];
         body.push(
@@ -1038,16 +1088,20 @@ export function buildLineSignageSvg(
       my: number,
       dir: 'right' | 'left' | 'down' | 'up'
     ): string => {
+      const backdrop =
+        lineStyle !== 'solid'
+          ? `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="7.5" fill="${escapeXml(lineColor)}" stroke="${bg}" stroke-width="1.5"/>`
+          : '';
       if (dir === 'right') {
-        return `<path d="M ${(mx - 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${my.toFixed(1)} L ${(mx - 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+        return `${backdrop}<path d="M ${(mx - 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${my.toFixed(1)} L ${(mx - 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
       }
       if (dir === 'left') {
-        return `<path d="M ${(mx + 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx - 4).toFixed(1)} ${my.toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+        return `${backdrop}<path d="M ${(mx + 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx - 4).toFixed(1)} ${my.toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
       }
       if (dir === 'down') {
-        return `<path d="M ${(mx - 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${mx.toFixed(1)} ${(my + 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my - 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+        return `${backdrop}<path d="M ${(mx - 4).toFixed(1)} ${(my - 4).toFixed(1)} L ${mx.toFixed(1)} ${(my + 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my - 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
       }
-      return `<path d="M ${(mx - 4).toFixed(1)} ${(my + 4).toFixed(1)} L ${mx.toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+      return `${backdrop}<path d="M ${(mx - 4).toFixed(1)} ${(my + 4).toFixed(1)} L ${mx.toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
     };
 
     if (count <= 16) {
@@ -1127,14 +1181,7 @@ export function buildLineSignageSvg(
       const { head, foot } = renderHeaderAndFooter(width, height);
       const body: string[] = [];
 
-      if (isDark) {
-        body.push(
-          `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>`
-        );
-      }
-      body.push(
-        `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`
-      );
+      body.push(...renderRailPath(ringPath, 10));
 
       // Center emblem
       const emblemCx = (outerLeftX + outerRightX) / 2;
@@ -1343,14 +1390,7 @@ export function buildLineSignageSvg(
     const { head, foot } = renderHeaderAndFooter(width, height);
     const body: string[] = [];
 
-    if (isDark) {
-      body.push(
-        `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>`
-      );
-    }
-    body.push(
-      `<path d="${ringPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`
-    );
+    body.push(...renderRailPath(ringPath, 10));
 
     // Center emblem positioned cleanly in the open interior hall
     const emblemCx = (leftX + rightX) / 2;
@@ -1715,14 +1755,7 @@ export function buildLineSignageSvg(
   });
 
   const railPath = railCommands.join(' ');
-  if (isDark) {
-    body.push(
-      `<path d="${railPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>`
-    );
-  }
-  body.push(
-    `<path d="${railPath}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`
-  );
+  body.push(...renderRailPath(railPath, 10));
 
   // Subtle flow direction arrows along serpentine rows when multi-row
   if (rows.length > 1) {
@@ -1735,6 +1768,11 @@ export function buildLineSignageSvg(
       const mx = (a.x + b.x) / 2;
       const my = a.y;
       const dir = goingRight ? 1 : -1;
+      if (lineStyle !== 'solid') {
+        body.push(
+          `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="7.5" fill="${escapeXml(lineColor)}" stroke="${bg}" stroke-width="1.5"/>`
+        );
+      }
       body.push(
         `<path d="M ${(mx - 4 * dir).toFixed(1)} ${(my - 4).toFixed(1)} L ${(mx + 4 * dir).toFixed(1)} ${my.toFixed(1)} L ${(mx - 4 * dir).toFixed(1)} ${(my + 4).toFixed(1)}" fill="none" stroke="${badgeInk}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>`
       );
@@ -1785,7 +1823,7 @@ export function buildLineSignageSvg(
       body.push(
         `<line x1="36" y1="${dividerY.toFixed(1)}" x2="${width - 36}" y2="${dividerY.toFixed(1)}" stroke="${border}" stroke-dasharray="4 4"/>`,
         `<path d="M ${(bx0 - 20).toFixed(1)} ${(by - 20).toFixed(1)} L ${bx0.toFixed(1)} ${by.toFixed(1)}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="4" stroke-dasharray="4 4" stroke-linecap="round" opacity="0.55"/>`,
-        `<line x1="${bx0.toFixed(1)}" y1="${by.toFixed(1)}" x2="${bx1.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${escapeXml(lineColor)}" stroke-width="8" stroke-linecap="round"/>`,
+        ...renderRailPath(`M ${bx0.toFixed(1)} ${by.toFixed(1)} L ${bx1.toFixed(1)} ${by.toFixed(1)}`, 8, false),
         ...renderStopNodeSvg({
           x: bx0,
           y: by,
