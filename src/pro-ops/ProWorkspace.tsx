@@ -12,8 +12,15 @@ import { createId } from '../utils/id';
 import ProCanvasOverlay from './ProCanvasOverlay';
 import MareyChartView from './MareyChartView';
 import ProSelect from './ProSelect';
+import RidershipPanel from './RidershipPanel';
+import {
+  buildRidershipCsv,
+  resolveRidershipConfig,
+  solveNetworkRidership
+} from './ridership';
 import {
   getDistanceSourceLabel,
+  getRidershipScenarioLabel,
   getRollingStockLabel,
   getServiceCategoryLabel,
   getServiceCategoryShortLabel,
@@ -75,11 +82,14 @@ import {
   makeCanonicalLinePairKey,
   normalizeProOpsDocument,
   ProOpsDocument,
+  ProRidershipConfig,
+  ProRidershipOverlayMode,
   ProRollingStockCode,
   ProRouteStep,
   ProServiceCategory,
   ProServicePattern,
   ProServiceSegment,
+  ProStationRole,
   ProStationType,
   ProTrackConnection,
   ProTurnbackMode,
@@ -415,7 +425,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     [graph, reconciledState.proOps, validations, kinematicsMap, isGeoMode]
   );
 
-  const [activeTab, setActiveTab] = useState<'services' | 'scale' | 'connections'>('services');
+  const [activeTab, setActiveTab] = useState<'services' | 'scale' | 'connections' | 'ridership'>('services');
+  const [ridershipOverlayMode, setRidershipOverlayMode] = useState<ProRidershipOverlayMode>('off');
+  const [ridershipFocusStationId, setRidershipFocusStationId] = useState<string | null>(null);
   const [targetLineId, setTargetLineId] = useState<string>(() => lines[0]?.id || '');
   const [targetVariantKey, setTargetVariantKey] = useState<string>('');
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(
@@ -535,6 +547,133 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     [reconciledState.proOps.servicePatterns, selectedPatternId]
   );
 
+  // 客流预测求解器：仅在打开「客流」页签或开启画布热力叠层时按需运行（零后台开销）
+  const shouldComputeRidership = activeTab === 'ridership' || ridershipOverlayMode !== 'off';
+  const ridershipResult = useMemo(() => {
+    if (!shouldComputeRidership) return null;
+    return solveNetworkRidership({
+      graph,
+      proOps: reconciledState.proOps,
+      mapSettings,
+      validations,
+      kinematicsMap,
+      timetable: timetableResult,
+      isGeoMode
+    });
+  }, [
+    shouldComputeRidership,
+    graph,
+    reconciledState.proOps,
+    mapSettings,
+    validations,
+    kinematicsMap,
+    timetableResult,
+    isGeoMode
+  ]);
+
+  useEffect(() => {
+    if (ridershipFocusStationId && !stations.some((s) => s.id === ridershipFocusStationId)) {
+      setRidershipFocusStationId(null);
+    }
+  }, [stations, ridershipFocusStationId]);
+
+  const handleTabChange = useCallback(
+    (nextTab: 'services' | 'scale' | 'connections' | 'ridership') => {
+      setActiveTab(nextTab);
+      if (nextTab === 'ridership' && ridershipOverlayMode === 'off') {
+        setRidershipOverlayMode('load_factor');
+      }
+    },
+    [ridershipOverlayMode]
+  );
+
+  const handleUpdateRidershipConfig = useCallback(
+    (patch: Partial<ProRidershipConfig>) => {
+      commitDoc((prev) => {
+        const cur = resolveRidershipConfig(prev);
+        return {
+          ...prev,
+          ridershipConfig: { ...cur, ...patch }
+        };
+      });
+    },
+    [commitDoc]
+  );
+
+  const handleUpdateStationDemand = useCallback(
+    (
+      stationId: string,
+      patch: {
+        stationRole?: ProStationRole;
+        productionWeight?: number | null;
+        attractionWeight?: number | null;
+      }
+    ) => {
+      commitDoc((prev) => {
+        const cur = { ...(prev.stationProfiles[stationId] || {}) };
+        if (patch.stationRole !== undefined) {
+          if (patch.stationRole === 'auto') delete cur.stationRole;
+          else cur.stationRole = patch.stationRole;
+        }
+        if (patch.productionWeight !== undefined) {
+          if (patch.productionWeight === null) delete cur.productionWeight;
+          else cur.productionWeight = Math.max(0, Math.min(500, Math.round(patch.productionWeight)));
+        }
+        if (patch.attractionWeight !== undefined) {
+          if (patch.attractionWeight === null) delete cur.attractionWeight;
+          else cur.attractionWeight = Math.max(0, Math.min(500, Math.round(patch.attractionWeight)));
+        }
+        const nextProfiles = { ...prev.stationProfiles };
+        if (Object.keys(cur).length === 0) delete nextProfiles[stationId];
+        else nextProfiles[stationId] = cur;
+        return { ...prev, stationProfiles: nextProfiles };
+      });
+    },
+    [commitDoc]
+  );
+
+  const handleResetAllStationRoles = useCallback(() => {
+    commitDoc((prev) => {
+      const nextProfiles: ProOpsDocument['stationProfiles'] = {};
+      Object.entries(prev.stationProfiles).forEach(([sid, prof]) => {
+        const { stationRole: _r, productionWeight: _p, attractionWeight: _a, ...rest } = prof;
+        void _r;
+        void _p;
+        void _a;
+        if (Object.keys(rest).length > 0) nextProfiles[sid] = rest;
+      });
+      return { ...prev, stationProfiles: nextProfiles };
+    });
+    message.success(isEn ? 'Reset all station demand roles to auto' : '已重置全部车站客流角色为自动推断');
+  }, [commitDoc, isEn]);
+
+  const handleExportRidershipCsv = useCallback(async () => {
+    if (!ridershipResult) return;
+    const csv = buildRidershipCsv(ridershipResult, language);
+    const filename = `${sanitizeProjectFilename(mapDisplayName || 'transit')}_ridership_${ridershipResult.config.scenario}.csv`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+
+    if (isAndroidClient) {
+      await saveAndroidExport(blob, filename);
+      message.success(isEn ? 'Ridership CSV saved' : '客流报表 CSV 已保存');
+      return;
+    }
+    if (hasDesktopBridge()) {
+      const saved = await saveDesktopExport(blob, filename);
+      if (saved) message.success(isEn ? 'Ridership CSV exported' : '客流报表 CSV 已导出');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.success(isEn ? 'Ridership CSV exported' : '客流报表 CSV 已导出');
+  }, [ridershipResult, language, mapDisplayName, isEn]);
+
   const handleStationClickOnCanvas = useCallback(
     (station: Station) => {
       if (rulerMode) {
@@ -548,13 +687,22 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         });
         return;
       }
+      if (activeTab === 'ridership') {
+        setRidershipFocusStationId(station.id);
+        setSelectedStationId(station.id);
+        setSelectedSectionId(null);
+        return;
+      }
       setSelectedStationId(station.id);
       setSelectedSectionId(null);
+      if (ridershipOverlayMode !== 'off') {
+        setRidershipFocusStationId(station.id);
+      }
       if (!isMobileCompact) {
         setActiveTab('scale');
       }
     },
-    [rulerMode, isMobileCompact]
+    [rulerMode, activeTab, ridershipOverlayMode, isMobileCompact]
   );
 
   const handleSectionClickOnCanvas = useCallback(
@@ -562,11 +710,15 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       if (rulerMode) return;
       setSelectedSectionId(section.id);
       setSelectedStationId(null);
+      if (activeTab === 'ridership') {
+        setRidershipFocusStationId(section.startStationId);
+        return;
+      }
       if (!isMobileCompact) {
         setActiveTab('scale');
       }
     },
-    [rulerMode, isMobileCompact]
+    [rulerMode, activeTab, isMobileCompact]
   );
 
   const renderStageOverlay = useCallback(
@@ -586,6 +738,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         rulerPoints={rulerStations}
         liveTrains={liveTrainSnapshots}
         amapZoom={mapSettings.baseMap.amap?.zoom ?? 12}
+        ridershipResult={ridershipResult}
+        ridershipOverlayMode={ridershipOverlayMode}
+        ridershipFocusStationId={ridershipFocusStationId}
       />
     ),
     [
@@ -601,7 +756,10 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       selectedSectionId,
       rulerStations,
       liveTrainSnapshots,
-      mapSettings.baseMap.amap?.zoom
+      mapSettings.baseMap.amap?.zoom,
+      ridershipResult,
+      ridershipOverlayMode,
+      ridershipFocusStationId
     ]
   );
 
@@ -1813,11 +1971,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 block
                 ariaLabel={isEn ? 'Pro Ops sections' : '专业运营功能分栏'}
                 value={activeTab}
-                onChange={setActiveTab}
+                onChange={handleTabChange}
                 options={[
-                  { value: 'services', label: isEn ? 'Services' : '运行体系' },
-                  { value: 'scale', label: isEn ? 'Specs' : '标尺制式' },
-                  { value: 'connections', label: isEn ? 'Links' : '跨线连接' }
+                  { value: 'services', label: isEn ? 'Services' : '交路' },
+                  { value: 'scale', label: isEn ? 'Specs' : '标尺' },
+                  { value: 'connections', label: isEn ? 'Links' : '跨线' },
+                  { value: 'ridership', label: isEn ? 'Flow' : '客流' }
                 ]}
               />
             </div>
@@ -3401,9 +3560,108 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   )}
                 </>
               )}
+
+              {activeTab === 'ridership' && ridershipResult && (
+                <RidershipPanel
+                  proOps={reconciledState.proOps}
+                  result={ridershipResult}
+                  overlayMode={ridershipOverlayMode}
+                  focusStationId={ridershipFocusStationId}
+                  language={language}
+                  onChangeOverlayMode={setRidershipOverlayMode}
+                  onUpdateConfig={handleUpdateRidershipConfig}
+                  onSelectFocusStation={(sid) => {
+                    setRidershipFocusStationId(sid);
+                    setSelectedStationId(sid);
+                    setSelectedSectionId(null);
+                  }}
+                  onSelectFocusSection={(secId, stId) => {
+                    setSelectedSectionId(secId);
+                    setSelectedStationId(null);
+                    setRidershipFocusStationId(stId);
+                  }}
+                  onUpdateStationDemand={handleUpdateStationDemand}
+                  onResetAllStationRoles={handleResetAllStationRoles}
+                  onExportCsv={handleExportRidershipCsv}
+                />
+              )}
             </div>
           </div>,
           siderHost
+        )
+      : null;
+
+  // ==================== 画布内部：客流预测浮层图例条 ====================
+  const stageRidershipHud =
+    !rulerMode && ridershipResult && ridershipOverlayMode !== 'off' && stageHost
+      ? createPortal(
+          <div className="pro-ridership-legend-hud">
+            <span className="pro-sider-header__badge">
+              {getRidershipScenarioLabel(ridershipResult.config.scenario, language)}
+            </span>
+
+            {ridershipOverlayMode === 'load_factor' && (
+              <div className="pro-ridership-legend-swatches">
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#0ea5e9' }} />
+                  &lt;30%
+                </span>
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#10b981' }} />
+                  30–60%
+                </span>
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#ca8a04' }} />
+                  60–85%
+                </span>
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#ea580c' }} />
+                  85–100%
+                </span>
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#e11d48' }} />
+                  &gt;100%
+                </span>
+              </div>
+            )}
+
+            {ridershipOverlayMode === 'flow_band' && (
+              <span className="pro-ridership-legend-item">
+                {isEn
+                  ? 'Band width proportional to directional pphpd'
+                  : '双侧带宽按上下行小时断面客流等比缩放'}
+              </span>
+            )}
+
+            {ridershipOverlayMode === 'station_bubble' && (
+              <div className="pro-ridership-legend-swatches">
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#0284c7' }} />
+                  {isEn ? 'Outer: Total Flow' : '外圈：总集散量'}
+                </span>
+                <span className="pro-ridership-legend-item">
+                  <span className="pro-ridership-legend-dot" style={{ background: '#7c3aed' }} />
+                  {isEn ? 'Inner: Transfers' : '内圈：换乘客流'}
+                </span>
+              </div>
+            )}
+
+            {ridershipFocusStationId && ridershipResult.stationFlowMap[ridershipFocusStationId] && (
+              <span className="pro-ridership-legend-item" style={{ color: '#db2777', fontWeight: 600 }}>
+                {isEn ? 'OD: ' : 'OD 飞线：'}
+                {ridershipResult.stationFlowMap[ridershipFocusStationId].stationName}
+              </span>
+            )}
+
+            <button
+              type="button"
+              className="pro-btn pro-btn--sm"
+              onClick={() => setRidershipOverlayMode('off')}
+            >
+              {isEn ? 'Hide' : '关闭热力'}
+            </button>
+          </div>,
+          stageHost
         )
       : null;
 
@@ -3990,6 +4248,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     <>
       {siderContent}
       {stageRulerHud}
+      {stageRidershipHud}
       {bottomDockContent}
 
       <Modal

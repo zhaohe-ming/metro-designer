@@ -158,6 +158,49 @@ export interface ProStationCapability extends ProStationTypeTemplate {
   displayLabel: string;
 }
 
+/** 车站客流用地角色预设 */
+export type ProStationRole =
+  | 'auto'
+  | 'cbd'
+  | 'residential'
+  | 'hub'
+  | 'commercial'
+  | 'suburban';
+
+export const STATION_ROLE_ORDER: ProStationRole[] = [
+  'auto',
+  'cbd',
+  'residential',
+  'hub',
+  'commercial',
+  'suburban'
+];
+
+export type ProRidershipScenario = 'am_peak' | 'pm_peak' | 'off_peak';
+
+export type ProRidershipOverlayMode = 'load_factor' | 'flow_band' | 'station_bubble' | 'off';
+
+export interface ProRidershipConfig {
+  /** 预测时段：早高峰（强潮汐） / 晚高峰（反向潮汐） / 全天平峰（均衡） */
+  scenario: ProRidershipScenario;
+  /** 客流总需求倍率（0.2 ~ 4.0，默认 1.0） */
+  demandMultiplier: number;
+  /** 每次换乘的广义时间惩罚（分钟，2 ~ 15，默认 5.5） */
+  transferPenaltyMin: number;
+  /** Logit 多路径分配灵敏度（0.05 ~ 0.40，默认 0.14；越大越集中于最短/最快路径） */
+  logitBeta: number;
+  /** 高峰小时系数（占全日客流比例，0.06 ~ 0.18，默认 0.115） */
+  peakHourShare: number;
+}
+
+export const DEFAULT_PRO_RIDERSHIP_CONFIG: ProRidershipConfig = {
+  scenario: 'am_peak',
+  demandMultiplier: 1.0,
+  transferPenaltyMin: 5.5,
+  logitBeta: 0.14,
+  peakHourShare: 0.115
+};
+
 export interface ProStationProfile {
   /** 站型模板（未设置按 1 岛 2 线） */
   stationType?: ProStationType;
@@ -171,9 +214,11 @@ export interface ProStationProfile {
   dwellSec?: number;
   /** 越站通过限速覆盖（km/h；未指定时不额外压速，受区间与线路最高速约束） */
   passSpeedLimitKmh?: number;
-  /** 预留 Phase 3：早高峰发生权重（0~100） */
+  /** 客流预测：车站用地角色（缺省 auto 自动推断） */
+  stationRole?: ProStationRole;
+  /** 客流预测：早高峰发生权重覆盖（0~500） */
   productionWeight?: number;
-  /** 预留 Phase 3：早高峰吸引权重（0~100） */
+  /** 客流预测：早高峰吸引权重覆盖（0~500） */
   attractionWeight?: number;
 }
 
@@ -359,6 +404,7 @@ export interface ProOpsDocument {
   sharedTrackLinePairs?: string[];
   servicePatterns: ProServicePattern[];
   timetableConfig?: ProTimetableConfig;
+  ridershipConfig?: ProRidershipConfig;
 }
 
 export interface ProValidationIssue {
@@ -741,6 +787,11 @@ export function normalizeProOpsDocument(raw: unknown): ProOpsDocument | undefine
       if (typeof item.passSpeedLimitKmh === 'number' && Number.isFinite(item.passSpeedLimitKmh)) {
         prof.passSpeedLimitKmh = Math.round(clampNum(item.passSpeedLimitKmh, 80, 15, 350));
       }
+      if (typeof item.stationRole === 'string' && (STATION_ROLE_ORDER as string[]).includes(item.stationRole)) {
+        if (item.stationRole !== 'auto') {
+          prof.stationRole = item.stationRole as ProStationRole;
+        }
+      }
       if (typeof item.productionWeight === 'number' && Number.isFinite(item.productionWeight)) {
         prof.productionWeight = Math.round(clampNum(item.productionWeight, 50, 0, 500));
       }
@@ -981,6 +1032,20 @@ export function normalizeProOpsDocument(raw: unknown): ProOpsDocument | undefine
     defaultMinHeadwaySec: Math.round(clampNum(rawTt.defaultMinHeadwaySec, DEFAULT_PRO_TIMETABLE_CONFIG.defaultMinHeadwaySec, 45, 900))
   };
 
+  let ridershipConfig: ProRidershipConfig | undefined;
+  if (src.ridershipConfig && typeof src.ridershipConfig === 'object' && !Array.isArray(src.ridershipConfig)) {
+    const rawR = src.ridershipConfig;
+    const scenario: ProRidershipScenario =
+      rawR.scenario === 'pm_peak' || rawR.scenario === 'off_peak' ? rawR.scenario : 'am_peak';
+    ridershipConfig = {
+      scenario,
+      demandMultiplier: Math.round(clampNum(rawR.demandMultiplier, DEFAULT_PRO_RIDERSHIP_CONFIG.demandMultiplier, 0.2, 4.0) * 100) / 100,
+      transferPenaltyMin: Math.round(clampNum(rawR.transferPenaltyMin, DEFAULT_PRO_RIDERSHIP_CONFIG.transferPenaltyMin, 2, 15) * 10) / 10,
+      logitBeta: Math.round(clampNum(rawR.logitBeta, DEFAULT_PRO_RIDERSHIP_CONFIG.logitBeta, 0.05, 0.4) * 100) / 100,
+      peakHourShare: Math.round(clampNum(rawR.peakHourShare, DEFAULT_PRO_RIDERSHIP_CONFIG.peakHourShare, 0.06, 0.18) * 1000) / 1000
+    };
+  }
+
   return {
     schemaVersion: 1,
     scaleConfig,
@@ -990,7 +1055,8 @@ export function normalizeProOpsDocument(raw: unknown): ProOpsDocument | undefine
     trackConnections,
     sharedTrackLinePairs,
     servicePatterns,
-    timetableConfig
+    timetableConfig,
+    ...(ridershipConfig ? { ridershipConfig } : {})
   };
 }
 
@@ -1013,6 +1079,7 @@ export function cloneProOpsDocument(doc: ProOpsDocument): ProOpsDocument {
       routeSteps: p.routeSteps.map((s) => ({ ...s })),
       ...(p.segments ? { segments: p.segments.map((seg) => ({ ...seg, stopStationIds: [...seg.stopStationIds] })) } : {})
     })),
-    timetableConfig: doc.timetableConfig ? { ...doc.timetableConfig } : { ...DEFAULT_PRO_TIMETABLE_CONFIG }
+    timetableConfig: doc.timetableConfig ? { ...doc.timetableConfig } : { ...DEFAULT_PRO_TIMETABLE_CONFIG },
+    ...(doc.ridershipConfig ? { ridershipConfig: { ...doc.ridershipConfig } } : {})
   };
 }

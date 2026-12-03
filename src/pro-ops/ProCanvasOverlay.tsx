@@ -4,9 +4,11 @@ import { Line, Section, Station } from '../types';
 import { CanvasOverlayRenderContext } from '../components/Canvas';
 import { ServiceKinematicsResult } from './kinematics';
 import { LiveTrainSnapshot } from './timetable';
+import { getLoadFactorColor, NetworkRidershipResult } from './ridership';
 import { localizeTrainBadgeCode, ProLanguage } from './i18n';
 import {
   ProOpsDocument,
+  ProRidershipOverlayMode,
   ProServicePattern,
   ProServiceValidation
 } from './types';
@@ -26,6 +28,86 @@ export interface ProCanvasOverlayProps {
   rulerPoints?: Station[];
   liveTrains?: LiveTrainSnapshot[];
   amapZoom?: number;
+  ridershipResult?: NetworkRidershipResult | null;
+  ridershipOverlayMode?: ProRidershipOverlayMode;
+  ridershipFocusStationId?: string | null;
+}
+
+/** 沿折线法向偏移（正向取右手法向，反向取负值），用于双侧平行绘制上下行客流带 */
+function offsetPolylineFlat(pts: Array<{ x: number; y: number }>, offsetDist: number): number[] {
+  const n = pts.length;
+  if (n < 2) return [];
+  const flat: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    let nx = 0;
+    let ny = 0;
+    if (i === 0) {
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const len = Math.hypot(dx, dy) || 1;
+      nx = -dy / len;
+      ny = dx / len;
+    } else if (i === n - 1) {
+      const dx = pts[n - 1].x - pts[n - 2].x;
+      const dy = pts[n - 1].y - pts[n - 2].y;
+      const len = Math.hypot(dx, dy) || 1;
+      nx = -dy / len;
+      ny = dx / len;
+    } else {
+      const dx1 = pts[i].x - pts[i - 1].x;
+      const dy1 = pts[i].y - pts[i - 1].y;
+      const l1 = Math.hypot(dx1, dy1) || 1;
+      const n1x = -dy1 / l1;
+      const n1y = dx1 / l1;
+
+      const dx2 = pts[i + 1].x - pts[i].x;
+      const dy2 = pts[i + 1].y - pts[i].y;
+      const l2 = Math.hypot(dx2, dy2) || 1;
+      const n2x = -dy2 / l2;
+      const n2y = dx2 / l2;
+
+      const bx = n1x + n2x;
+      const by = n1y + n2y;
+      const blen = Math.hypot(bx, by);
+      if (blen < 1e-3) {
+        nx = n1x;
+        ny = n1y;
+      } else {
+        const ux = bx / blen;
+        const uy = by / blen;
+        const dot = Math.max(0.55, ux * n1x + uy * n1y);
+        const scale = Math.min(1.75, 1 / dot);
+        nx = ux * scale;
+        ny = uy * scale;
+      }
+    }
+    flat.push(pts[i].x + nx * offsetDist, pts[i].y + ny * offsetDist);
+  }
+  return flat;
+}
+
+/** 生成从起站到终站的平滑二次贝塞尔 OD 期望飞线 */
+function buildOdArcFlat(p1: { x: number; y: number }, p2: { x: number; y: number }): number[] {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-2) return [p1.x, p1.y, p2.x, p2.y];
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const bulge = Math.min(dist * 0.22, 180);
+  const cx = (p1.x + p2.x) * 0.5 + nx * bulge;
+  const cy = (p1.y + p2.y) * 0.5 + ny * bulge;
+  const steps = 14;
+  const flat: number[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const omt = 1 - t;
+    flat.push(
+      omt * omt * p1.x + 2 * omt * t * cx + t * t * p2.x,
+      omt * omt * p1.y + 2 * omt * t * cy + t * t * p2.y
+    );
+  }
+  return flat;
 }
 
 function interpolateAlongPts(
@@ -88,7 +170,10 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
   selectedSectionId,
   rulerPoints = [],
   liveTrains = [],
-  amapZoom = 12
+  amapZoom = 12,
+  ridershipResult = null,
+  ridershipOverlayMode = 'off',
+  ridershipFocusStationId = null
 }) => {
   const isEn = language === 'en-US';
   const { scale, isAmapMode, isDarkCanvas, getStationDisplayPoint, getWaypointDisplayPoint } = ctx;
@@ -130,9 +215,321 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
 
   const selectedSection = selectedSectionId ? sectionMap.get(selectedSectionId) : undefined;
   const selectedStation = selectedStationId ? stationMap.get(selectedStationId) : undefined;
+  const isRidershipActive = Boolean(ridershipResult && ridershipOverlayMode !== 'off');
+
+  const focusOdLinks = React.useMemo(() => {
+    if (!ridershipResult || !isRidershipActive || !ridershipFocusStationId) return [];
+    return ridershipResult.getStationTopOds(ridershipFocusStationId, 10);
+  }, [ridershipResult, isRidershipActive, ridershipFocusStationId]);
 
   return (
     <Layer name="pro-ops-overlay" listening={false}>
+      {/* 0. 客流预测可视化层（满载率双侧热力图 / 断面流量带 / 车站客流气泡 + 单站 OD 飞线） */}
+      {isRidershipActive && ridershipResult && (() => {
+        const peakVol = Math.max(1, ridershipResult.summary.peakSectionVolume);
+        const haloColor = isDarkCanvas ? 'rgba(7, 17, 31, 0.85)' : 'rgba(255, 255, 255, 0.88)';
+        const showSectionBands = ridershipOverlayMode === 'load_factor' || ridershipOverlayMode === 'flow_band';
+        const showStationBubbles = ridershipOverlayMode === 'station_bubble';
+
+        // 满载率文字气泡仅在高缩放下标注最拥挤的前 24 个区间，防止大图拥挤
+        const hotLabels =
+          ridershipOverlayMode === 'load_factor' && effectiveZoomRatio >= 0.72
+            ? [...ridershipResult.sectionFlows]
+                .filter((s) => s.maxLoadFactor >= 0.92)
+                .sort((a, b) => b.maxLoadFactor - a.maxLoadFactor)
+                .slice(0, 24)
+            : [];
+
+        const maxStationFlow = Math.max(
+          1,
+          ...ridershipResult.stationFlows.map((s) => s.totalFlow)
+        );
+        const visibleBubbles = showStationBubbles
+          ? [...ridershipResult.stationFlows]
+              .filter((s) => s.totalFlow > 0)
+              .sort((a, b) => b.totalFlow - a.totalFlow)
+              .slice(0, effectiveZoomRatio < 0.45 ? 140 : 320)
+          : [];
+
+        const focusStation = ridershipFocusStationId ? stationMap.get(ridershipFocusStationId) : undefined;
+
+        return (
+          <Group>
+            {/* 0a. 双侧断面热力图 / 流量带 */}
+            {showSectionBands &&
+              ridershipResult.sectionFlows.map((stat) => {
+                const sec = sectionMap.get(stat.sectionId);
+                if (!sec) return null;
+                const orderedPts = buildSectionOrderedPoints(sec, true);
+                if (orderedPts.length < 2) return null;
+
+                const normFwd = Math.sqrt(Math.max(0, stat.forwardVolume) / peakVol);
+                const normRev = Math.sqrt(Math.max(0, stat.reverseVolume) / peakVol);
+                const wFwd =
+                  ridershipOverlayMode === 'flow_band'
+                    ? (1.6 + normFwd * 10.2) * invScale
+                    : (2.2 + normFwd * 6.4) * invScale;
+                const wRev =
+                  ridershipOverlayMode === 'flow_band'
+                    ? (1.6 + normRev * 10.2) * invScale
+                    : (2.2 + normRev * 6.4) * invScale;
+
+                const gap = 1.4 * invScale;
+                const fwdFlat = offsetPolylineFlat(orderedPts, gap + wFwd * 0.5);
+                const revFlat = offsetPolylineFlat(orderedPts, -(gap + wRev * 0.5));
+                const fwdColor =
+                  ridershipOverlayMode === 'load_factor'
+                    ? getLoadFactorColor(stat.forwardLoadFactor, isDarkCanvas)
+                    : stat.lineColor;
+                const revColor =
+                  ridershipOverlayMode === 'load_factor'
+                    ? getLoadFactorColor(stat.reverseLoadFactor, isDarkCanvas)
+                    : stat.lineColor;
+
+                return (
+                  <React.Fragment key={`rid_sec_${stat.sectionId}`}>
+                    {stat.forwardVolume > 0 && fwdFlat.length >= 4 && (
+                      <>
+                        <KonvaLine
+                          points={fwdFlat}
+                          stroke={haloColor}
+                          strokeWidth={wFwd + 2.2 * invScale}
+                          lineCap="round"
+                          lineJoin="round"
+                          opacity={0.78}
+                          perfectDrawEnabled={false}
+                        />
+                        <KonvaLine
+                          points={fwdFlat}
+                          stroke={fwdColor}
+                          strokeWidth={wFwd}
+                          lineCap="round"
+                          lineJoin="round"
+                          opacity={0.92}
+                          perfectDrawEnabled={false}
+                        />
+                      </>
+                    )}
+                    {stat.reverseVolume > 0 && revFlat.length >= 4 && (
+                      <>
+                        <KonvaLine
+                          points={revFlat}
+                          stroke={haloColor}
+                          strokeWidth={wRev + 2.2 * invScale}
+                          lineCap="round"
+                          lineJoin="round"
+                          opacity={0.78}
+                          perfectDrawEnabled={false}
+                        />
+                        <KonvaLine
+                          points={revFlat}
+                          stroke={revColor}
+                          strokeWidth={wRev}
+                          lineCap="round"
+                          lineJoin="round"
+                          opacity={0.92}
+                          perfectDrawEnabled={false}
+                        />
+                      </>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+
+            {/* 0b. 高峰拥堵断面百分比胶囊标签（近景自动显示，不拥挤） */}
+            {hotLabels.map((stat) => {
+              const sec = sectionMap.get(stat.sectionId);
+              if (!sec) return null;
+              const orderedPts = buildSectionOrderedPoints(sec, true);
+              if (orderedPts.length < 2) return null;
+              const mid = interpolateAlongPts(orderedPts, 0.5);
+              const pct = Math.round(stat.maxLoadFactor * 100);
+              const bg = getLoadFactorColor(stat.maxLoadFactor, isDarkCanvas);
+              const pillW = 36 * invScale;
+              const pillH = 14 * invScale;
+              return (
+                <Group key={`rid_hot_${stat.sectionId}`} x={mid.x} y={mid.y}>
+                  <Rect
+                    x={-pillW / 2}
+                    y={-pillH / 2}
+                    width={pillW}
+                    height={pillH}
+                    cornerRadius={pillH / 2}
+                    fill={bg}
+                    stroke={isDarkCanvas ? '#0f172a' : '#ffffff'}
+                    strokeWidth={1.3 * invScale}
+                    opacity={0.95}
+                    perfectDrawEnabled={false}
+                  />
+                  <KonvaText
+                    x={-pillW / 2}
+                    y={-pillH / 2 + 2.2 * invScale}
+                    width={pillW}
+                    align="center"
+                    text={`${pct}%`}
+                    fontSize={9 * invScale}
+                    fontStyle="bold"
+                    fill="#ffffff"
+                    perfectDrawEnabled={false}
+                  />
+                </Group>
+              );
+            })}
+
+            {/* 0c. 车站客流 & 换乘双环气泡图 */}
+            {showStationBubbles &&
+              visibleBubbles.map((stStat) => {
+                const st = stationMap.get(stStat.stationId);
+                if (!st) return null;
+                const pt = getStationDisplayPoint(st);
+                const norm = Math.sqrt(stStat.totalFlow / maxStationFlow);
+                const outerR = (4.5 + norm * 19.5) * invScale;
+                const transferRatio =
+                  stStat.totalFlow > 0 ? Math.min(0.92, stStat.transfers / stStat.totalFlow) : 0;
+                const innerR = outerR * Math.sqrt(transferRatio);
+                const bubbleColor =
+                  norm >= 0.72
+                    ? isDarkCanvas
+                      ? '#fb7185'
+                      : '#e11d48'
+                    : norm >= 0.45
+                      ? isDarkCanvas
+                        ? '#fb923c'
+                        : '#ea580c'
+                      : isDarkCanvas
+                        ? '#38bdf8'
+                        : '#0284c7';
+
+                return (
+                  <Group key={`rid_bub_${stStat.stationId}`} x={pt.x} y={pt.y}>
+                    <Circle
+                      radius={outerR}
+                      fill={bubbleColor}
+                      opacity={0.26}
+                      stroke={bubbleColor}
+                      strokeWidth={1.6 * invScale}
+                      perfectDrawEnabled={false}
+                    />
+                    {stStat.transfers > 0 && innerR >= 2.2 * invScale && (
+                      <Circle
+                        radius={innerR}
+                        fill={isDarkCanvas ? '#a78bfa' : '#7c3aed'}
+                        opacity={0.44}
+                        stroke={isDarkCanvas ? '#ddd6fe' : '#6d28d9'}
+                        strokeWidth={1.2 * invScale}
+                        perfectDrawEnabled={false}
+                      />
+                    )}
+                  </Group>
+                );
+              })}
+
+            {/* 0d. 单站 Top 10 OD 期望飞线（点击任意站点即刻点亮） */}
+            {focusStation && focusOdLinks.length > 0 && (() => {
+              const pOrigin = getStationDisplayPoint(focusStation);
+              const maxShare = Math.max(0.01, focusOdLinks[0]?.share || 0.01);
+              return (
+                <Group>
+                  {focusOdLinks.map((od, idx) => {
+                    const destSt = stationMap.get(od.stationId);
+                    if (!destSt) return null;
+                    const pDest = getStationDisplayPoint(destSt);
+                    const arcPts = buildOdArcFlat(pOrigin, pDest);
+                    const weightNorm = od.share / maxShare;
+                    const strokeW = (1.8 + weightNorm * 4.2) * invScale;
+                    const arcColor =
+                      idx < 3
+                        ? isDarkCanvas
+                          ? '#f472b6'
+                          : '#db2777'
+                        : isDarkCanvas
+                          ? '#38bdf8'
+                          : '#2563eb';
+                    const pctLabel = `${Math.round(od.share * 100)}%`;
+
+                    return (
+                      <React.Fragment key={`rid_od_${od.stationId}`}>
+                        <KonvaLine
+                          points={arcPts}
+                          stroke={haloColor}
+                          strokeWidth={strokeW + 2.2 * invScale}
+                          lineCap="round"
+                          lineJoin="round"
+                          opacity={0.75}
+                          perfectDrawEnabled={false}
+                        />
+                        <KonvaLine
+                          points={arcPts}
+                          stroke={arcColor}
+                          strokeWidth={strokeW}
+                          lineCap="round"
+                          lineJoin="round"
+                          opacity={0.92}
+                          perfectDrawEnabled={false}
+                        />
+                        <Circle
+                          x={pDest.x}
+                          y={pDest.y}
+                          radius={(4.2 + weightNorm * 3.8) * invScale}
+                          fill={arcColor}
+                          stroke="#ffffff"
+                          strokeWidth={1.8 * invScale}
+                          perfectDrawEnabled={false}
+                        />
+                        {idx < 6 && (
+                          <Group x={pDest.x + 8 * invScale} y={pDest.y - 8 * invScale}>
+                            <Rect
+                              x={0}
+                              y={0}
+                              width={34 * invScale}
+                              height={14 * invScale}
+                              cornerRadius={7 * invScale}
+                              fill={arcColor}
+                              opacity={0.94}
+                              perfectDrawEnabled={false}
+                            />
+                            <KonvaText
+                              x={0}
+                              y={2.2 * invScale}
+                              width={34 * invScale}
+                              align="center"
+                              text={pctLabel}
+                              fontSize={9 * invScale}
+                              fontStyle="bold"
+                              fill="#ffffff"
+                              perfectDrawEnabled={false}
+                            />
+                          </Group>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                  {/* 出发聚焦站双圈光环 */}
+                  <Circle
+                    x={pOrigin.x}
+                    y={pOrigin.y}
+                    radius={17 * invScale}
+                    fill={isDarkCanvas ? 'rgba(244, 114, 182, 0.22)' : 'rgba(219, 39, 119, 0.16)'}
+                    stroke={isDarkCanvas ? '#f472b6' : '#db2777'}
+                    strokeWidth={2.8 * invScale}
+                    perfectDrawEnabled={false}
+                  />
+                  <Circle
+                    x={pOrigin.x}
+                    y={pOrigin.y}
+                    radius={6 * invScale}
+                    fill={isDarkCanvas ? '#f472b6' : '#db2777'}
+                    stroke="#ffffff"
+                    strokeWidth={2 * invScale}
+                    perfectDrawEnabled={false}
+                  />
+                </Group>
+              );
+            })()}
+          </Group>
+        );
+      })()}
+
       {/* 1. 所有异站跨线联络线（仅专业模式可见） */}
       {proOps.trackConnections
         .filter((conn) => conn.kind === 'inter_station_link')
@@ -156,8 +553,8 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
           );
         })}
 
-      {/* 2. 当前选中运行交路走廊高亮与停靠/越站节点 */}
-      {activePattern && activeValidation?.status === 'valid' && activeKinematics?.status === 'valid' && (
+      {/* 2. 当前选中运行交路走廊高亮与停靠/越站节点（开启客流热力叠层时退让，避免遮挡断面热力） */}
+      {!isRidershipActive && activePattern && activeValidation?.status === 'valid' && activeKinematics?.status === 'valid' && (
         <Group>
           {activePattern.routeSteps.map((step, idx) => {
             if (step.kind === 'section') {

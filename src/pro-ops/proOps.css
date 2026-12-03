@@ -1084,3 +1084,367 @@
 .pro-stype-dot.is-on {
   background: var(--color-success);
 }
+
+/* ==================== 客流预测（Ridership Phase 1）样式 ==================== */
+.pro-ridership-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pro-ridership-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pro-ridership-slider-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.pro-ridership-slider-row__head strong {
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pro-ridership-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--color-primary-600);
+  height: 16px;
+  cursor: pointer;
+}
+
+.pro-ridership-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pro-ridership-kpi {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pro-ridership-kpi__label {
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pro-ridership-kpi__val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.pro-ridership-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.pro-ridership-pill--danger {
+  background: rgba(225, 29, 72, 0.12);
+  color: #e11d48;
+}
+
+.pro-ridership-st-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.pro-ridership-st-stats > div {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+
+.pro-ridership-st-stats span {
+  font-size: 10px;
+  color: var(--color-text-muted);
+}
+
+.pro-ridership-st-stats strong {
+  font-size: 12px;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pro-ridership-subhead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  margin-top: 2px;
+}
+
+.pro-ridership-od-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pro-ridership-od-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  padding: 5px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease;
+}
+
+.pro-ridership-od-item:hover {
+  border-color: var(--color-primary-500);
+}
+
+.pro-ridership-od-item__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.pro-ridership-od-item__name {
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pro-ridership-od-item__meta {
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pro-ridership-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.pro-ridership-bar__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ec4899, #2563eb);
+}
+
+.pro-ridership-rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.pro-ridership-rank-row {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.pro-ridership-rank-row:hover {
+  border-color: var(--color-primary-500);
+}
+
+.pro-ridership-rank-row.is-active {
+  border-color: #db2777;
+  background: rgba(219, 39, 119, 0.06);
+}
+
+.pro-ridership-rank-row--static {
+  cursor: default;
+}
+
+.pro-ridership-rank-row--static:hover {
+  border-color: var(--color-border);
+}
+
+.pro-ridership-rank-row__main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pro-ridership-rank-row__title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pro-ridership-rank-row__sub {
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.pro-line-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pro-ridership-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pro-ridership-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--color-primary-600);
+  flex-shrink: 0;
+}
+
+.pro-ridership-num {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-text);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pro-ridership-advice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pro-ridership-advice {
+  border: 1px solid var(--color-border);
+  border-left-width: 3px;
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  padding: 7px 9px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pro-ridership-advice--critical {
+  border-left-color: #e11d48;
+}
+
+.pro-ridership-advice--warning {
+  border-left-color: #ea580c;
+}
+
+.pro-ridership-advice--info {
+  border-left-color: #0284c7;
+}
+
+.pro-ridership-advice__title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.pro-ridership-advice__detail {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+
+/* 画布浮层：客流满载率图例条 */
+.pro-ridership-legend-hud {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+  font-size: 11px;
+  color: var(--color-text);
+  max-width: calc(100% - 24px);
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.pro-ridership-legend-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.pro-ridership-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.pro-ridership-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}

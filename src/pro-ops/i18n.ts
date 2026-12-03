@@ -1,7 +1,10 @@
 import { DistanceSource } from './distance';
 import {
+  ProRidershipOverlayMode,
+  ProRidershipScenario,
   ProRollingStockCode,
   ProServiceCategory,
+  ProStationRole,
   ProStationType,
   ProTurnbackMode,
   ROLLING_STOCK_PRESETS,
@@ -155,4 +158,46 @@ export function localizeTrainBadgeCode(code: string, lang: ProLanguage): string 
   const mapped = BADGE_CODE_EN_MAP[code.trim()];
   if (mapped) return mapped;
   return code.slice(0, 3).toUpperCase();
+}
+
+const STATION_ROLE_ZH: Record<ProStationRole, string> = {
+  auto: '自动推断',
+  cbd: 'CBD 就业核心',
+  residential: '大型居住区',
+  hub: '对外交通枢纽',
+  commercial: '商圈文旅中心',
+  suburban: '郊区普通站'
+};
+
+const STATION_ROLE_EN: Record<ProStationRole, string> = {
+  auto: 'Auto-inferred',
+  cbd: 'CBD / Jobs Core',
+  residential: 'Residential Belt',
+  hub: 'Major Transit Hub',
+  commercial: 'Commercial / Leisure',
+  suburban: 'Suburban / Local'
+};
+
+export function getStationRoleLabel(role: ProStationRole, lang: ProLanguage): string {
+  return lang === 'en-US' ? STATION_ROLE_EN[role] : STATION_ROLE_ZH[role];
+}
+
+export function getRidershipScenarioLabel(scenario: ProRidershipScenario, lang: ProLanguage): string {
+  if (lang === 'en-US') {
+    return scenario === 'am_peak' ? 'AM Peak' : scenario === 'pm_peak' ? 'PM Peak' : 'Off-Peak';
+  }
+  return scenario === 'am_peak' ? '早高峰' : scenario === 'pm_peak' ? '晚高峰' : '全天平峰';
+}
+
+export function getRidershipOverlayLabel(mode: ProRidershipOverlayMode, lang: ProLanguage): string {
+  if (lang === 'en-US') {
+    if (mode === 'load_factor') return 'Load Factor';
+    if (mode === 'flow_band') return 'Flow Band';
+    if (mode === 'station_bubble') return 'Station Bubbles';
+    return 'Off';
+  }
+  if (mode === 'load_factor') return '满载率热力';
+  if (mode === 'flow_band') return '断面流量带';
+  if (mode === 'station_bubble') return '车站气泡';
+  return '关闭叠层';
 }

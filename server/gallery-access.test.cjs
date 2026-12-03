@@ -258,7 +258,8 @@ test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly
       proOps: {
         schemaVersion: 1,
         lineSpecs: { L1: { rollingStock: '6A', maxSpeedKmh: 120 } },
-        stationProfiles: { S1: { hasPassingTrack: true } },
+        stationProfiles: { S1: { hasPassingTrack: true, stationRole: 'cbd' } },
+        ridershipConfig: { scenario: 'pm_peak', demandMultiplier: 1.5, transferPenaltyMin: 6, logitBeta: 0.16, peakHourShare: 0.115 },
         servicePatterns: [
           {
             id: 'p1',
@@ -279,7 +280,10 @@ test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly
   assert.ok(populated.proOps);
   assert.equal(populated.proOps.servicePatterns.length, 1);
   assert.equal(populated.proOps.lineSpecs.L1.maxSpeedKmh, 120);
-  // 旧版越行站开关在归一化时迁移为 2 面 4 线待避站型
+  // 旧版越行站开关在归一化时迁移为 2 面 4 线待避站型，同时保留车站客流角色与客流预测配置
   assert.equal(populated.proOps.stationProfiles.S1.stationType, 'side_2p4t');
+  assert.equal(populated.proOps.stationProfiles.S1.stationRole, 'cbd');
   assert.equal(populated.proOps.stationProfiles.S1.hasPassingTrack, undefined);
+  assert.equal(populated.proOps.ridershipConfig.scenario, 'pm_peak');
+  assert.equal(populated.proOps.ridershipConfig.demandMultiplier, 1.5);
 });

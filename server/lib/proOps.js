@@ -8,6 +8,7 @@ const DEFAULT_SCALE_CONFIG = {
 
 const VALID_STOCKS = ['4B', '6B', '6A', '8A', '4D', '8D', 'custom'];
 const VALID_CATEGORIES = ['local', 'express', 'rapid', 'nonstop', 'short_turn', 'through'];
+const VALID_STATION_ROLES = ['auto', 'cbd', 'residential', 'hub', 'commercial', 'suburban'];
 
 // 与 src/pro-ops/types.ts STATION_TYPE_TEMPLATES 同步：站型 → 模板折返方式
 const STATION_TYPE_TURNBACK = {
@@ -158,6 +159,9 @@ function normalizeProOpsDocument(raw) {
       }
       if (typeof item.passSpeedLimitKmh === 'number' && Number.isFinite(item.passSpeedLimitKmh)) {
         prof.passSpeedLimitKmh = Math.round(clampNum(item.passSpeedLimitKmh, 80, 15, 350));
+      }
+      if (typeof item.stationRole === 'string' && VALID_STATION_ROLES.includes(item.stationRole) && item.stationRole !== 'auto') {
+        prof.stationRole = item.stationRole;
       }
       if (typeof item.productionWeight === 'number' && Number.isFinite(item.productionWeight)) {
         prof.productionWeight = Math.round(clampNum(item.productionWeight, 50, 0, 500));
@@ -399,6 +403,18 @@ function normalizeProOpsDocument(raw) {
     defaultMinHeadwaySec: Math.round(clampNum(rawTt.defaultMinHeadwaySec, 120, 45, 900))
   };
 
+  let ridershipConfig;
+  if (raw.ridershipConfig && typeof raw.ridershipConfig === 'object' && !Array.isArray(raw.ridershipConfig)) {
+    const rawR = raw.ridershipConfig;
+    ridershipConfig = {
+      scenario: rawR.scenario === 'pm_peak' || rawR.scenario === 'off_peak' ? rawR.scenario : 'am_peak',
+      demandMultiplier: Math.round(clampNum(rawR.demandMultiplier, 1.0, 0.2, 4.0) * 100) / 100,
+      transferPenaltyMin: Math.round(clampNum(rawR.transferPenaltyMin, 5.5, 2, 15) * 10) / 10,
+      logitBeta: Math.round(clampNum(rawR.logitBeta, 0.14, 0.05, 0.4) * 100) / 100,
+      peakHourShare: Math.round(clampNum(rawR.peakHourShare, 0.115, 0.06, 0.18) * 1000) / 1000
+    };
+  }
+
   return {
     schemaVersion: 1,
     scaleConfig,
@@ -408,7 +424,8 @@ function normalizeProOpsDocument(raw) {
     trackConnections,
     sharedTrackLinePairs,
     servicePatterns,
-    timetableConfig
+    timetableConfig,
+    ...(ridershipConfig ? { ridershipConfig } : {})
   };
 }
 

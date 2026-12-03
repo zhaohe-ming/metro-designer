@@ -92,6 +92,20 @@ describe('ProWorkspace i18n and unified Select controls', () => {
     // Unified Ant Design Select controls are mounted in sider and bottom dock
     expect(siderHost.querySelectorAll('.pro-antd-select').length).toBeGreaterThanOrEqual(1);
     expect(dockHost.querySelectorAll('.pro-antd-select').length).toBeGreaterThanOrEqual(1);
+
+    // Switch to Ridership (Flow) tab and verify English copy, floating legend HUD, and zero native <select>
+    const flowTabBtn = Array.from(siderHost.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Flow'
+    );
+    expect(flowTabBtn).toBeTruthy();
+    act(() => {
+      flowTabBtn!.click();
+    });
+    expect(siderHost.textContent).toContain('Forecast Scenario & Overlay');
+    expect(siderHost.textContent).toContain('Network KPIs');
+    expect(siderHost.textContent).toContain('Export CSV Report');
+    expect(stageHost.textContent).toContain('AM Peak');
+    expect(host.querySelectorAll('select')).toHaveLength(0);
   });
 
   test('defaults cleanly to Chinese copy when language is zh-CN', () => {

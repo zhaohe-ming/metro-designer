@@ -80,7 +80,8 @@ function snapshot(map, includeNotes) {
       Object.keys(normalized.stationProfiles).length > 0 ||
       Object.keys(normalized.sectionOverrides).length > 0 ||
       normalized.trackConnections.length > 0 ||
-      normalized.servicePatterns.length > 0;
+      normalized.servicePatterns.length > 0 ||
+      Boolean(normalized.ridershipConfig);
     if (hasData) proOps = normalized;
   }
   return { lines, stations, sections, mapSettings, ...(proOps ? { proOps } : {}) };
