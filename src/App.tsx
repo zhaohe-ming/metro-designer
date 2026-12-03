@@ -67,7 +67,6 @@ import {
   normalizeMapSettings,
   normalizeSections
 } from './types';
-import { generateLightCity } from './lib/lightCity';
 import BaseMapPicker from './components/BaseMapPicker';
 import type { VideoExportProgress } from './lib/recordVideo';
 import {
@@ -3904,27 +3903,29 @@ const App: React.FC = () => {
               language={language}
               onCancel={() => setLightCityPickerOpen(false)}
               onConfirm={(archetype: LightCityArchetype, seed: number, openSculptImmediately: boolean) => {
-                pushHistory();
-                const generated = generateLightCity({ archetype, seed, stations, language });
-                setMapSettings((prev) =>
-                  normalizeMapSettings({
-                    ...prev,
-                    baseMap: {
-                      ...prev.baseMap,
-                      mode: 'light-city',
-                      lightCity: {
-                        ...generated,
-                        opacity: prev.baseMap.lightCity?.opacity ?? 1,
-                        layerVisibility: prev.baseMap.lightCity?.layerVisibility || generated.layerVisibility
-                      }
-                    }
-                  })
-                );
                 setLightCityPickerOpen(false);
                 setSettingsVisible(false);
-                if (openSculptImmediately) {
-                  setOpenTerrainSculptSeq((s) => s + 1);
-                }
+                void import('./lib/lightCity').then(({ generateLightCity }) => {
+                  pushHistory();
+                  const generated = generateLightCity({ archetype, seed, stations, language });
+                  setMapSettings((prev) =>
+                    normalizeMapSettings({
+                      ...prev,
+                      baseMap: {
+                        ...prev.baseMap,
+                        mode: 'light-city',
+                        lightCity: {
+                          ...generated,
+                          opacity: prev.baseMap.lightCity?.opacity ?? 1,
+                          layerVisibility: prev.baseMap.lightCity?.layerVisibility || generated.layerVisibility
+                        }
+                      }
+                    })
+                  );
+                  if (openSculptImmediately) {
+                    setOpenTerrainSculptSeq((s) => s + 1);
+                  }
+                });
               }}
             />
           </React.Suspense>
@@ -4210,28 +4211,30 @@ const App: React.FC = () => {
                               onClick={() => {
                                 const cur = mapSettings.baseMap.lightCity;
                                 const arch = cur?.archetype && cur.archetype !== 'custom' ? cur.archetype : 'river';
-                                const fresh = generateLightCity({
-                                  archetype: arch,
-                                  seed: Math.floor(100000 + Math.random() * 899999),
-                                  stations,
-                                  language
-                                });
-                                pushHistory();
-                                setMapSettings((prev) =>
-                                  normalizeMapSettings({
-                                    ...prev,
-                                    baseMap: {
-                                      ...prev.baseMap,
-                                      mode: 'light-city',
-                                      lightCity: {
-                                        ...fresh,
-                                        opacity: prev.baseMap.lightCity?.opacity ?? 1,
-                                        layerVisibility:
-                                          prev.baseMap.lightCity?.layerVisibility || fresh.layerVisibility
+                                void import('./lib/lightCity').then(({ generateLightCity }) => {
+                                  const fresh = generateLightCity({
+                                    archetype: arch,
+                                    seed: Math.floor(100000 + Math.random() * 899999),
+                                    stations,
+                                    language
+                                  });
+                                  pushHistory();
+                                  setMapSettings((prev) =>
+                                    normalizeMapSettings({
+                                      ...prev,
+                                      baseMap: {
+                                        ...prev.baseMap,
+                                        mode: 'light-city',
+                                        lightCity: {
+                                          ...fresh,
+                                          opacity: prev.baseMap.lightCity?.opacity ?? 1,
+                                          layerVisibility:
+                                            prev.baseMap.lightCity?.layerVisibility || fresh.layerVisibility
+                                        }
                                       }
-                                    }
-                                  })
-                                );
+                                    })
+                                  );
+                                });
                               }}
                             >
                               {language === 'en-US' ? 'Shuffle' : '换一座城'}
@@ -4251,35 +4254,40 @@ const App: React.FC = () => {
                               { key: 'labels', zh: '片区水印名', en: 'District Labels' }
                             ] as const
                           ).map((item) => {
-                            const lc =
-                              mapSettings.baseMap.lightCity ||
-                              generateLightCity({ archetype: 'river', stations, language });
-                            const active = lc.layerVisibility[item.key];
+                            const active = mapSettings.baseMap.lightCity?.layerVisibility?.[item.key] ?? true;
                             return (
                               <button
                                 key={item.key}
                                 type="button"
                                 onClick={() => {
-                                  pushHistory();
-                                  setMapSettings((prev) => {
-                                    const baseLc =
-                                      prev.baseMap.lightCity ||
-                                      generateLightCity({ archetype: 'river', stations, language });
-                                    return normalizeMapSettings({
-                                      ...prev,
-                                      baseMap: {
-                                        ...prev.baseMap,
-                                        mode: 'light-city',
-                                        lightCity: {
-                                          ...baseLc,
-                                          layerVisibility: {
-                                            ...baseLc.layerVisibility,
-                                            [item.key]: !baseLc.layerVisibility[item.key]
+                                  const applyToggle = (fallbackLc?: MapSettings['baseMap']['lightCity']) => {
+                                    pushHistory();
+                                    setMapSettings((prev) => {
+                                      const baseLc = prev.baseMap.lightCity || fallbackLc;
+                                      if (!baseLc) return prev;
+                                      return normalizeMapSettings({
+                                        ...prev,
+                                        baseMap: {
+                                          ...prev.baseMap,
+                                          mode: 'light-city',
+                                          lightCity: {
+                                            ...baseLc,
+                                            layerVisibility: {
+                                              ...baseLc.layerVisibility,
+                                              [item.key]: !baseLc.layerVisibility[item.key]
+                                            }
                                           }
                                         }
-                                      }
+                                      });
                                     });
-                                  });
+                                  };
+                                  if (mapSettings.baseMap.lightCity) {
+                                    applyToggle();
+                                  } else {
+                                    void import('./lib/lightCity').then(({ generateLightCity }) => {
+                                      applyToggle(generateLightCity({ archetype: 'river', stations, language }));
+                                    });
+                                  }
                                 }}
                                 style={{
                                   padding: '4px 12px',
@@ -4311,22 +4319,30 @@ const App: React.FC = () => {
                             value={Math.round((mapSettings.baseMap.lightCity?.opacity ?? 1) * 100)}
                             onChange={(val) => {
                               beginSettingsInteraction();
-                              setMapSettings((prev) => {
-                                const baseLc =
-                                  prev.baseMap.lightCity ||
-                                  generateLightCity({ archetype: 'river', stations, language });
-                                return normalizeMapSettings({
-                                  ...prev,
-                                  baseMap: {
-                                    ...prev.baseMap,
-                                    mode: 'light-city',
-                                    lightCity: {
-                                      ...baseLc,
-                                      opacity: val / 100
+                              const applyOpacity = (fallbackLc?: MapSettings['baseMap']['lightCity']) => {
+                                setMapSettings((prev) => {
+                                  const baseLc = prev.baseMap.lightCity || fallbackLc;
+                                  if (!baseLc) return prev;
+                                  return normalizeMapSettings({
+                                    ...prev,
+                                    baseMap: {
+                                      ...prev.baseMap,
+                                      mode: 'light-city',
+                                      lightCity: {
+                                        ...baseLc,
+                                        opacity: val / 100
+                                      }
                                     }
-                                  }
+                                  });
                                 });
-                              });
+                              };
+                              if (mapSettings.baseMap.lightCity) {
+                                applyOpacity();
+                              } else {
+                                void import('./lib/lightCity').then(({ generateLightCity }) => {
+                                  applyOpacity(generateLightCity({ archetype: 'river', stations, language }));
+                                });
+                              }
                             }}
                             onChangeComplete={endSettingsInteraction}
                           />

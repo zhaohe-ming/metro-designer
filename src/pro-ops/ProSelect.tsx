@@ -39,15 +39,15 @@ const ProSelect: React.FC<ProSelectProps> = ({
   const resolvedValue =
     value === '' && placeholder && !hasEmptyOption ? undefined : value;
 
-  const classNames = ['pro-antd-select'];
-  if (compact) classNames.push('pro-antd-select--compact');
-  if (dock) classNames.push('pro-antd-select--dock');
+  const rootClassNames = ['pro-antd-select'];
+  if (compact) rootClassNames.push('pro-antd-select--compact');
+  if (dock) rootClassNames.push('pro-antd-select--dock');
 
   return (
     <Select
       size="small"
-      className={classNames.join(' ')}
-      popupClassName="pro-antd-select-dropdown"
+      className={rootClassNames.join(' ')}
+      classNames={{ popup: { root: 'pro-antd-select-dropdown' } }}
       popupMatchSelectWidth={false}
       value={resolvedValue}
       placeholder={placeholder}

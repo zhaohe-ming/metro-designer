@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Modal, message } from 'antd';
 import { isJunctionStation, Line, MapSettings, Section, Station } from '../types';
@@ -583,11 +583,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     [reconciledState.proOps.servicePatterns, selectedPatternId]
   );
 
-  // 客流预测求解器：仅在打开「客流」页签或开启画布热力叠层时按需运行（零后台开销）
+  // 客流预测求解器：仅在打开「客流」页签或开启画布热力叠层时按需运行（零后台开销）；
+  // 使用 useDeferredValue 原子化降级高开销重算，避免大线网滑块拖动/画笔涂抹阻塞主线程。
   const shouldComputeRidership = activeTab === 'ridership' || ridershipOverlayMode !== 'off';
-  const ridershipResult = useMemo(() => {
-    if (!shouldComputeRidership) return null;
-    return solveNetworkRidership({
+  const ridershipSolveInputs = useMemo(
+    () => ({
       graph,
       proOps: reconciledState.proOps,
       mapSettings,
@@ -595,17 +595,14 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       kinematicsMap,
       timetable: timetableResult,
       isGeoMode
-    });
-  }, [
-    shouldComputeRidership,
-    graph,
-    reconciledState.proOps,
-    mapSettings,
-    validations,
-    kinematicsMap,
-    timetableResult,
-    isGeoMode
-  ]);
+    }),
+    [graph, reconciledState.proOps, mapSettings, validations, kinematicsMap, timetableResult, isGeoMode]
+  );
+  const deferredRidershipInputs = useDeferredValue(ridershipSolveInputs);
+  const ridershipResult = useMemo(() => {
+    if (!shouldComputeRidership) return null;
+    return solveNetworkRidership(deferredRidershipInputs);
+  }, [shouldComputeRidership, deferredRidershipInputs]);
 
   useEffect(() => {
     if (ridershipFocusStationId && !stations.some((s) => s.id === ridershipFocusStationId)) {
@@ -4569,7 +4566,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         cancelText={isEn ? 'Cancel' : '取消'}
         onCancel={() => setShortTurnModalOpen(false)}
         onOk={handleConfirmShortTurn}
-        destroyOnClose
+        destroyOnHidden
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 8 }}>
           <div className="pro-field">
@@ -4633,7 +4630,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         onCancel={() => setThroughModalOpen(false)}
         onOk={handleConfirmThroughPattern}
         okButtonProps={{ disabled: throughDraftCheck.issues.length > 0 }}
-        destroyOnClose
+        destroyOnHidden
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 6 }}>
           <div className="pro-card__hint">
