@@ -72,7 +72,6 @@ import {
 } from '../types';
 import {
   drawLightCityToCanvas2D,
-  generateLightCity,
   getLightCityPalette,
   getLightCityWorldBounds,
   resolveLightCityPolygonIterations,
@@ -84,8 +83,8 @@ import {
   shouldFeatherLightCityEdges,
   snapTerrainDrawPoint,
   TerrainSnapResult
-} from '../lib/lightCity';
-import { LightCitySculptBar, TerrainTool } from './LightCityPanel';
+} from '../lib/lightCityCanvas';
+import { LightCitySculptBar, TerrainTool } from './LightCitySculptBar';
 import { getCityStylePreset } from '../stylePresets';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from '../lib/canvasTheme';
 import { planInterchange, buildCurvedArrowPath } from '../lib/interchange';
@@ -620,21 +619,28 @@ const Canvas: React.FC<CanvasProps> = ({
   const commitLightCityUpdate = useCallback(
     (updater: (current: LightCitySettings) => LightCitySettings, recordHistory = true) => {
       if (!onMapSettingsChange) return;
-      if (recordHistory) onBeginInteraction?.();
-      const baseCurrent: LightCitySettings =
-        latestMapSettingsRef.current.baseMap.lightCity ||
-        generateLightCity({ archetype: 'river', stations, language });
-      const nextLc = updater(baseCurrent);
-      onMapSettingsChange(
-        normalizeMapSettings({
-          ...latestMapSettingsRef.current,
-          baseMap: {
-            ...latestMapSettingsRef.current.baseMap,
-            mode: 'light-city',
-            lightCity: nextLc
-          }
-        })
-      );
+      const applyWithBase = (baseCurrent: LightCitySettings) => {
+        if (recordHistory) onBeginInteraction?.();
+        const nextLc = updater(baseCurrent);
+        onMapSettingsChange(
+          normalizeMapSettings({
+            ...latestMapSettingsRef.current,
+            baseMap: {
+              ...latestMapSettingsRef.current.baseMap,
+              mode: 'light-city',
+              lightCity: nextLc
+            }
+          })
+        );
+      };
+      const existing = latestMapSettingsRef.current.baseMap.lightCity;
+      if (existing) {
+        applyWithBase(existing);
+      } else {
+        void import('../lib/lightCityGenerator').then(({ generateLightCity }) => {
+          applyWithBase(generateLightCity({ archetype: 'river', stations, language }));
+        });
+      }
     },
     [language, onBeginInteraction, onMapSettingsChange, stations]
   );
@@ -729,14 +735,16 @@ const Canvas: React.FC<CanvasProps> = ({
   const handleRerollLightCity = useCallback(() => {
     const currentArch = lightCity?.archetype && lightCity.archetype !== 'custom' ? lightCity.archetype : 'river';
     const nextSeed = Math.floor(100000 + Math.random() * 899999);
-    const fresh = generateLightCity({ archetype: currentArch, seed: nextSeed, stations, language });
-    commitLightCityUpdate((cur) => ({
-      ...fresh,
-      opacity: cur.opacity,
-      layerVisibility: cur.layerVisibility
-    }));
-    setSelectedTerrainFeatureId(null);
-    setTerrainDraftPoints([]);
+    void import('../lib/lightCityGenerator').then(({ generateLightCity }) => {
+      const fresh = generateLightCity({ archetype: currentArch, seed: nextSeed, stations, language });
+      commitLightCityUpdate((cur) => ({
+        ...fresh,
+        opacity: cur.opacity,
+        layerVisibility: cur.layerVisibility
+      }));
+      setSelectedTerrainFeatureId(null);
+      setTerrainDraftPoints([]);
+    });
   }, [commitLightCityUpdate, language, lightCity?.archetype, stations]);
 
   // O(1) 主键与拓扑缓存表
@@ -1535,26 +1543,28 @@ const Canvas: React.FC<CanvasProps> = ({
         onMapSettingsChange
       ) {
         const curLc = mapSettings.baseMap.lightCity;
-        const alignedLc = generateLightCity({
-          archetype: curLc.archetype,
-          seed: curLc.seed,
-          stations: nextStationsPreview,
-          language
-        });
-        onMapSettingsChange(
-          normalizeMapSettings({
-            ...mapSettings,
-            baseMap: {
-              ...mapSettings.baseMap,
-              mode: 'light-city',
-              lightCity: {
-                ...alignedLc,
-                opacity: curLc.opacity,
-                layerVisibility: curLc.layerVisibility
+        void import('../lib/lightCityGenerator').then(({ generateLightCity }) => {
+          const alignedLc = generateLightCity({
+            archetype: curLc.archetype,
+            seed: curLc.seed,
+            stations: nextStationsPreview,
+            language
+          });
+          onMapSettingsChange(
+            normalizeMapSettings({
+              ...latestMapSettingsRef.current,
+              baseMap: {
+                ...latestMapSettingsRef.current.baseMap,
+                mode: 'light-city',
+                lightCity: {
+                  ...alignedLc,
+                  opacity: curLc.opacity,
+                  layerVisibility: curLc.layerVisibility
+                }
               }
-            }
-          })
-        );
+            })
+          );
+        });
       }
 
       const nextScale =

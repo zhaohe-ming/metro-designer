@@ -77,11 +77,6 @@ import {
   removeStationFromLine,
   reorderLineStations
 } from './lib/graphOps';
-import {
-  applyNetworkOperations,
-  buildCompactAIMapState,
-  summarizeAIOperation
-} from './lib/networkEngine';
 import { computeNetworkParallelLayout, moveLineInParallelOrder } from './lib/offsetPath';
 import { DocumentSession } from './lib/documentSession';
 import {
@@ -2293,15 +2288,33 @@ const App: React.FC = () => {
     }
   };
 
-  // 把 AI 或 CLI 返回的 operations 列表通过统一底座 networkEngine 原子应用（一次撤销单位）。
-  const applyAIOperations = (operations: AIOperation[], recordHistory = true) => {
+  type NetworkEngineModule = typeof import('./lib/networkEngine');
+  const networkEngineRef = useRef<NetworkEngineModule | null>(null);
+  const loadNetworkEngine = useCallback(async (): Promise<NetworkEngineModule> => {
+    if (!networkEngineRef.current) {
+      networkEngineRef.current = await import('./lib/networkEngine');
+    }
+    return networkEngineRef.current;
+  }, []);
+
+  useEffect(() => {
+    if (aiModalOpen && !networkEngineRef.current) {
+      void loadNetworkEngine();
+    }
+  }, [aiModalOpen, loadNetworkEngine]);
+
+  const applyLoadedNetworkOps = (
+    engine: NetworkEngineModule,
+    operations: AIOperation[],
+    recordHistory: boolean
+  ): number => {
     if (!operations.length) return 0;
     if (recordHistory) pushHistory();
     const viewportCenter = {
       x: stageRef.current?.width?.() ? stageRef.current.width() / 2 : 540,
       y: stageRef.current?.height?.() ? stageRef.current.height() / 2 : 360
     };
-    const next = applyNetworkOperations(
+    const next = engine.applyNetworkOperations(
       {
         lines: linesRef.current,
         stations: stationsRef.current,
@@ -2320,7 +2333,7 @@ const App: React.FC = () => {
     setLines(next.lines);
     setStations(next.stations);
     setSections(next.sections);
-    if (next.mapSettings !== mapSettings) {
+    if (next.mapSettings !== mapSettingsRef.current || next.mapSettings !== mapSettings) {
       setMapSettings(next.mapSettings);
     }
     if (next.currentLineId !== currentLineId) {
@@ -2329,8 +2342,21 @@ const App: React.FC = () => {
     return next.applied;
   };
 
-  const summarizeOperation = (op: AIOperation): string =>
-    summarizeAIOperation(op, linesRef.current, stationsRef.current);
+  // 把 AI 或 CLI 返回的 operations 列表通过统一底座 networkEngine 原子应用（一次撤销单位）。
+  const applyAIOperations = (operations: AIOperation[], recordHistory = true) => {
+    if (!operations.length) return 0;
+    if (networkEngineRef.current) {
+      return applyLoadedNetworkOps(networkEngineRef.current, operations, recordHistory);
+    }
+    void loadNetworkEngine().then((engine) => applyLoadedNetworkOps(engine, operations, recordHistory));
+    return operations.length;
+  };
+
+  const applyAIOperationsAsync = async (operations: AIOperation[], recordHistory = true) => {
+    if (!operations.length) return 0;
+    const engine = await loadNetworkEngine();
+    return applyLoadedNetworkOps(engine, operations, recordHistory);
+  };
 
   // 让 AI 分析意图（多轮 + 流式）：注入紧凑空间坐标、换乘/默认站标记与轻城市河流片区摘要。
   const handleAiAnalyzeStream = async (
@@ -2340,7 +2366,8 @@ const App: React.FC = () => {
   ) => {
     setAiBusy(true);
     try {
-      const mapState = buildCompactAIMapState({
+      const engine = await loadNetworkEngine();
+      const mapState = engine.buildCompactAIMapState({
         lines: linesRef.current,
         stations: stationsRef.current,
         sections: sectionsRef.current,
@@ -2350,7 +2377,9 @@ const App: React.FC = () => {
       return {
         explanation: result.explanation || '',
         operations: result.operations || [],
-        summaries: (result.operations || []).map(summarizeOperation),
+        summaries: (result.operations || []).map((op) =>
+          engine.summarizeAIOperation(op, linesRef.current, stationsRef.current)
+        ),
         skippedCount: result.skipped?.length || 0
       };
     } finally {
@@ -2488,10 +2517,10 @@ const App: React.FC = () => {
     return true;
   };
 
-  const executeSingleCommand = (
+  const executeSingleCommand = async (
     resolved: ResolvedCommand,
     recordHistory: boolean
-  ): CommandSubmitResult => {
+  ): Promise<CommandSubmitResult> => {
     switch (resolved.kind) {
       case 'error':
         return {
@@ -2515,7 +2544,7 @@ const App: React.FC = () => {
             '快捷命令（免引号，支持 ; 批量）：line 1号线 red 西站 东站 · loop 4号线 purple 站1..站4 · branch 1号线 from 科技园 新站 · close · extend · insert · merge · swap · city river|bay|shuffle · waypoints hide|show · ai 自然语言规划'
         };
       case 'ops':
-        applyAIOperations(resolved.ops, recordHistory);
+        await applyAIOperationsAsync(resolved.ops, recordHistory);
         return { ok: true, message: resolved.summary };
       case 'effect': {
         const e = resolved.effect;
@@ -2655,7 +2684,7 @@ const App: React.FC = () => {
   );
 
   // 命令栏入口：支持单条指令或用 `;` / 换行分隔的批量指令流（整批共享一次撤销记录）
-  const runCommand = (input: string): CommandSubmitResult => {
+  const runCommand = async (input: string): Promise<CommandSubmitResult> => {
     const trimmed = input.trim();
     if (!trimmed) return { ok: false, message: '请输入命令' };
 
@@ -2724,7 +2753,7 @@ const App: React.FC = () => {
         pushHistory();
         historyRecorded = true;
       }
-      const res = executeSingleCommand(resolved, false);
+      const res = await executeSingleCommand(resolved, false);
       if (!res.ok) {
         return {
           ok: false,
@@ -3905,7 +3934,7 @@ const App: React.FC = () => {
               onConfirm={(archetype: LightCityArchetype, seed: number, openSculptImmediately: boolean) => {
                 setLightCityPickerOpen(false);
                 setSettingsVisible(false);
-                void import('./lib/lightCity').then(({ generateLightCity }) => {
+                void import('./lib/lightCityGenerator').then(({ generateLightCity }) => {
                   pushHistory();
                   const generated = generateLightCity({ archetype, seed, stations, language });
                   setMapSettings((prev) =>
@@ -4211,7 +4240,7 @@ const App: React.FC = () => {
                               onClick={() => {
                                 const cur = mapSettings.baseMap.lightCity;
                                 const arch = cur?.archetype && cur.archetype !== 'custom' ? cur.archetype : 'river';
-                                void import('./lib/lightCity').then(({ generateLightCity }) => {
+                                void import('./lib/lightCityGenerator').then(({ generateLightCity }) => {
                                   const fresh = generateLightCity({
                                     archetype: arch,
                                     seed: Math.floor(100000 + Math.random() * 899999),
@@ -4284,7 +4313,7 @@ const App: React.FC = () => {
                                   if (mapSettings.baseMap.lightCity) {
                                     applyToggle();
                                   } else {
-                                    void import('./lib/lightCity').then(({ generateLightCity }) => {
+                                    void import('./lib/lightCityGenerator').then(({ generateLightCity }) => {
                                       applyToggle(generateLightCity({ archetype: 'river', stations, language }));
                                     });
                                   }
@@ -4339,7 +4368,7 @@ const App: React.FC = () => {
                               if (mapSettings.baseMap.lightCity) {
                                 applyOpacity();
                               } else {
-                                void import('./lib/lightCity').then(({ generateLightCity }) => {
+                                void import('./lib/lightCityGenerator').then(({ generateLightCity }) => {
                                   applyOpacity(generateLightCity({ archetype: 'river', stations, language }));
                                 });
                               }

@@ -22,7 +22,7 @@ import {
 } from '../types';
 import { getCityStylePreset } from '../stylePresets';
 import { planInterchange, degToRad, fillCurvedArrowCanvas2d } from './interchange';
-import { drawLightCityToCanvas2D, getLightCityPalette } from './lightCity';
+import { drawLightCityToCanvas2D, getLightCityPalette } from './lightCityCanvas';
 import { computeNetworkParallelLayout } from './offsetPath';
 import {
   buildVideoRouteGeometry,

@@ -7,7 +7,8 @@ import { getCityStylePreset } from '../stylePresets';
 import { buildCurvedArrowPath, planInterchange } from './interchange';
 import { buildSectionRenderGeometry, computeNetworkParallelLayout } from './offsetPath';
 import { deriveLineTopology } from './graphOps';
-import { buildLightCitySvgLayer, getLightCityPalette } from './lightCity';
+import { getLightCityPalette } from './lightCityCanvas';
+import { buildLightCitySvgLayer } from './lightCitySvg';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from './canvasTheme';
 
 function escapeXml(raw: string): string {

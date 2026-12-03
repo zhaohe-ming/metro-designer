@@ -13,7 +13,7 @@ export interface CommandSubmitResult {
 }
 
 interface CommandBarProps {
-  onSubmit: (input: string) => CommandSubmitResult;
+  onSubmit: (input: string) => CommandSubmitResult | Promise<CommandSubmitResult>;
   onAskAI?: (prompt: string) => void;
   lines?: Pick<Line, 'id' | 'name' | 'color' | 'stationIds'>[];
   stations?: Pick<Station, 'id' | 'name' | 'x' | 'y'>[];
@@ -126,10 +126,10 @@ const CommandBar: React.FC<CommandBarProps> = ({
     inputRef?.current?.focus();
   };
 
-  const submit = () => {
+  const submit = async () => {
     const text = input.trim();
     if (!text) return;
-    const result = onSubmit(text);
+    const result = await onSubmit(text);
     setFeedback(result);
     setHistory((prev) => (prev[prev.length - 1] === text ? prev : [...prev, text]).slice(-50));
     setHistIdx(null);
