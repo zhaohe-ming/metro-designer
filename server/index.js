@@ -14,6 +14,7 @@ const { DEFAULT_MAP_SETTINGS } = require('./lib/mapSettings');
 const { createStorage } = require('./lib/storage');
 const { resolveGalleryAdmins } = require('./lib/galleryAccess');
 const { createMembershipService } = require('./lib/membership');
+const { createEmailSendGuard, createAiUsageStore } = require('./lib/abuseGuard');
 const registerAuthRoutes = require('./routes/auth');
 const registerAiRoutes = require('./routes/ai');
 const registerMapRoutes = require('./routes/maps');
@@ -334,8 +335,12 @@ const amapLimiter = buildLimiter({
   max: 60,
   keyGenerator: (req) => req.userId || clientKey(req)
 });
-// 全局兜底：每个 IP 每 5 分钟最多 300 次。
-const globalLimiter = buildLimiter({ windowMs: 5 * 60 * 1000, max: 300 });
+// 全局兜底：每个 IP 每 5 分钟最多 300 次（跳过独立受 tileLimiter 管控的开源地图瓦片路由，避免缩放地图误伤限流）
+const globalLimiter = buildLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 300,
+  skip: (req) => req.path.startsWith('/api/basemap/tile/')
+});
 // 跨设备验证轮询：前端每 5 秒查一次"我这个会话验证好了没"，所以 1 分钟里有上限 12 次正常请求。
 // 设 60/min/IP 给点裕量；触发限流照样记 violation。
 const pollLimiter = buildLimiter({ windowMs: 60 * 1000, max: 60 });
@@ -346,15 +351,30 @@ const aiLimiter = buildLimiter({
   max: 30,
   keyGenerator: (req) => req.userId || clientKey(req)
 });
+// 邀请码核验与兑换防暴力猜码：10 次 / 15 分钟 / (用户 + IP)
+const inviteLimiter = buildLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => `${req.userId || ''}:${clientKey(req)}`
+});
+// 云端地图写操作频控：60 次 / 5 分钟 / 用户，防止恶意灌库
+const mapWriteLimiter = buildLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => req.userId || clientKey(req)
+});
+const emailSendGuard = createEmailSendGuard();
+const aiUsageStore = createAiUsageStore({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb });
 
 // 顺序：requestId → 拉黑检查 → 全局兜底限流 → 业务路由
 app.use(banCheck);
 app.use(globalLimiter);
 
-// 每 30 分钟跑一次清理（删过期 ban + 7 天前的 violation）
+// 每 30 分钟跑一次清理（删过期 ban + 7 天前的 violation + 过期 AI 日用量）
 setInterval(() => {
   storage.cleanupExpired().catch(() => {});
   storage.cleanupExpiredEmailTokens().catch(() => {});
+  aiUsageStore.cleanupOldUsage().catch(() => {});
 }, 30 * 60 * 1000).unref();
 
 app.get('/api/health', asyncHandler(async (_req, res) => {
@@ -494,7 +514,8 @@ registerAuthRoutes(app, {
   signLoginToken,
   signUpgradeToken,
   EMAIL_TOKEN_TTL_MS,
-  MAX_AVATAR_LENGTH
+  MAX_AVATAR_LENGTH,
+  emailSendGuard
 });
 
 const aiService = registerAiRoutes(app, {
@@ -503,7 +524,8 @@ const aiService = registerAiRoutes(app, {
   asyncHandler,
   clientKey,
   JWT_SECRET,
-  membership
+  membership,
+  aiUsageStore
 });
 
 const galleryService = require('./lib/galleryRoutes')(app, {
@@ -522,7 +544,8 @@ registerMapRoutes(app, {
   asyncHandler,
   storage,
   galleryService,
-  membership
+  membership,
+  mapWriteLimiter
 });
 
 registerMembershipRoutes(app, {
@@ -531,7 +554,10 @@ registerMembershipRoutes(app, {
   storage,
   membership,
   getAiQuotaSnapshot: aiService?.getAiQuotaSnapshot,
-  countUserPublicGalleryWorks: galleryService?.countUserPublicWorks
+  countUserPublicGalleryWorks: galleryService?.countUserPublicWorks,
+  inviteLimiter,
+  escalateViolation,
+  clientKey
 });
 
 app.use((error, req, res, _next) => {

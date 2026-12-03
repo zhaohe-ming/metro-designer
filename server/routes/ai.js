@@ -1,53 +1,82 @@
 const jwt = require('jsonwebtoken');
 
 module.exports = function registerAiRoutes(app, ctx) {
-  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership } = ctx;
+  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership, aiUsageStore } = ctx;
 
-  // ── AI 接入（支持官方每日免费额度 + 用户本地自填 API Key 安全透传）──────────
+  // ── AI 接入（支持官方每日免费额度 + 持久化 + 单 IP 硬顶 + 用户本地自填 API Key 安全透传）──
   const AI_DAILY_EDIT_LIMIT = Math.max(1, Number(process.env.AI_DAILY_EDIT_LIMIT) || 20);
   const AI_DAILY_TRANSLATE_LIMIT = Math.max(1, Number(process.env.AI_DAILY_TRANSLATE_LIMIT) || 80);
-  const aiDailyUsageMap = new Map(); // `${utc8Date}:${kind}:${userKey}` -> count
+  const AI_DAILY_IP_EDIT_CAP = Math.max(10, Number(process.env.AI_DAILY_IP_EDIT_CAP) || 35);
+  const AI_DAILY_IP_TRANSLATE_CAP = Math.max(30, Number(process.env.AI_DAILY_IP_TRANSLATE_CAP) || 140);
+  const fallbackDailyUsageMap = new Map(); // 无 aiUsageStore 时的内存回退
 
   function currentUtc8DateKey() {
     return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   }
 
   function pruneAiUsageIfNeeded(today) {
-    if (aiDailyUsageMap.size < 2000) return;
-    for (const key of aiDailyUsageMap.keys()) {
-      if (!key.startsWith(today)) aiDailyUsageMap.delete(key);
+    if (fallbackDailyUsageMap.size < 2000) return;
+    for (const key of fallbackDailyUsageMap.keys()) {
+      if (!key.startsWith(today)) fallbackDailyUsageMap.delete(key);
     }
   }
 
-  async function resolveUserAiLimits(userId) {
+  async function resolveUserAiPolicy(userId) {
     if (userId && membership) {
       try {
         const m = await membership.resolveUserContext(userId);
-        if (m.active) {
-          return {
-            edit: m.limits.aiDailyEditLimit,
-            translate: m.limits.aiDailyTranslateLimit
-          };
-        }
+        return {
+          edit: m.active ? m.limits.aiDailyEditLimit : AI_DAILY_EDIT_LIMIT,
+          translate: m.active ? m.limits.aiDailyTranslateLimit : AI_DAILY_TRANSLATE_LIMIT,
+          isAdmin: Boolean(m.isAdmin)
+        };
       } catch {
         /* 会员服务查询异常时优雅回退默认限额，绝不阻断主功能 */
       }
     }
-    return { edit: AI_DAILY_EDIT_LIMIT, translate: AI_DAILY_TRANSLATE_LIMIT };
+    return { edit: AI_DAILY_EDIT_LIMIT, translate: AI_DAILY_TRANSLATE_LIMIT, isAdmin: false };
   }
 
-  function getAiQuotaRemaining(kind, userKey, limitOverride) {
+  async function readSubjectUsage(kind, subjectKey) {
+    if (!subjectKey) return 0;
+    if (aiUsageStore) {
+      try {
+        return await aiUsageStore.getUsed(kind, subjectKey);
+      } catch {
+        /* DB 短暂抖动时优雅回退内存计数 */
+      }
+    }
+    const today = currentUtc8DateKey();
+    return fallbackDailyUsageMap.get(`${today}:${kind}:${subjectKey}`) || 0;
+  }
+
+  async function getAiQuotaRemaining(kind, userKey, limitOverride) {
     const fallback = kind === 'translate' ? AI_DAILY_TRANSLATE_LIMIT : AI_DAILY_EDIT_LIMIT;
     const limit = Number.isFinite(Number(limitOverride)) && Number(limitOverride) > 0 ? Number(limitOverride) : fallback;
     if (!userKey) return { limit, used: 0, remaining: limit };
-    const today = currentUtc8DateKey();
-    const used = aiDailyUsageMap.get(`${today}:${kind}:${userKey}`) || 0;
+    const used = await readSubjectUsage(kind, userKey);
     return { limit, used, remaining: Math.max(0, limit - used) };
   }
 
-  function getAiQuotaSnapshot(userId, limits) {
-    const editQ = getAiQuotaRemaining('edit', userId, limits?.aiDailyEditLimit);
-    const transQ = getAiQuotaRemaining('translate', userId, limits?.aiDailyTranslateLimit);
+  async function checkIpDailyCap(kind, ipKey, isAdmin) {
+    if (isAdmin || !ipKey) return { ok: true };
+    const cap = kind === 'translate' ? AI_DAILY_IP_TRANSLATE_CAP : AI_DAILY_IP_EDIT_CAP;
+    const used = await readSubjectUsage(kind, ipKey);
+    if (used >= cap) {
+      return {
+        ok: false,
+        cap,
+        message: `当前网络环境今日官方 AI 体验额度已达上限（${cap} 次），请在「API 设置」填入自有 API Key 继续无限使用`
+      };
+    }
+    return { ok: true, cap, remaining: Math.max(0, cap - used) };
+  }
+
+  async function getAiQuotaSnapshot(userId, limits) {
+    const [editQ, transQ] = await Promise.all([
+      getAiQuotaRemaining('edit', userId, limits?.aiDailyEditLimit),
+      getAiQuotaRemaining('translate', userId, limits?.aiDailyTranslateLimit)
+    ]);
     return {
       editLimit: editQ.limit,
       editRemaining: editQ.remaining,
@@ -56,12 +85,22 @@ module.exports = function registerAiRoutes(app, ctx) {
     };
   }
 
-  function consumeAiQuota(kind, userKey) {
-    if (!userKey) return;
-    const today = currentUtc8DateKey();
-    pruneAiUsageIfNeeded(today);
-    const k = `${today}:${kind}:${userKey}`;
-    aiDailyUsageMap.set(k, (aiDailyUsageMap.get(k) || 0) + 1);
+  async function consumeAiQuota(kind, userKey, ipKey) {
+    const keys = [userKey, ipKey && ipKey !== userKey ? ipKey : null].filter(Boolean);
+    for (const subject of keys) {
+      if (aiUsageStore) {
+        try {
+          await aiUsageStore.increment(kind, subject);
+          continue;
+        } catch {
+          /* fallback to memory */
+        }
+      }
+      const today = currentUtc8DateKey();
+      pruneAiUsageIfNeeded(today);
+      const k = `${today}:${kind}:${subject}`;
+      fallbackDailyUsageMap.set(k, (fallbackDailyUsageMap.get(k) || 0) + 1);
+    }
   }
 
   function readCustomAiHeaders(req) {
@@ -113,9 +152,11 @@ module.exports = function registerAiRoutes(app, ctx) {
   app.get('/api/ai/status', asyncHandler(async (req, res) => {
     const authUid = tryReadOptionalUserId(req);
     const uid = authUid || `ip:${clientKey(req)}`;
-    const limits = await resolveUserAiLimits(authUid);
-    const editQ = getAiQuotaRemaining('edit', uid, limits.edit);
-    const transQ = getAiQuotaRemaining('translate', uid, limits.translate);
+    const policy = await resolveUserAiPolicy(authUid);
+    const [editQ, transQ] = await Promise.all([
+      getAiQuotaRemaining('edit', uid, policy.edit),
+      getAiQuotaRemaining('translate', uid, policy.translate)
+    ]);
     res.json({
       officialAvailable: ai.hasKey(),
       defaultModel: ai.DEEPSEEK_MODEL,
@@ -162,7 +203,8 @@ module.exports = function registerAiRoutes(app, ctx) {
     if (name.length > 64) return res.status(400).json({ message: '站名过长' });
 
     const customConfig = readCustomAiHeaders(req);
-    const quotaKey = req.userId || `ip:${clientKey(req)}`;
+    const ipKey = `ip:${clientKey(req)}`;
+    const quotaKey = req.userId || ipKey;
 
     if (!customConfig) {
       if (!ai.hasKey()) {
@@ -171,8 +213,8 @@ module.exports = function registerAiRoutes(app, ctx) {
           message: '平台暂未配置官方 AI 密钥，请在 AI 助手「API 设置」中填入自有 API Key'
         });
       }
-      const limits = await resolveUserAiLimits(req.userId);
-      const q = getAiQuotaRemaining('translate', quotaKey, limits.translate);
+      const policy = await resolveUserAiPolicy(req.userId);
+      const q = await getAiQuotaRemaining('translate', quotaKey, policy.translate);
       res.setHeader('X-AI-Quota-Limit', String(q.limit));
       res.setHeader('X-AI-Quota-Remaining', String(q.remaining));
       if (q.remaining <= 0) {
@@ -180,6 +222,10 @@ module.exports = function registerAiRoutes(app, ctx) {
           code: 'AI_QUOTA_EXCEEDED',
           message: `今日官方站名翻译额度（${q.limit} 次）已用完，可在 AI 助手「API 设置」填入自有 API Key 继续无限使用`
         });
+      }
+      const ipCheck = await checkIpDailyCap('translate', ipKey, policy.isAdmin);
+      if (!ipCheck.ok) {
+        return res.status(429).json({ code: 'AI_IP_QUOTA_EXCEEDED', message: ipCheck.message });
       }
     }
 
@@ -209,7 +255,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       return res.status(status).json({ message: result.message || `翻译失败（${result.reason}），请稍后重试` });
     }
     if (!customConfig) {
-      consumeAiQuota('translate', quotaKey);
+      await consumeAiQuota('translate', quotaKey, ipKey);
     }
     const choice = result.data?.choices?.[0]?.message?.content || '';
     // 防御性裁剪：模型偶尔会回带引号 / 多行的输出
@@ -715,7 +761,8 @@ module.exports = function registerAiRoutes(app, ctx) {
     }
 
     const customConfig = readCustomAiHeaders(req);
-    const quotaKey = req.userId || `ip:${clientKey(req)}`;
+    const ipKey = `ip:${clientKey(req)}`;
+    const quotaKey = req.userId || ipKey;
     let editLimit = AI_DAILY_EDIT_LIMIT;
 
     if (!customConfig) {
@@ -726,15 +773,23 @@ module.exports = function registerAiRoutes(app, ctx) {
           status: 503
         };
       }
-      const limits = await resolveUserAiLimits(req.userId);
-      editLimit = limits.edit;
-      const q = getAiQuotaRemaining('edit', quotaKey, editLimit);
+      const policy = await resolveUserAiPolicy(req.userId);
+      editLimit = policy.edit;
+      const q = await getAiQuotaRemaining('edit', quotaKey, editLimit);
       if (q.remaining <= 0) {
         return {
           error: `今日官方 AI 规划额度（${q.limit} 次）已用完，点击右上角「API 设置」填入自有 API Key 即可无限畅享`,
           code: 'AI_QUOTA_EXCEEDED',
           status: 429,
           quota: q
+        };
+      }
+      const ipCheck = await checkIpDailyCap('edit', ipKey, policy.isAdmin);
+      if (!ipCheck.ok) {
+        return {
+          error: ipCheck.message,
+          code: 'AI_IP_QUOTA_EXCEEDED',
+          status: 429
         };
       }
     } else {
@@ -797,7 +852,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       ...history.map((m) => ({ role: m.role, content: m.content }))
     ];
 
-    return { llmMessages, lineIds, stationIds, customConfig, quotaKey, editLimit };
+    return { llmMessages, lineIds, stationIds, customConfig, quotaKey, ipKey, editLimit };
   }
 
   // 把 tool calls（可能来自一次性 message.tool_calls，也可能来自流式累加的 {name,arguments}）
@@ -847,8 +902,8 @@ module.exports = function registerAiRoutes(app, ctx) {
       return res.status(502).json({ message: result.message || `AI 调用失败（${result.reason}），请稍后重试` });
     }
     if (!prepared.customConfig) {
-      consumeAiQuota('edit', prepared.quotaKey);
-      const q = getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit);
+      await consumeAiQuota('edit', prepared.quotaKey, prepared.ipKey);
+      const q = await getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit);
       res.setHeader('X-AI-Quota-Limit', String(q.limit));
       res.setHeader('X-AI-Quota-Remaining', String(q.remaining));
     }
@@ -902,8 +957,8 @@ module.exports = function registerAiRoutes(app, ctx) {
     }
     let quotaRemaining;
     if (!prepared.customConfig) {
-      consumeAiQuota('edit', prepared.quotaKey);
-      quotaRemaining = getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit).remaining;
+      await consumeAiQuota('edit', prepared.quotaKey, prepared.ipKey);
+      quotaRemaining = (await getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit)).remaining;
     }
     const { operations, skipped } = toolCallsToOperations(result.toolCalls, prepared.lineIds, prepared.stationIds);
     send({

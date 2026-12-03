@@ -1,7 +1,9 @@
 const { normalizeMapSettings } = require('../lib/mapSettings');
+const { validateMapSafetyLimits } = require('../lib/abuseGuard');
 
 module.exports = function registerMapRoutes(app, ctx) {
-  const { auth, asyncHandler, storage, galleryService, membership } = ctx;
+  const { auth, asyncHandler, storage, galleryService, membership, mapWriteLimiter } = ctx;
+  const useWriteLimiter = mapWriteLimiter || ((_req, _res, next) => next());
 
   app.get('/api/maps', auth, asyncHandler(async (req, res) => {
     const maps = await storage.listMaps(req.userId);
@@ -14,7 +16,7 @@ module.exports = function registerMapRoutes(app, ctx) {
     res.json({ map: { ...map, mapSettings: normalizeMapSettings(map.mapSettings) } });
   }));
 
-  app.post('/api/maps', auth, asyncHandler(async (req, res) => {
+  app.post('/api/maps', auth, useWriteLimiter, asyncHandler(async (req, res) => {
     const { name, lines, stations, sections, mapSettings, clientDraftId, proOps } = req.body || {};
     if (clientDraftId !== undefined && (typeof clientDraftId !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(clientDraftId))) {
       return res.status(400).json({ message: '草稿标识格式无效' });
@@ -22,10 +24,20 @@ module.exports = function registerMapRoutes(app, ctx) {
     if (!name || !Array.isArray(lines) || !Array.isArray(stations) || !Array.isArray(sections)) {
       return res.status(400).json({ message: '地图数据不完整' });
     }
+    const existingMaps = await storage.listMaps(req.userId);
+    const safetyCheck = validateMapSafetyLimits({
+      lines,
+      stations,
+      sections,
+      existingMapCount: existingMaps.length,
+      isCreate: true
+    });
+    if (!safetyCheck.ok) {
+      return res.status(safetyCheck.status).json({ code: safetyCheck.code, message: safetyCheck.message });
+    }
     if (membership) {
       const m = await membership.resolveUserContext(req.userId);
       if (m.active && m.limits.maxCloudMaps !== null) {
-        const existingMaps = await storage.listMaps(req.userId);
         if (existingMaps.length >= m.limits.maxCloudMaps) {
           return res.status(403).json({
             code: 'MEMBERSHIP_LIMIT_CLOUD_MAPS',
@@ -55,8 +67,12 @@ module.exports = function registerMapRoutes(app, ctx) {
     res.json({ map });
   }));
 
-  app.put('/api/maps/:id', auth, asyncHandler(async (req, res) => {
+  app.put('/api/maps/:id', auth, useWriteLimiter, asyncHandler(async (req, res) => {
     const { name, lines, stations, sections, mapSettings, proOps } = req.body || {};
+    const safetyCheck = validateMapSafetyLimits({ lines, stations, sections, isCreate: false });
+    if (!safetyCheck.ok) {
+      return res.status(safetyCheck.status).json({ code: safetyCheck.code, message: safetyCheck.message });
+    }
     const map = await storage.updateMap(req.userId, req.params.id, { name, lines, stations, sections, mapSettings });
     if (!map) return res.status(404).json({ message: '地图不存在' });
     if (proOps && typeof proOps === 'object') {
@@ -65,7 +81,7 @@ module.exports = function registerMapRoutes(app, ctx) {
     res.json({ map });
   }));
 
-  app.delete('/api/maps/:id', auth, asyncHandler(async (req, res) => {
+  app.delete('/api/maps/:id', auth, useWriteLimiter, asyncHandler(async (req, res) => {
     const deleted = await storage.deleteMap(req.userId, req.params.id);
     if (!deleted) return res.status(404).json({ message: '地图不存在' });
     res.json({ ok: true });
@@ -77,7 +93,7 @@ module.exports = function registerMapRoutes(app, ctx) {
     res.json({ proOps: result.proOps, updatedAt: result.updatedAt || null });
   }));
 
-  app.put('/api/maps/:id/pro-ops', auth, asyncHandler(async (req, res) => {
+  app.put('/api/maps/:id/pro-ops', auth, useWriteLimiter, asyncHandler(async (req, res) => {
     const saved = await storage.saveMapProOps(req.userId, req.params.id, req.body?.proOps);
     if (!saved) return res.status(404).json({ message: '地图不存在' });
     res.json({ ok: true, proOps: saved.proOps, updatedAt: saved.updatedAt });

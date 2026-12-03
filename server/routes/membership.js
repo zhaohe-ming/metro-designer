@@ -1,5 +1,17 @@
 module.exports = function registerMembershipRoutes(app, ctx) {
-  const { auth, asyncHandler, storage, membership, getAiQuotaSnapshot, countUserPublicGalleryWorks } = ctx;
+  const {
+    auth,
+    asyncHandler,
+    storage,
+    membership,
+    getAiQuotaSnapshot,
+    countUserPublicGalleryWorks,
+    inviteLimiter,
+    escalateViolation,
+    clientKey
+  } = ctx;
+  const noopLimiter = (_req, _res, next) => next();
+  const useInviteLimiter = inviteLimiter || noopLimiter;
 
   async function buildMePayload(userId) {
     const m = await membership.resolveUserContext(userId);
@@ -22,21 +34,20 @@ module.exports = function registerMembershipRoutes(app, ctx) {
       };
     }
 
-    const [maps, myReferralCode, redeemedCodes, publicGalleryCount] = await Promise.all([
+    const [maps, myReferralCode, redeemedCodes, publicGalleryCount, aiUsage] = await Promise.all([
       storage.listMaps(userId),
       membership.ensurePersonalReferralCode(userId),
       membership.listUserRedemptions(userId),
-      typeof countUserPublicGalleryWorks === 'function' ? countUserPublicGalleryWorks(userId) : Promise.resolve(0)
+      typeof countUserPublicGalleryWorks === 'function' ? countUserPublicGalleryWorks(userId) : Promise.resolve(0),
+      typeof getAiQuotaSnapshot === 'function'
+        ? Promise.resolve(getAiQuotaSnapshot(userId, m.limits))
+        : Promise.resolve({
+            editLimit: m.limits.aiDailyEditLimit,
+            editRemaining: m.limits.aiDailyEditLimit,
+            translateLimit: m.limits.aiDailyTranslateLimit,
+            translateRemaining: m.limits.aiDailyTranslateLimit
+          })
     ]);
-
-    const aiUsage = typeof getAiQuotaSnapshot === 'function'
-      ? getAiQuotaSnapshot(userId, m.limits)
-      : {
-          editLimit: m.limits.aiDailyEditLimit,
-          editRemaining: m.limits.aiDailyEditLimit,
-          translateLimit: m.limits.aiDailyTranslateLimit,
-          translateRemaining: m.limits.aiDailyTranslateLimit
-        };
 
     return {
       mode: m.mode,
@@ -92,17 +103,29 @@ module.exports = function registerMembershipRoutes(app, ctx) {
     res.json(await buildMePayload(req.userId));
   }));
 
-  app.get('/api/invites/preview', auth, asyncHandler(async (req, res) => {
-    if (!(await assertFeatureAccess(req, res))) return;
+  app.get('/api/invites/preview', auth, useInviteLimiter, asyncHandler(async (req, res) => {
+    const m = await assertFeatureAccess(req, res);
+    if (!m) return;
     const result = await membership.previewInviteCode(req.query.code);
+    if (!result.valid && !m.isAdmin && typeof escalateViolation === 'function' && typeof clientKey === 'function') {
+      escalateViolation('invite_guess', clientKey(req), req).catch(() => {});
+    }
     res.json(result);
   }));
 
-  app.post('/api/invites/redeem', auth, asyncHandler(async (req, res) => {
-    if (!(await assertFeatureAccess(req, res))) return;
-    const redemption = await membership.redeemInviteCode(req.userId, req.body?.code);
-    const snapshot = await buildMePayload(req.userId);
-    res.json({ ok: true, redemption, membership: snapshot });
+  app.post('/api/invites/redeem', auth, useInviteLimiter, asyncHandler(async (req, res) => {
+    const m = await assertFeatureAccess(req, res);
+    if (!m) return;
+    try {
+      const redemption = await membership.redeemInviteCode(req.userId, req.body?.code);
+      const snapshot = await buildMePayload(req.userId);
+      res.json({ ok: true, redemption, membership: snapshot });
+    } catch (err) {
+      if ((err?.status === 400 || err?.status === 404) && !m.isAdmin && typeof escalateViolation === 'function' && typeof clientKey === 'function') {
+        escalateViolation('invite_guess', clientKey(req), req).catch(() => {});
+      }
+      throw err;
+    }
   }));
 
   app.get('/api/admin/invites', auth, asyncHandler(async (req, res) => {

@@ -1,5 +1,6 @@
 const bcrypt = require('bcryptjs');
 const { sendVerificationEmail, sendPasswordResetEmail } = require('../lib/email');
+const { isDisposableEmail } = require('../lib/abuseGuard');
 
 module.exports = function registerAuthRoutes(app, ctx) {
   const {
@@ -25,7 +26,8 @@ module.exports = function registerAuthRoutes(app, ctx) {
     signLoginToken,
     signUpgradeToken,
     EMAIL_TOKEN_TTL_MS,
-    MAX_AVATAR_LENGTH
+    MAX_AVATAR_LENGTH,
+    emailSendGuard
   } = ctx;
 
   // 注册：新用户走纯邮箱路径。注册成功后并不直接 issue JWT —— 必须先点验证邮件链接。
@@ -33,6 +35,9 @@ module.exports = function registerAuthRoutes(app, ctx) {
   app.post('/api/auth/register', authLimiter, asyncHandler(async (req, res) => {
     const emailCheck = validateEmail(req.body?.email);
     if (!emailCheck.ok) return res.status(400).json({ message: emailCheck.message });
+    if (isDisposableEmail(emailCheck.value)) {
+      return res.status(400).json({ message: '暂不支持使用一次性临时邮箱注册，请改用常用邮箱' });
+    }
     const passwordCheck = validatePassword(req.body?.password);
     if (!passwordCheck.ok) return res.status(400).json({ message: passwordCheck.message });
     const usernameCheck = validateUsername(req.body?.username);
@@ -41,6 +46,13 @@ module.exports = function registerAuthRoutes(app, ctx) {
     const existing = await storage.findUserByEmail(emailCheck.value);
     if (existing) {
       return res.status(409).json({ message: '该邮箱已注册，如已忘记密码可使用"忘记密码"功能' });
+    }
+    if (emailSendGuard) {
+      const guardRes = emailSendGuard.checkAndReserve(emailCheck.value);
+      if (!guardRes.ok) {
+        if (guardRes.retryAfterSec) res.setHeader('Retry-After', String(guardRes.retryAfterSec));
+        return res.status(guardRes.status).json({ code: guardRes.code, message: guardRes.message });
+      }
     }
     const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
     const user = await storage.createUser({
@@ -52,6 +64,7 @@ module.exports = function registerAuthRoutes(app, ctx) {
     const raw = await storage.createEmailToken(user.id, 'verify', EMAIL_TOKEN_TTL_MS);
     const mailResult = await sendVerificationEmail({ to: emailCheck.value, username: usernameCheck.value, token: raw });
     if (!mailResult.ok) {
+      emailSendGuard?.releaseOnSendFailure(emailCheck.value);
       // 生产环境发信失败（如 Resend 额度耗尽）时立即回滚未验证账号，防止该邮箱被死锁无法重试注册
       await storage.deleteUser(user.id).catch(() => {});
       return res.status(503).json({
@@ -128,6 +141,9 @@ module.exports = function registerAuthRoutes(app, ctx) {
   app.post('/api/auth/upgrade-email', authLimiter, authUpgrade, asyncHandler(async (req, res) => {
     const emailCheck = validateEmail(req.body?.email);
     if (!emailCheck.ok) return res.status(400).json({ message: emailCheck.message });
+    if (isDisposableEmail(emailCheck.value)) {
+      return res.status(400).json({ message: '暂不支持使用一次性临时邮箱，请改用常用邮箱' });
+    }
     const user = await storage.findUserById(req.userId);
     if (!user) return res.status(404).json({ message: '用户不存在' });
 
@@ -136,10 +152,18 @@ module.exports = function registerAuthRoutes(app, ctx) {
     if (occupying && occupying.id !== user.id) {
       return res.status(409).json({ message: '该邮箱已被其他账号绑定' });
     }
+    if (emailSendGuard) {
+      const guardRes = emailSendGuard.checkAndReserve(emailCheck.value);
+      if (!guardRes.ok) {
+        if (guardRes.retryAfterSec) res.setHeader('Retry-After', String(guardRes.retryAfterSec));
+        return res.status(guardRes.status).json({ code: guardRes.code, message: guardRes.message });
+      }
+    }
     await storage.updateUser(user.id, { email: emailCheck.value, emailVerified: false });
     const raw = await storage.createEmailToken(user.id, 'verify', EMAIL_TOKEN_TTL_MS);
     const mailResult = await sendVerificationEmail({ to: emailCheck.value, username: user.username, token: raw });
     if (!mailResult.ok) {
+      emailSendGuard?.releaseOnSendFailure(emailCheck.value);
       return res.status(503).json({
         message: '验证邮件发送失败（邮件服务暂时繁忙或今日发信额度已满），请稍后重试'
       });
@@ -171,10 +195,14 @@ module.exports = function registerAuthRoutes(app, ctx) {
     if (!emailCheck.ok) return res.status(400).json({ message: emailCheck.message });
     const user = await storage.findUserByEmail(emailCheck.value);
     if (user && !user.emailVerified) {
-      const raw = await storage.createEmailToken(user.id, 'verify', EMAIL_TOKEN_TTL_MS);
-      await sendVerificationEmail({ to: emailCheck.value, username: user.username, token: raw });
+      const guardRes = emailSendGuard ? emailSendGuard.checkAndReserve(emailCheck.value) : { ok: true };
+      if (guardRes.ok) {
+        const raw = await storage.createEmailToken(user.id, 'verify', EMAIL_TOKEN_TTL_MS);
+        const mailResult = await sendVerificationEmail({ to: emailCheck.value, username: user.username, token: raw });
+        if (!mailResult.ok) emailSendGuard?.releaseOnSendFailure(emailCheck.value);
+      }
     }
-    // 不暴露用户是否存在 / 是否已验证
+    // 不暴露用户是否存在 / 是否已验证 / 是否命中发信冷却
     res.json({ status: 'verify_sent', email: emailCheck.value });
   }));
 
@@ -224,8 +252,12 @@ module.exports = function registerAuthRoutes(app, ctx) {
     if (!emailCheck.ok) return res.status(400).json({ message: emailCheck.message });
     const user = await storage.findUserByEmail(emailCheck.value);
     if (user && user.emailVerified) {
-      const raw = await storage.createEmailToken(user.id, 'reset', EMAIL_TOKEN_TTL_MS);
-      await sendPasswordResetEmail({ to: emailCheck.value, username: user.username, token: raw });
+      const guardRes = emailSendGuard ? emailSendGuard.checkAndReserve(emailCheck.value) : { ok: true };
+      if (guardRes.ok) {
+        const raw = await storage.createEmailToken(user.id, 'reset', EMAIL_TOKEN_TTL_MS);
+        const mailResult = await sendPasswordResetEmail({ to: emailCheck.value, username: user.username, token: raw });
+        if (!mailResult.ok) emailSendGuard?.releaseOnSendFailure(emailCheck.value);
+      }
     }
     // 即使不存在或未验证也回成功，避免枚举；前端文案说"若邮箱已注册则邮件已发送"
     res.json({ status: 'reset_sent', email: emailCheck.value });
