@@ -2,7 +2,6 @@ import {
   AMAP_REFERENCE_ZOOM,
   computeAmapVisualScales,
   computePlainVisualScales,
-  estimateSingleLineTextWidth,
   liveElementScaleRatio,
   plainCanvasChannelScale
 } from '../lib/canvasZoom';
@@ -21,35 +20,18 @@ import {
   FastNetworkStation
 } from '../lib/canvasFastDraw';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import Konva from 'konva';
 import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape } from 'react-konva';
-import { Input, Button, message, ColorPicker, Dropdown, Tooltip, Spin } from 'antd';
+import { message, Dropdown, Tooltip, Spin } from 'antd';
 import {
-  ArrowDownOutlined,
-  ArrowLeftOutlined,
-  ArrowRightOutlined,
-  ArrowUpOutlined,
-  BgColorsOutlined,
   CheckOutlined,
   CloseOutlined,
   CompassOutlined,
-  DeleteOutlined,
-  DisconnectOutlined,
   DownOutlined,
   DragOutlined,
-  EditOutlined,
-  EyeInvisibleOutlined,
-  EyeOutlined,
   NodeIndexOutlined,
-  PictureOutlined,
-  PlusCircleOutlined,
   PlusOutlined,
-  QuestionCircleOutlined,
-  ReloadOutlined,
-  SearchOutlined,
   SelectOutlined,
-  SwapOutlined,
   TranslationOutlined
 } from '@ant-design/icons';
 import { api } from '../api';
@@ -62,7 +44,6 @@ import {
   LightCityZoneKind,
   MapSettings,
   Station,
-  StationLabelPosition,
   Line as LineType,
   Section,
   Waypoint,
@@ -74,13 +55,6 @@ import {
   drawLightCityToCanvas2D,
   getLightCityPalette,
   getLightCityWorldBounds,
-  resolveLightCityPolygonIterations,
-  resolveLightCityRoadMetrics,
-  resolveLightCitySplineSegments,
-  sampleRoundedRoadPolyline,
-  sampleSmoothClosedPolygon,
-  sampleSmoothOpenSpline,
-  shouldFeatherLightCityEdges,
   snapTerrainDrawPoint,
   TerrainSnapResult
 } from '../lib/lightCityCanvas';
@@ -108,11 +82,9 @@ import {
   MapGraph,
   mergeStationsIntoInterchange
 } from '../lib/graphOps';
-import { SpatialBoxGrid } from '../lib/spatialGrid';
 import { AppAction } from '../lib/commandParser';
 import { useAmapViewport } from '../lib/useAmapViewport';
 import { createId } from '../utils/id';
-import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import CanvasStartPrompt from './CanvasStartPrompt';
 import CanvasOnboardingModal, {
@@ -121,13 +93,44 @@ import CanvasOnboardingModal, {
 } from './CanvasOnboardingModal';
 import { TouchViewportGesture, TouchPoint } from '../lib/touchViewport';
 import { useElasticToolbar } from '../lib/useElasticToolbar';
-import MobileViewControls from './MobileViewControls';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import {
   computeTouchAimScreenPoint,
   shouldActivateTouchAim,
   triggerLightHaptic
 } from '../lib/mobileTouchAim';
+import {
+  CANVAS_THEME_PALETTES,
+  CANVAS_TOOL_ORDER,
+  CanvasOverlayRenderContext,
+  CanvasTool,
+  DEFAULT_AMAP_SETTINGS,
+  distanceToSegment,
+  DRAW_STATION_SNAP_SCREEN_PX,
+  generateNextStationName,
+  getDefaultCanvasBackground,
+  GUIDE_THRESHOLD_DEG,
+  LabelRect,
+  SECTION_HIT_STROKE_WIDTH,
+  SNAP_ANGLES,
+  SNAP_MAX_PERP_SCREEN_PX,
+  SNAP_THRESHOLD_DEG,
+  WHEEL_STEP_LOCK_MS,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP_FACTOR
+} from './canvas/canvasUtils';
+import {
+  computeLineNamePlacements,
+  computeStationLabelPlacements,
+  LineNamePlacementItem
+} from './canvas/canvasLabelLayout';
+import CanvasHudOverlays from './canvas/CanvasHudOverlays';
+import CanvasTerrainLayer from './canvas/CanvasTerrainLayer';
+import CanvasSelectionModals from './canvas/CanvasSelectionModals';
+import CanvasContextMenus from './canvas/CanvasContextMenus';
+
+export type { CanvasTool, CanvasOverlayRenderContext };
 
 const __perfEnabled = (() => {
   try {
@@ -153,105 +156,6 @@ const __perfMarkRender = (componentName: string, prevRef: { current: number }) =
   }
 };
 
-const GUIDE_THRESHOLD_DEG = 8;
-const SNAP_THRESHOLD_DEG = 3.5;
-const SNAP_MAX_PERP_SCREEN_PX = 12;
-const DRAW_STATION_SNAP_SCREEN_PX = 16;
-const SNAP_ANGLES = [0, 45, 90, 135];
-const SECTION_HIT_STROKE_WIDTH = 24;
-const ZOOM_MIN = 0.05;
-const ZOOM_MAX = 5;
-const ZOOM_STEP_FACTOR = 1.15;
-const WHEEL_STEP_LOCK_MS = 45;
-
-type LabelRect = { x: number; y: number; width: number; height: number };
-
-const rectsOverlap = (a: LabelRect, b: LabelRect) =>
-  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
-
-const distanceToSegment = (px: number, py: number, x1: number, y1: number, x2: number, y2: number) => {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return Math.hypot(px - x1, py - y1);
-  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lengthSquared));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-};
-
-const CANVAS_THEME_PALETTES = {
-  light: {
-    background: '#ffffff',
-    lineGuide: '#94a3b8',
-    activeGuide: '#2563eb',
-    drawingLine: '#2563eb',
-    stationStroke: '#ffffff',
-    labelText: '#0f172a',
-    labelShadow: 'rgba(255,255,255,0.92)',
-    dotShadow: 'rgba(15,23,42,0.2)',
-    waypointFill: '#ffffff',
-    waypointStroke: '#2563eb',
-    waypointShadow: 'rgba(37,99,235,0.24)',
-    lineShadowOpacity: 0.28
-  },
-  dark: {
-    background: '#07111f',
-    lineGuide: '#475569',
-    activeGuide: '#93c5fd',
-    drawingLine: '#93c5fd',
-    stationStroke: '#07111f',
-    labelText: '#f8fafc',
-    labelShadow: 'rgba(2,6,23,0.95)',
-    dotShadow: 'rgba(147,197,253,0.34)',
-    waypointFill: '#07111f',
-    waypointStroke: '#93c5fd',
-    waypointShadow: 'rgba(147,197,253,0.36)',
-    lineShadowOpacity: 0.56
-  }
-} as const;
-
-const getDefaultCanvasBackground = (theme: MapSettings['canvasTheme']) =>
-  CANVAS_THEME_PALETTES[theme].background;
-
-const DEFAULT_AMAP_SETTINGS = {
-  center: [116.391276, 39.907335] as [number, number],
-  zoom: 11,
-  style: 'normal' as const,
-  coordSystem: 'wgs84' as const
-};
-
-export type CanvasTool = 'select' | 'draw' | 'pan';
-const CANVAS_TOOL_ORDER: CanvasTool[] = ['select', 'draw', 'pan'];
-
-const LABEL_POSITION_OPTIONS: Array<{ key: StationLabelPosition; label: string }> = [
-  { key: 'auto', label: '自动' },
-  { key: 'right', label: '右' },
-  { key: 'left', label: '左' },
-  { key: 'top', label: '上' },
-  { key: 'bottom', label: '下' },
-  { key: 'top-right', label: '右上' },
-  { key: 'top-left', label: '左上' },
-  { key: 'bottom-right', label: '右下' },
-  { key: 'bottom-left', label: '左下' },
-  { key: 'hidden', label: '隐藏' }
-];
-
-function generateNextStationName(stations: ReadonlyArray<Station>): string {
-  const realStations = stations.filter((s) => !isJunctionStation(s));
-  const existing = new Set(realStations.map((s) => s.name.trim()));
-  let idx = realStations.length + 1;
-  while (existing.has(`站点 ${idx}`) || existing.has(`站点${idx}`)) {
-    idx += 1;
-  }
-  return `站点 ${idx}`;
-}
-
-export interface CanvasOverlayRenderContext {
-  scale: number;
-  isAmapMode: boolean;
-  isDarkCanvas: boolean;
-  getStationDisplayPoint: (station: Station) => { x: number; y: number };
-  getWaypointDisplayPoint: (wp: Waypoint) => { x: number; y: number };
-}
 
 interface CanvasProps {
   readOnly?: boolean;
@@ -4179,7 +4083,6 @@ const Canvas: React.FC<CanvasProps> = ({
     if (isLightAmapRender) return {} as Record<string, LabelRect>;
     if (skipHeavyLayout) return labelPlacementsCacheRef.current;
 
-    const pointOf = (station: Station) => stationDisplayPoints[station.id] || { x: station.x, y: station.y };
     const waypointPointOf = (point: Waypoint) => {
       const map = amapRef.current;
       if (isAmapMode && amapReady && map && typeof point.lng === 'number' && typeof point.lat === 'number') {
@@ -4189,144 +4092,29 @@ const Canvas: React.FC<CanvasProps> = ({
       return { x: point.x, y: point.y };
     };
 
-    const gridCellSize = Math.max(64, Math.round(128 * effectiveScale));
-    const occupiedGrid = new SpatialBoxGrid<LabelRect>(gridCellSize);
-
-    type StationCollisionBox = LabelRect & { stationId: string };
-    const stationGrid = new SpatialBoxGrid<StationCollisionBox>(gridCellSize);
-    for (let i = 0; i < stations.length; i += 1) {
-      const st = stations[i];
-      if (isJunctionStation(st)) continue;
-      const pt = pointOf(st);
-      stationGrid.insert({
-        stationId: st.id,
-        x: pt.x - scaledStationCollisionRadius,
-        y: pt.y - scaledStationCollisionRadius,
-        width: scaledStationCollisionRadius * 2,
-        height: scaledStationCollisionRadius * 2
-      });
-    }
-
-    type SegmentCollisionBox = LabelRect & { x1: number; y1: number; x2: number; y2: number };
-    const segmentGrid = new SpatialBoxGrid<SegmentCollisionBox>(gridCellSize);
-    const pad = scaledLineCollisionDistance;
-    for (let s = 0; s < sections.length; s += 1) {
-      const section = sections[s];
-      const start = stationById.get(section.startStationId);
-      const end = stationById.get(section.endStationId);
-      if (!start || !end) continue;
-      const wps = section.waypoints;
-      let prev = pointOf(start);
-      if (wps && wps.length > 0) {
-        for (let w = 0; w < wps.length; w += 1) {
-          const cur = waypointPointOf(wps[w]);
-          segmentGrid.insert({
-            x: Math.min(prev.x, cur.x) - pad,
-            y: Math.min(prev.y, cur.y) - pad,
-            width: Math.abs(cur.x - prev.x) + pad * 2,
-            height: Math.abs(cur.y - prev.y) + pad * 2,
-            x1: prev.x,
-            y1: prev.y,
-            x2: cur.x,
-            y2: cur.y
-          });
-          prev = cur;
-        }
-      }
-      const last = pointOf(end);
-      segmentGrid.insert({
-        x: Math.min(prev.x, last.x) - pad,
-        y: Math.min(prev.y, last.y) - pad,
-        width: Math.abs(last.x - prev.x) + pad * 2,
-        height: Math.abs(last.y - prev.y) + pad * 2,
-        x1: prev.x,
-        y1: prev.y,
-        x2: last.x,
-        y2: last.y
-      });
-    }
-
-    const sortedStations = [...stations].sort((a, b) => {
-      const aT1 = tier1StationIds.has(a.id) ? 0 : 1;
-      const bT1 = tier1StationIds.has(b.id) ? 0 : 1;
-      if (aT1 !== bT1) return aT1 - bT1;
-      return (stationLineCounts[b.id] || 0) - (stationLineCounts[a.id] || 0);
+    const computed = computeStationLabelPlacements({
+      stations,
+      sections,
+      stationById,
+      stationDisplayPoints,
+      getWaypointDisplayPoint: waypointPointOf,
+      tier1StationIds,
+      stationLineCounts,
+      labelDensity,
+      allowTier1OverlapCull,
+      isAmapMode,
+      stageWidth: stageSize.width,
+      stageHeight: stageSize.height,
+      effectiveScale,
+      labelScale,
+      scaledFontSize,
+      scaledNormalStationRadius,
+      scaledInterchangeRadius,
+      scaledStationLabelMinWidth,
+      scaledStationLabelMinHeight,
+      scaledStationCollisionRadius,
+      scaledLineCollisionDistance
     });
-
-    const computed = sortedStations.reduce<Record<string, LabelRect>>((result, station) => {
-      if (isJunctionStation(station) || station.labelPosition === 'hidden') return result;
-      const isT1 = tier1StationIds.has(station.id);
-      if (labelDensity === 'key' && !isT1) return result;
-      const hasPinnedPosition = Boolean(station.labelPosition && station.labelPosition !== 'auto');
-
-      const stationPoint = pointOf(station);
-      const labelWidth = Math.max(
-        scaledStationLabelMinWidth,
-        Math.ceil(estimateSingleLineTextWidth(station.name, scaledFontSize) + 8 * labelScale)
-      );
-      const labelHeight = Math.max(scaledStationLabelMinHeight, Math.ceil(scaledFontSize + 8 * labelScale));
-      const gap =
-        ((stationLineCounts[station.id] || 0) > 1 ? scaledInterchangeRadius : scaledNormalStationRadius) +
-        5 * labelScale;
-      const candidates = [
-        { key: 'right', x: stationPoint.x + gap, y: stationPoint.y - labelHeight / 2 },
-        { key: 'left', x: stationPoint.x - labelWidth - gap, y: stationPoint.y - labelHeight / 2 },
-        { key: 'top', x: stationPoint.x - labelWidth / 2, y: stationPoint.y - labelHeight - gap },
-        { key: 'bottom', x: stationPoint.x - labelWidth / 2, y: stationPoint.y + gap },
-        { key: 'top-right', x: stationPoint.x + gap, y: stationPoint.y - labelHeight - gap },
-        { key: 'bottom-right', x: stationPoint.x + gap, y: stationPoint.y + gap },
-        { key: 'top-left', x: stationPoint.x - labelWidth - gap, y: stationPoint.y - labelHeight - gap },
-        { key: 'bottom-left', x: stationPoint.x - labelWidth - gap, y: stationPoint.y + gap }
-      ].filter((candidate) => !hasPinnedPosition || candidate.key === station.labelPosition);
-
-      let best: { rect: LabelRect; score: number; hasLabelOverlap: boolean } | null = null;
-      for (let c = 0; c < candidates.length; c += 1) {
-        const candidate = candidates[c];
-        const rect: LabelRect = { x: candidate.x, y: candidate.y, width: labelWidth, height: labelHeight };
-        let score = 0;
-        let hasLabelOverlap = false;
-        occupiedGrid.forEachInBox(rect, (other) => {
-          if (rectsOverlap(rect, other)) {
-            score += 120;
-            hasLabelOverlap = true;
-          }
-        });
-        stationGrid.forEachInBox(rect, (other) => {
-          if (other.stationId !== station.id && rectsOverlap(rect, other)) score += 60;
-        });
-        // 仅高德地理底图模式下 stationDisplayPoints 为当前视口容器像素坐标；纯画布与轻城市模式为无限世界坐标，不应拿视口宽高误罚世界坐标站名
-        if (
-          isAmapMode &&
-          (rect.x < 0 || rect.y < 0 || rect.x + rect.width > stageSize.width || rect.y + rect.height > stageSize.height)
-        ) {
-          score += 40;
-        }
-        const cx = rect.x + rect.width / 2;
-        const cy = rect.y + rect.height / 2;
-        const nearSegments = segmentGrid.queryPoint(cx, cy);
-        for (let k = 0; k < nearSegments.length; k += 1) {
-          const seg = nearSegments[k];
-          if (distanceToSegment(cx, cy, seg.x1, seg.y1, seg.x2, seg.y2) < scaledLineCollisionDistance) {
-            score += 18;
-          }
-        }
-        if (candidate.key === 'right') score -= 6;
-        if (candidate.key === 'left') score -= 3;
-        if (!best || score < best.score) {
-          best = { rect, score, hasLabelOverlap };
-        }
-      }
-
-      if (!best) return result;
-      if (!hasPinnedPosition) {
-        if (!isT1 && (best.hasLabelOverlap || best.score >= 100)) return result;
-        if (isT1 && allowTier1OverlapCull && best.hasLabelOverlap) return result;
-      }
-
-      occupiedGrid.insert(best.rect);
-      result[station.id] = best.rect;
-      return result;
-    }, {});
 
     labelPlacementsCacheRef.current = computed;
     perfMark(`labelPlacements computed (stations=${stations.length}, sections=${sections.length})`, __t0);
@@ -4359,9 +4147,7 @@ const Canvas: React.FC<CanvasProps> = ({
     amapRef
   ]);
 
-  const lineNamePlacementsCacheRef = useRef<
-    Array<{ key: string; line: LineType; labelText: string; x: number; y: number; width: number; height: number }>
-  >([]);
+  const lineNamePlacementsCacheRef = useRef<LineNamePlacementItem[]>([]);
   const lineNamePlacements = useMemo(() => {
     if (!canvasSceneReady) {
       lineNamePlacementsCacheRef.current = [];
@@ -4370,135 +4156,27 @@ const Canvas: React.FC<CanvasProps> = ({
     if (isLightAmapRender || !mapSettings.showLineNameLabels || lines.length === 0) return [];
     if (skipHeavyLayout) return lineNamePlacementsCacheRef.current;
 
-    const pointOf = (station: Station) => stationDisplayPoints[station.id] || { x: station.x, y: station.y };
-    const occupiedGrid = new SpatialBoxGrid<LabelRect>(Math.max(64, Math.round(128 * effectiveScale)));
-    const labelValues = Object.values(labelPlacements);
-    for (let i = 0; i < labelValues.length; i += 1) occupiedGrid.insert(labelValues[i]);
-    for (let i = 0; i < stations.length; i += 1) {
-      if (isJunctionStation(stations[i])) continue;
-      const point = pointOf(stations[i]);
-      occupiedGrid.insert({
-        x: point.x - scaledInterchangeRadius - scaledStationCollisionRadius,
-        y: point.y - scaledInterchangeRadius - scaledStationCollisionRadius,
-        width: (scaledInterchangeRadius + scaledStationCollisionRadius) * 2,
-        height: (scaledInterchangeRadius + scaledStationCollisionRadius) * 2
-      });
-    }
-
-    const placements: Array<{
-      key: string;
-      line: LineType;
-      labelText: string;
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }> = [];
-
-    lines.forEach((line) => {
-      const topo = lineTopologyById.get(line.id);
-      const orderedStations = (topo?.stationIds || line.stationIds)
-        .map((id) => stationById.get(id))
-        .filter((st): st is Station => Boolean(st) && !isJunctionStation(st));
-      if (orderedStations.length < 2) return;
-
-      const isLoop = Boolean(topo?.isLoop);
-      const labelText = isLoop && !/环/.test(line.name) ? `${line.name}·环线` : line.name;
-      const labelWidth = Math.max(
-        scaledLineLabelMinWidth,
-        Math.ceil(estimateSingleLineTextWidth(labelText, scaledLineLabelFontSize) + scaledLineLabelPaddingX * 2)
-      );
-      const labelHeight = scaledLineLabelFontSize + scaledLineLabelPaddingY * 2 + 2;
-
-      // 若用户手工拖拽自定义过该线路标签的位置，优先采用用户放置点
-      if (line.labelPosition) {
-        let customCenter: { x: number; y: number } | null = null;
-        if (
-          isAmapMode &&
-          typeof line.labelPosition.lng === 'number' &&
-          typeof line.labelPosition.lat === 'number'
-        ) {
-          customCenter = projectLngLatToContainerPoint(line.labelPosition.lng, line.labelPosition.lat);
-        } else if (!isAmapMode && Number.isFinite(line.labelPosition.x) && Number.isFinite(line.labelPosition.y)) {
-          customCenter = { x: line.labelPosition.x, y: line.labelPosition.y };
-        }
-        if (customCenter && Number.isFinite(customCenter.x) && Number.isFinite(customCenter.y)) {
-          const customRect = {
-            x: customCenter.x - labelWidth / 2,
-            y: customCenter.y - labelHeight / 2,
-            width: labelWidth,
-            height: labelHeight
-          };
-          occupiedGrid.insert(customRect);
-          placements.push({ key: line.id, line, labelText, ...customRect });
-          return;
-        }
-      }
-
-      const terminalPairs = isLoop
-        ? [{ terminal: orderedStations[0], neighbor: orderedStations[1], preference: 0, tangentNormal: true }]
-        : [
-            { terminal: orderedStations[0], neighbor: orderedStations[1], preference: 0, tangentNormal: false },
-            {
-              terminal: orderedStations[orderedStations.length - 1],
-              neighbor: orderedStations[orderedStations.length - 2],
-              preference: 4,
-              tangentNormal: false
-            }
-          ];
-
-      const best = terminalPairs
-        .flatMap(({ terminal, neighbor, preference, tangentNormal }) => {
-          if (!terminal || !neighbor) return [];
-          const terminalPoint = pointOf(terminal);
-          const neighborPoint = pointOf(neighbor);
-          const dx = terminalPoint.x - neighborPoint.x;
-          const dy = terminalPoint.y - neighborPoint.y;
-          const len = Math.hypot(dx, dy) || 1;
-          const outward = tangentNormal ? { x: -dy / len, y: dx / len } : { x: dx / len, y: dy / len };
-          const normal = { x: -outward.y, y: outward.x };
-          const baseDistance = Math.max(scaledLineLabelMinDistance, scaledInterchangeRadius + scaledLineLabelTerminalGap);
-          return [
-            0,
-            labelHeight + scaledLineLabelSideGap,
-            -(labelHeight + scaledLineLabelSideGap),
-            labelHeight * 2 + scaledLineLabelSideGap * 2,
-            -(labelHeight * 2 + scaledLineLabelSideGap * 2)
-          ].map((sideOffset, index) => {
-            const centerX = terminalPoint.x + outward.x * (baseDistance + labelWidth / 2) + normal.x * sideOffset;
-            const centerY = terminalPoint.y + outward.y * (baseDistance + labelHeight / 2) + normal.y * sideOffset;
-            return {
-              rect: {
-                x: centerX - labelWidth / 2,
-                y: centerY - labelHeight / 2,
-                width: labelWidth,
-                height: labelHeight
-              },
-              score: preference + index * 2
-            };
-          });
-        })
-        .map((candidate) => {
-          let score = candidate.score;
-          occupiedGrid.forEachInBox(candidate.rect, (other) => {
-            if (rectsOverlap(candidate.rect, other)) score += 90;
-          });
-          if (
-            candidate.rect.x < 0 ||
-            candidate.rect.y < 0 ||
-            candidate.rect.x + candidate.rect.width > stageSize.width ||
-            candidate.rect.y + candidate.rect.height > stageSize.height
-          ) {
-            score += 35;
-          }
-          return { rect: candidate.rect, score };
-        })
-        .sort((a, b) => a.score - b.score)[0];
-
-      if (best) {
-        occupiedGrid.insert(best.rect);
-        placements.push({ key: line.id, line, labelText, ...best.rect });
-      }
+    const placements = computeLineNamePlacements({
+      lines,
+      stations,
+      stationById,
+      lineTopologyById,
+      labelPlacements,
+      stationDisplayPoints,
+      isAmapMode,
+      projectLngLatToContainerPoint,
+      stageWidth: stageSize.width,
+      stageHeight: stageSize.height,
+      effectiveScale,
+      scaledInterchangeRadius,
+      scaledStationCollisionRadius,
+      scaledLineLabelMinWidth,
+      scaledLineLabelTerminalGap,
+      scaledLineLabelMinDistance,
+      scaledLineLabelSideGap,
+      scaledLineLabelFontSize,
+      scaledLineLabelPaddingX,
+      scaledLineLabelPaddingY
     });
 
     lineNamePlacementsCacheRef.current = placements;
@@ -5429,151 +5107,30 @@ const Canvas: React.FC<CanvasProps> = ({
         )}
       </div>
 
-      {/* Ctrl+F 快速搜站浮层 */}
-      {searchOpen && (
-        <div className="metro-canvas-search" role="search" onMouseDown={(e) => e.stopPropagation()}>
-          <div className="metro-canvas-search__head">
-            <SearchOutlined style={{ color: '#64748b', fontSize: 13 }} />
-            <input
-              ref={searchInputRef}
-              className="metro-canvas-search__input"
-              placeholder={isEn ? 'Station or line name…' : '输入站名或线路名回车定位…'}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && searchResults[0]) {
-                  centerOnStation(searchResults[0].id, true);
-                  setSearchOpen(false);
-                } else if (e.key === 'Escape') {
-                  setSearchOpen(false);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="metro-wp-arc-bar__icon-btn"
-              onClick={() => setSearchOpen(false)}
-              aria-label="关闭搜索"
-            >
-              <CloseOutlined style={{ fontSize: 11 }} />
-            </button>
-          </div>
-          <div className="metro-canvas-search__list">
-            {searchResults.length === 0 ? (
-              <div style={{ padding: '10px 8px', fontSize: 12, color: '#94a3b8', textAlign: 'center' }}>
-                {isEn ? 'No matching stations' : '未找到匹配站点'}
-              </div>
-            ) : (
-              searchResults.map((st) => {
-                const passingNames = (stationToLines.get(st.id) || []).map((l) => l.name).join(' · ');
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    className="metro-canvas-search__item"
-                    onClick={() => {
-                      centerOnStation(st.id, true);
-                      setSearchOpen(false);
-                    }}
-                  >
-                    <span>{st.name}</span>
-                    <span className="metro-canvas-search__meta">{passingNames || '独立站点'}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 右下角画布 HUD（右侧按钮统一 topRight 对齐，彻底防止 Tooltip 越过视口右边界撑出滚动条） */}
-      {isCompact && mobileViewControlsHost ? (
-        createPortal(
-          <MobileViewControls
-            language={language}
-            isMapMode={isAmapMode}
-            zoomLabel={
-              isAmapMode
-                ? (amapRef.current?.getZoom?.() || mapSettings.baseMap.amap?.zoom || 11).toFixed(1)
-                : `${Math.round(scale * 100)}%`
-            }
-            onZoomOut={zoomOut}
-            onZoomIn={zoomIn}
-            onZoomPercent={setZoomPercent}
-            onFitView={() => fitView()}
-            onResetView={resetView}
-          />,
-          mobileViewControlsHost
-        )
-      ) : !isCompact ? (
-        <div className="metro-canvas-hud">
-          <Tooltip title={text.zoomOut} placement="top">
-            <button type="button" className="metro-canvas-hud__btn" onClick={zoomOut} aria-label={text.zoomOut}>
-              −
-            </button>
-          </Tooltip>
-          {!isAmapMode ? (
-            <Dropdown
-              placement="top"
-              trigger={['click']}
-              menu={{
-                items: [50, 75, 100, 125, 150, 200].map((percent) => ({
-                  key: String(percent),
-                  label: `${percent}%`,
-                  onClick: () => setZoomPercent(percent)
-                }))
-              }}
-            >
-              <button type="button" className="metro-canvas-hud__value">
-                {Math.round(scale * 100)}% <DownOutlined style={{ fontSize: 9 }} />
-              </button>
-            </Dropdown>
-          ) : (
-            <span className="metro-canvas-hud__value metro-canvas-hud__value--static">
-              {text.zoom} {(amapRef.current?.getZoom?.() || mapSettings.baseMap.amap?.zoom || 11).toFixed(1)}
-            </span>
-          )}
-          <Tooltip title={text.zoomIn} placement="top">
-            <button type="button" className="metro-canvas-hud__btn" onClick={zoomIn} aria-label={text.zoomIn}>
-              +
-            </button>
-          </Tooltip>
-          <span className="metro-canvas-hud__divider" />
-          <Tooltip title={text.fitView} placement="topRight">
-            <button type="button" className="metro-canvas-hud__btn" onClick={() => fitView()} aria-label={text.fitView}>
-              □
-            </button>
-          </Tooltip>
-          <Tooltip title={text.resetView} placement="topRight">
-            <button type="button" className="metro-canvas-hud__btn" onClick={resetView} aria-label={text.resetView}>
-              ⌂
-            </button>
-          </Tooltip>
-          <span className="metro-canvas-hud__divider" />
-          <Tooltip title={text.search} placement="topRight">
-            <button
-              type="button"
-              className="metro-canvas-hud__btn"
-              onClick={() => setSearchOpen((v) => !v)}
-              aria-label={text.search}
-            >
-              <SearchOutlined style={{ fontSize: 12 }} />
-            </button>
-          </Tooltip>
-          {!readOnly && (
-            <Tooltip title={text.guide} placement="topRight">
-              <button
-                type="button"
-                className="metro-canvas-hud__btn"
-                onClick={() => setOnboardingState({ open: true, view: 'cheatsheet' })}
-                aria-label={text.guide}
-              >
-                <QuestionCircleOutlined style={{ fontSize: 13 }} />
-              </button>
-            </Tooltip>
-          )}
-        </div>
-      ) : null}
+      <CanvasHudOverlays
+        language={language}
+        readOnly={readOnly}
+        isCompact={isCompact}
+        isAmapMode={isAmapMode}
+        scale={scale}
+        amapZoomLabel={(amapRef.current?.getZoom?.() || mapSettings.baseMap.amap?.zoom || 11).toFixed(1)}
+        mobileViewControlsHost={mobileViewControlsHost}
+        searchOpen={searchOpen}
+        searchQuery={searchQuery}
+        searchResults={searchResults}
+        searchInputRef={searchInputRef}
+        stationToLines={stationToLines}
+        hudLabels={text}
+        onChangeSearchQuery={setSearchQuery}
+        onSetSearchOpen={setSearchOpen}
+        onCenterOnStation={centerOnStation}
+        onZoomOut={zoomOut}
+        onZoomIn={zoomIn}
+        onSetZoomPercent={setZoomPercent}
+        onFitView={() => fitView()}
+        onResetView={resetView}
+        onOpenCheatsheet={() => setOnboardingState({ open: true, view: 'cheatsheet' })}
+      />
 
       <Stage
         ref={stageRef}
@@ -5663,566 +5220,30 @@ const Canvas: React.FC<CanvasProps> = ({
                   });
                 }}
               />
-              {/* 底图造景态（terrainEditMode）：挂载逐要素可交互 Konva 节点，支持直接点选拖拽塑形 */}
-              {isLightCityMode && lightCity && terrainEditMode && (
-                <Group
-                  opacity={Math.max(0.25, Math.min(1, lightCity.opacity ?? 1))}
-                  listening={!readOnly && terrainEditMode && terrainTool === 'select' && activeTool !== 'pan' && !isSpaceHeld}
-                >
-                  {/* 1. 城区板块与公园绿地 */}
-                  {lightCity.layerVisibility.zones &&
-                    lightCity.features.map((f) => {
-                      if (f.type !== 'zone' || f.kind === 'island') return null;
-                      if (shouldFeatherLightCityEdges(lightCity) && f.kind === 'urban') return null;
-                      const isSel = terrainEditMode && selectedTerrainFeatureId === f.id;
-                      const flat = sampleSmoothClosedPolygon(f.points, resolveLightCityPolygonIterations(f.points));
-                      return (
-                        <Line
-                          key={f.id}
-                          points={flat}
-                          closed
-                          fill={f.kind === 'park' ? lightCityPalette.parkFill : lightCityPalette.urbanFill}
-                          stroke={
-                            isSel
-                              ? '#2563eb'
-                              : f.kind === 'park'
-                                ? lightCityPalette.parkStroke
-                                : lightCityPalette.urbanStroke
-                          }
-                          strokeWidth={isSel ? 2.4 / Math.max(0.35, viewportScaleForHit) : 1.2}
-                          perfectDrawEnabled={false}
-                          onClick={(e) => {
-                            if (!terrainEditMode || terrainTool !== 'select') return;
-                            e.cancelBubble = true;
-                            setSelectedTerrainFeatureId(f.id);
-                          }}
-                          onTap={(e) => {
-                            if (!terrainEditMode || terrainTool !== 'select') return;
-                            e.cancelBubble = true;
-                            setSelectedTerrainFeatureId(f.id);
-                          }}
-                        />
-                      );
-                    })}
-
-                  {/* 2. 湖海面与主干河流（双遍融合：Pass 1 先铺全部水系外岸线，Pass 2 再统一铺水体填充，彻底消除多条河流重合/分汊/入海口处的深色断缝） */}
-                  {lightCity.layerVisibility.water && (
-                    <>
-                      {lightCity.features.map((f) => {
-                        const isSel = terrainEditMode && selectedTerrainFeatureId === f.id;
-                        if (f.type === 'waterArea') {
-                          const flat = sampleSmoothClosedPolygon(f.points, resolveLightCityPolygonIterations(f.points));
-                          return (
-                            <Line
-                              key={`wb_${f.id}`}
-                              points={flat}
-                              closed
-                              fill={lightCityPalette.waterBank}
-                              stroke={isSel ? '#2563eb' : lightCityPalette.waterBank}
-                              strokeWidth={isSel ? 3.2 / Math.max(0.35, viewportScaleForHit) : 2.6}
-                              lineJoin="round"
-                              perfectDrawEnabled={false}
-                              listening={false}
-                            />
-                          );
-                        }
-                        if (f.type === 'river') {
-                          const flat = sampleSmoothOpenSpline(f.points, resolveLightCitySplineSegments(f.points));
-                          const bankAdd = f.width < 12 ? 2 : 3;
-                          return (
-                            <Line
-                              key={`wb_${f.id}`}
-                              points={flat}
-                              stroke={isSel ? '#2563eb' : lightCityPalette.waterBank}
-                              strokeWidth={f.width + bankAdd}
-                              lineCap="round"
-                              lineJoin="round"
-                              perfectDrawEnabled={false}
-                              listening={false}
-                            />
-                          );
-                        }
-                        return null;
-                      })}
-                      {lightCity.features.map((f) => {
-                        if (f.type === 'waterArea') {
-                          const flat = sampleSmoothClosedPolygon(f.points, resolveLightCityPolygonIterations(f.points));
-                          return (
-                            <Line
-                              key={`wf_${f.id}`}
-                              points={flat}
-                              closed
-                              fill={lightCityPalette.waterFill}
-                              strokeEnabled={false}
-                              perfectDrawEnabled={false}
-                              onClick={(e) => {
-                                if (!terrainEditMode || terrainTool !== 'select') return;
-                                e.cancelBubble = true;
-                                setSelectedTerrainFeatureId(f.id);
-                              }}
-                              onTap={(e) => {
-                                if (!terrainEditMode || terrainTool !== 'select') return;
-                                e.cancelBubble = true;
-                                setSelectedTerrainFeatureId(f.id);
-                              }}
-                            />
-                          );
-                        }
-                        if (f.type === 'river') {
-                          const flat = sampleSmoothOpenSpline(f.points, resolveLightCitySplineSegments(f.points));
-                          return (
-                            <Line
-                              key={`wf_${f.id}`}
-                              points={flat}
-                              stroke={lightCityPalette.waterFill}
-                              strokeWidth={f.width}
-                              hitStrokeWidth={Math.max(f.width, 22 / Math.max(0.35, viewportScaleForHit))}
-                              lineCap="round"
-                              lineJoin="round"
-                              perfectDrawEnabled={false}
-                              onClick={(e) => {
-                                if (!terrainEditMode || terrainTool !== 'select') return;
-                                e.cancelBubble = true;
-                                setSelectedTerrainFeatureId(f.id);
-                              }}
-                              onTap={(e) => {
-                                if (!terrainEditMode || terrainTool !== 'select') return;
-                                e.cancelBubble = true;
-                                setSelectedTerrainFeatureId(f.id);
-                              }}
-                            />
-                          );
-                        }
-                        return null;
-                      })}
-                    </>
-                  )}
-
-                  {/* 3. 江心洲与海湾离岛 */}
-                  {(lightCity.layerVisibility.water || lightCity.layerVisibility.zones) &&
-                    lightCity.features.map((f) => {
-                      if (f.type !== 'zone' || f.kind !== 'island') return null;
-                      const isSel = terrainEditMode && selectedTerrainFeatureId === f.id;
-                      const flat = sampleSmoothClosedPolygon(f.points, resolveLightCityPolygonIterations(f.points));
-                      return (
-                        <Line
-                          key={f.id}
-                          points={flat}
-                          closed
-                          fill={lightCityPalette.islandFill}
-                          stroke={isSel ? '#2563eb' : lightCityPalette.islandStroke}
-                          strokeWidth={isSel ? 2.4 / Math.max(0.35, viewportScaleForHit) : 1.5}
-                          perfectDrawEnabled={false}
-                          onClick={(e) => {
-                            if (!terrainEditMode || terrainTool !== 'select') return;
-                            e.cancelBubble = true;
-                            setSelectedTerrainFeatureId(f.id);
-                          }}
-                          onTap={(e) => {
-                            if (!terrainEditMode || terrainTool !== 'select') return;
-                            e.cancelBubble = true;
-                            setSelectedTerrainFeatureId(f.id);
-                          }}
-                        />
-                      );
-                    })}
-
-                  {/* 4. 三级道路与环路（双遍融合：路口交汇无缝贯通） */}
-                  {lightCity.layerVisibility.roads && (
-                    <>
-                      {lightCity.features.map((f) => {
-                        if (f.type !== 'road') return null;
-                        const isSel = terrainEditMode && selectedTerrainFeatureId === f.id;
-                        const closed = Boolean(f.closed);
-                        const m = resolveLightCityRoadMetrics(f.kind, f.points.length, lightCityPalette);
-                        const flat = sampleRoundedRoadPolyline(f.points, closed, m.cornerRadius);
-                        return (
-                          <Line
-                            key={`ro_${f.id}`}
-                            points={flat}
-                            closed={closed}
-                            stroke={isSel ? '#2563eb' : m.outerColor}
-                            strokeWidth={m.outerW}
-                            lineCap="round"
-                            lineJoin="round"
-                            perfectDrawEnabled={false}
-                            listening={false}
-                          />
-                        );
-                      })}
-                      {lightCity.features.map((f) => {
-                        if (f.type !== 'road') return null;
-                        const closed = Boolean(f.closed);
-                        const m = resolveLightCityRoadMetrics(f.kind, f.points.length, lightCityPalette);
-                        const flat = sampleRoundedRoadPolyline(f.points, closed, m.cornerRadius);
-                        return (
-                          <Line
-                            key={`ri_${f.id}`}
-                            points={flat}
-                            closed={closed}
-                            stroke={m.innerColor}
-                            strokeWidth={m.innerW}
-                            hitStrokeWidth={Math.max(m.outerW + 10, 18 / Math.max(0.35, viewportScaleForHit))}
-                            lineCap="round"
-                            lineJoin="round"
-                            perfectDrawEnabled={false}
-                            onClick={(e) => {
-                              if (!terrainEditMode || terrainTool !== 'select') return;
-                              e.cancelBubble = true;
-                              setSelectedTerrainFeatureId(f.id);
-                            }}
-                            onTap={(e) => {
-                              if (!terrainEditMode || terrainTool !== 'select') return;
-                              e.cancelBubble = true;
-                              setSelectedTerrainFeatureId(f.id);
-                            }}
-                          />
-                        );
-                      })}
-                    </>
-                  )}
-
-                  {/* 5. 极简片区水印地名 */}
-                  {lightCity.layerVisibility.labels &&
-                    lightCity.features.map((f) => {
-                      if (f.type !== 'label') return null;
-                      const isSel = terrainEditMode && selectedTerrainFeatureId === f.id;
-                      const fontSize = f.kind === 'district' ? 20 : f.kind === 'water' ? 15 : 16;
-                      const boxW = Math.max(120, f.text.length * (fontSize + 6));
-                      const fill = isSel
-                        ? '#2563eb'
-                        : f.kind === 'district'
-                          ? lightCityPalette.labelDistrict
-                          : f.kind === 'water'
-                            ? lightCityPalette.labelWater
-                            : lightCityPalette.labelSubdistrict;
-                      return (
-                        <Text
-                          key={f.id}
-                          x={f.x - boxW / 2}
-                          y={f.y - fontSize * 0.7}
-                          width={boxW}
-                          height={fontSize * 1.4}
-                          align="center"
-                          verticalAlign="middle"
-                          text={f.text}
-                          fontSize={fontSize}
-                          fontStyle={f.kind === 'water' ? 'italic bold' : 'bold'}
-                          letterSpacing={3}
-                          fill={fill}
-                          perfectDrawEnabled={false}
-                          draggable={!readOnly && terrainEditMode && terrainTool === 'select' && !isSpaceHeld}
-                          onClick={(e) => {
-                            if (!terrainEditMode || terrainTool !== 'select') return;
-                            e.cancelBubble = true;
-                            setSelectedTerrainFeatureId(f.id);
-                          }}
-                          onTap={(e) => {
-                            if (!terrainEditMode || terrainTool !== 'select') return;
-                            e.cancelBubble = true;
-                            if (selectedTerrainFeatureId === f.id) {
-                              setTerrainLabelDraft({
-                                x: f.x,
-                                y: f.y,
-                                value: f.text,
-                                editingFeatureId: f.id
-                              });
-                            } else {
-                              setSelectedTerrainFeatureId(f.id);
-                            }
-                          }}
-                          onDblClick={(e) => {
-                            if (!terrainEditMode) return;
-                            e.cancelBubble = true;
-                            setSelectedTerrainFeatureId(f.id);
-                            setTerrainLabelDraft({
-                              x: f.x,
-                              y: f.y,
-                              value: f.text,
-                              editingFeatureId: f.id
-                            });
-                          }}
-                          onDragEnd={(e) => {
-                            const nx = Math.round((e.target.x() + boxW / 2) * 10) / 10;
-                            const ny = Math.round((e.target.y() + fontSize * 0.7) * 10) / 10;
-                            commitLightCityUpdate((cur) => ({
-                              ...cur,
-                              features: cur.features.map((item) =>
-                                item.id === f.id && item.type === 'label' ? { ...item, x: nx, y: ny } : item
-                              )
-                            }));
-                          }}
-                        />
-                      );
-                    })}
-                </Group>
-              )}
-
-              {/* 底图造景态：选中要素的节点拖拽与中点插入控制柄 + 正在绘制的河道/片区/干道实时预览 */}
-              {!readOnly && isLightCityMode && terrainEditMode && (
-                <Group listening={activeTool !== 'pan' && !isSpaceHeld}>
-                  {terrainTool === 'select' &&
-                    selectedTerrainFeature &&
-                    selectedTerrainFeature.type !== 'label' && (() => {
-                      const pts = selectedTerrainFeature.points;
-                      const isClosed =
-                        selectedTerrainFeature.type === 'zone' ||
-                        selectedTerrainFeature.type === 'waterArea' ||
-                        Boolean(selectedTerrainFeature.type === 'road' && selectedTerrainFeature.closed);
-                      const minPts =
-                        selectedTerrainFeature.type === 'river' ||
-                        (selectedTerrainFeature.type === 'road' && !selectedTerrainFeature.closed)
-                          ? 2
-                          : 3;
-                      const handleR = 6 / Math.max(0.35, viewportScaleForHit);
-                      const midR = 4.2 / Math.max(0.35, viewportScaleForHit);
-                      const edgeCount = isClosed ? pts.length : Math.max(0, pts.length - 1);
-
-                      return (
-                        <>
-                          <Line
-                            points={pts.flatMap((p) => [p.x, p.y])}
-                            closed={isClosed}
-                            stroke="#3b82f6"
-                            strokeWidth={1.3 / Math.max(0.35, viewportScaleForHit)}
-                            dash={[5 / Math.max(0.35, viewportScaleForHit), 4 / Math.max(0.35, viewportScaleForHit)]}
-                            listening={false}
-                            perfectDrawEnabled={false}
-                          />
-                          {/* 边中点加点手柄：单击即可在该边插入新节点方便精细塑形 */}
-                          {Array.from({ length: edgeCount }).map((_, idx) => {
-                            const a = pts[idx];
-                            const b = pts[(idx + 1) % pts.length];
-                            const mx = Math.round(((a.x + b.x) / 2) * 10) / 10;
-                            const my = Math.round(((a.y + b.y) / 2) * 10) / 10;
-                            return (
-                              <Circle
-                                key={`lc_mid_${selectedTerrainFeature.id}_${idx}`}
-                                x={mx}
-                                y={my}
-                                radius={midR}
-                                fill="#dbeafe"
-                                stroke="#2563eb"
-                                strokeWidth={1.4 / Math.max(0.35, viewportScaleForHit)}
-                                hitStrokeWidth={12 / Math.max(0.35, viewportScaleForHit)}
-                                onClick={(e) => {
-                                  e.cancelBubble = true;
-                                  commitLightCityUpdate((cur) => ({
-                                    ...cur,
-                                    features: cur.features.map((item) => {
-                                      if (item.id !== selectedTerrainFeature.id || item.type === 'label') return item;
-                                      const nextPts = [
-                                        ...item.points.slice(0, idx + 1),
-                                        { x: mx, y: my },
-                                        ...item.points.slice(idx + 1)
-                                      ];
-                                      return { ...item, points: nextPts };
-                                    })
-                                  }));
-                                }}
-                              />
-                            );
-                          })}
-                          {/* 顶点拖拽与双击删点手柄 */}
-                          {pts.map((pt, idx) => (
-                            <Circle
-                              key={`lc_vtx_${selectedTerrainFeature.id}_${idx}`}
-                              x={pt.x}
-                              y={pt.y}
-                              radius={handleR}
-                              fill="#ffffff"
-                              stroke="#2563eb"
-                              strokeWidth={2 / Math.max(0.35, viewportScaleForHit)}
-                              hitStrokeWidth={14 / Math.max(0.35, viewportScaleForHit)}
-                              draggable
-                              onClick={(e) => {
-                                e.cancelBubble = true;
-                              }}
-                              onDblClick={(e) => {
-                                e.cancelBubble = true;
-                                if (pts.length <= minPts) return;
-                                commitLightCityUpdate((cur) => ({
-                                  ...cur,
-                                  features: cur.features.map((item) => {
-                                    if (item.id !== selectedTerrainFeature.id || item.type === 'label') return item;
-                                    return {
-                                      ...item,
-                                      points: item.points.filter((_, i) => i !== idx)
-                                    };
-                                  })
-                                }));
-                              }}
-                              onDragEnd={(e) => {
-                                const nx = Math.round(e.target.x() * 10) / 10;
-                                const ny = Math.round(e.target.y() * 10) / 10;
-                                commitLightCityUpdate((cur) => ({
-                                  ...cur,
-                                  features: cur.features.map((item) => {
-                                    if (item.id !== selectedTerrainFeature.id || item.type === 'label') return item;
-                                    return {
-                                      ...item,
-                                      points: item.points.map((p, i) => (i === idx ? { x: nx, y: ny } : p))
-                                    };
-                                  })
-                                }));
-                              }}
-                            />
-                          ))}
-                        </>
-                      );
-                    })()}
-
-                  {/* 绘制新河流/水体/干道/片区时：显影同类既有要素的历史节点锚点（大体量实景城市自动按鼠标邻域裁剪避免数千圆点卡顿） + 实时磁吸靶环 */}
-                  {terrainTool !== 'select' && terrainTool !== 'label' && lightCity && (() => {
-                    const invS = 1 / Math.max(0.35, viewportScaleForHit);
-                    const denseScene = lightCity.features.length > 100;
-                    const localR = 160 * invS;
-                    const refVertices: Array<{ key: string; x: number; y: number }> = [];
-                    lightCity.features.forEach((f) => {
-                      if (f.type === 'label') return;
-                      const match =
-                        terrainTool === 'river' || terrainTool === 'waterArea'
-                          ? f.type === 'river' || f.type === 'waterArea'
-                          : terrainTool === 'road'
-                            ? f.type === 'road'
-                            : f.type === 'zone';
-                      if (!match) return;
-                      f.points.forEach((pt, idx) => {
-                        if (denseScene) {
-                          if (!terrainHoverWorld) return;
-                          if (Math.abs(pt.x - terrainHoverWorld.x) > localR || Math.abs(pt.y - terrainHoverWorld.y) > localR) return;
-                          if (refVertices.length >= 260) return;
-                        }
-                        refVertices.push({ key: `ref_${f.id}_${idx}`, x: pt.x, y: pt.y });
-                      });
-                    });
-                    const snapText = terrainSnap?.snapped
-                      ? terrainSnap.kind === 'vertex'
-                        ? isEn
-                          ? 'Snap to node'
-                          : '接入既有节点'
-                        : isEn
-                          ? 'Branch / merge'
-                          : terrainTool === 'road'
-                            ? '接入既有干道'
-                            : '从河道分汊/汇入'
-                      : '';
-                    return (
-                      <>
-                        {refVertices.map((rv) => (
-                          <Circle
-                            key={rv.key}
-                            x={rv.x}
-                            y={rv.y}
-                            radius={4.2 * invS}
-                            fill="#ffffff"
-                            stroke="#3b82f6"
-                            strokeWidth={1.6 * invS}
-                            opacity={0.78}
-                            listening={false}
-                            perfectDrawEnabled={false}
-                          />
-                        ))}
-                        {terrainSnap?.snapped && (
-                          <Group x={terrainSnap.x} y={terrainSnap.y} listening={false}>
-                            <Circle
-                              radius={8.5 * invS}
-                              fill="rgba(37, 99, 235, 0.16)"
-                              stroke="#2563eb"
-                              strokeWidth={2 * invS}
-                              perfectDrawEnabled={false}
-                            />
-                            <Circle
-                              radius={3.4 * invS}
-                              fill="#2563eb"
-                              perfectDrawEnabled={false}
-                            />
-                            {snapText && (
-                              <Text
-                                x={11 * invS}
-                                y={-7 * invS}
-                                text={snapText}
-                                fontSize={11.5 * invS}
-                                fontStyle="bold"
-                                fill="#1d4ed8"
-                                perfectDrawEnabled={false}
-                              />
-                            )}
-                          </Group>
-                        )}
-                      </>
-                    );
-                  })()}
-
-                  {/* 正在落点绘制中的地形草稿实时预览 */}
-                  {terrainDraftPoints.length > 0 && (() => {
-                    const previewPts = terrainHoverWorld
-                      ? [...terrainDraftPoints, terrainHoverWorld]
-                      : terrainDraftPoints;
-                    const isPoly = terrainTool === 'waterArea' || terrainTool === 'zone';
-                    const flat =
-                      terrainTool === 'river'
-                        ? sampleSmoothOpenSpline(previewPts, 8)
-                        : isPoly && previewPts.length >= 3
-                          ? sampleSmoothClosedPolygon(previewPts, 2)
-                          : sampleRoundedRoadPolyline(previewPts, false, 30);
-                    return (
-                      <>
-                        <Line
-                          points={flat}
-                          closed={isPoly && previewPts.length >= 3}
-                          fill={
-                            terrainTool === 'waterArea'
-                              ? terrainWaterSubKind === 'island'
-                                ? 'rgba(246, 247, 249, 0.86)'
-                                : 'rgba(200, 225, 244, 0.72)'
-                              : terrainTool === 'zone'
-                                ? terrainZoneSubKind === 'park'
-                                  ? 'rgba(222, 237, 227, 0.78)'
-                                  : 'rgba(235, 239, 244, 0.8)'
-                                : undefined
-                          }
-                          stroke={terrainTool === 'river' ? lightCityPalette.waterFill : '#2563eb'}
-                          strokeWidth={
-                            terrainTool === 'river'
-                              ? terrainRiverWidth
-                              : terrainTool === 'road'
-                                ? terrainRoadSubKind === 'express'
-                                  ? 9
-                                  : terrainRoadSubKind === 'street'
-                                    ? 3.2
-                                    : 6
-                                : 2 / Math.max(0.35, viewportScaleForHit)
-                          }
-                          lineCap="round"
-                          lineJoin="round"
-                          dash={
-                            terrainTool === 'river'
-                              ? undefined
-                              : [6 / Math.max(0.35, viewportScaleForHit), 4 / Math.max(0.35, viewportScaleForHit)]
-                          }
-                          opacity={0.86}
-                          listening={false}
-                          perfectDrawEnabled={false}
-                        />
-                        {terrainDraftPoints.map((pt, idx) => (
-                          <Circle
-                            key={`draft_pt_${idx}`}
-                            x={pt.x}
-                            y={pt.y}
-                            radius={(idx === 0 ? 6.5 : 4.8) / Math.max(0.35, viewportScaleForHit)}
-                            fill={idx === 0 ? '#dbeafe' : '#ffffff'}
-                            stroke="#2563eb"
-                            strokeWidth={2 / Math.max(0.35, viewportScaleForHit)}
-                            listening={false}
-                            perfectDrawEnabled={false}
-                          />
-                        ))}
-                      </>
-                    );
-                  })()}
-                </Group>
-              )}
+              <CanvasTerrainLayer
+                readOnly={readOnly}
+                isLightCityMode={isLightCityMode}
+                lightCity={lightCity}
+                lightCityPalette={lightCityPalette}
+                terrainEditMode={terrainEditMode}
+                terrainTool={terrainTool}
+                activeTool={activeTool}
+                isSpaceHeld={isSpaceHeld}
+                viewportScaleForHit={viewportScaleForHit}
+                selectedTerrainFeatureId={selectedTerrainFeatureId}
+                selectedTerrainFeature={selectedTerrainFeature}
+                terrainDraftPoints={terrainDraftPoints}
+                terrainHoverWorld={terrainHoverWorld}
+                terrainSnap={terrainSnap}
+                terrainRiverWidth={terrainRiverWidth}
+                terrainWaterSubKind={terrainWaterSubKind}
+                terrainZoneSubKind={terrainZoneSubKind}
+                terrainRoadSubKind={terrainRoadSubKind}
+                isEn={isEn}
+                onSelectTerrainFeatureId={setSelectedTerrainFeatureId}
+                onSetTerrainLabelDraft={setTerrainLabelDraft}
+                onCommitLightCityUpdate={commitLightCityUpdate}
+              />
 
               <Group
                 ref={mainNetworkGroupRef}
@@ -7115,1176 +6136,113 @@ const Canvas: React.FC<CanvasProps> = ({
         );
       })()}
 
-      {/* 移动端非阻塞选中态动作抽屉条（覆盖站点改名/起笔/八向方位/备注 与 区间插站/并行对调/拐点调节，且不阻挡单指继续拖拽站点） */}
-      {isCompact &&
-        !readOnly &&
-        !terrainEditMode &&
-        !inlineRename &&
-        !arcEditorWaypoint &&
-        activeTool === 'select' &&
-        (() => {
-          if (selectedStationIds.size === 1) {
-            const stId = Array.from(selectedStationIds)[0];
-            const st = stationById.get(stId);
-            if (!st) return null;
-            if (isJunctionStation(st)) {
-              return (
-                <div className="metro-mobile-sel-bar" onMouseDown={(e) => e.stopPropagation()}>
-                  <div className="metro-mobile-sel-bar__row">
-                    <span className="metro-mobile-sel-bar__title">
-                      <span
-                        className="metro-floating-menu__dot"
-                        style={{ backgroundColor: getStationColor(st.id) }}
-                      />
-                      <span>{isEn ? 'Junction' : '线路分岔点'}</span>
-                    </span>
-                    <div className="metro-mobile-sel-bar__actions">
-                      <button
-                        type="button"
-                        className="metro-mobile-sel-bar__chip is-primary"
-                        onClick={() => {
-                          if (!currentLineId) {
-                            const owning = lines.find((l) => l.stationIds.includes(st.id));
-                            if (owning) onSelectLine?.(owning.id);
-                            else if (!requireSelectedLineForDraw()) return;
-                          }
-                          setSelectedStationIds(new Set());
-                          setActiveTool('draw');
-                          setDrawAnchorStationId(st.id);
-                          setDrawPendingWaypoints([]);
-                        }}
-                      >
-                        <NodeIndexOutlined /> {isEn ? 'Branch' : '拉支线'}
-                      </button>
-                      <button
-                        type="button"
-                        className="metro-mobile-sel-bar__chip"
-                        onClick={() => {
-                          onBeginInteraction?.();
-                          const promotedName = generateNextStationName(stations);
-                          onUpdateStation({ ...st, kind: undefined, name: promotedName, labelPosition: 'auto' });
-                          setSelectedStationIds(new Set());
-                          setInlineRename({ stationId: st.id, value: promotedName, originalName: promotedName });
-                        }}
-                      >
-                        <PlusCircleOutlined /> {isEn ? 'To Station' : '转为车站'}
-                      </button>
-                      <button
-                        type="button"
-                        className="metro-mobile-sel-bar__chip is-danger"
-                        onClick={() => {
-                          onDeleteStation(st.id);
-                          setSelectedStationIds(new Set());
-                        }}
-                      >
-                        <DeleteOutlined />
-                      </button>
-                      <button
-                        type="button"
-                        className="metro-mobile-sel-bar__close"
-                        onClick={() => setSelectedStationIds(new Set())}
-                        aria-label="关闭选中条"
-                      >
-                        <CloseOutlined />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            }
-            const curLabelPos: StationLabelPosition = st.labelPosition || 'auto';
-            const inCurrentLine = Boolean(currentLine && currentLine.stationIds.includes(st.id));
-            return (
-              <div className="metro-mobile-sel-bar" onMouseDown={(e) => e.stopPropagation()}>
-                <div className="metro-mobile-sel-bar__row">
-                  <span className="metro-mobile-sel-bar__title">
-                    <span
-                      className="metro-floating-menu__dot"
-                      style={{ backgroundColor: getStationColor(st.id) }}
-                    />
-                    <span>{st.name}</span>
-                  </span>
-                  <div className="metro-mobile-sel-bar__actions">
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip is-primary"
-                      onClick={() =>
-                        setInlineRename({ stationId: st.id, value: st.name, originalName: st.name })
-                      }
-                    >
-                      <EditOutlined /> {isEn ? 'Rename' : '改名'}
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip"
-                      onClick={() => {
-                        if (!currentLineId) {
-                          const owning = lines.find((l) => l.stationIds.includes(st.id));
-                          if (owning) onSelectLine?.(owning.id);
-                          else if (!requireSelectedLineForDraw()) return;
-                        }
-                        setSelectedStationIds(new Set());
-                        setActiveTool('draw');
-                        setDrawAnchorStationId(st.id);
-                        setDrawPendingWaypoints([]);
-                      }}
-                    >
-                      <NodeIndexOutlined /> {isEn ? 'Extend' : '起笔/支线'}
-                    </button>
-                    <button
-                      type="button"
-                      className={`metro-mobile-sel-bar__chip${mobileLabelPosOpen ? ' is-active' : ''}`}
-                      onClick={() => setMobileLabelPosOpen((v) => !v)}
-                    >
-                      {isEn ? 'Label' : '站名方位'}
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip"
-                      onClick={() => setStationInfoModal({ visible: true, station: st, note: st.note || '' })}
-                    >
-                      {isEn ? 'Note' : '备注'}
-                    </button>
-                    {inCurrentLine && currentLine && onRemoveStationFromLine ? (
-                      <button
-                        type="button"
-                        className="metro-mobile-sel-bar__chip"
-                        onClick={() => {
-                          onRemoveStationFromLine(currentLine.id, st.id);
-                          setSelectedStationIds(new Set());
-                        }}
-                      >
-                        <DisconnectOutlined /> {isEn ? 'Detach' : '移出当前线'}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip is-danger"
-                      onClick={() => {
-                        onDeleteStation(st.id);
-                        setSelectedStationIds(new Set());
-                      }}
-                    >
-                      <DeleteOutlined />
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__close"
-                      onClick={() => setSelectedStationIds(new Set())}
-                      aria-label="关闭选中条"
-                    >
-                      <CloseOutlined />
-                    </button>
-                  </div>
-                </div>
-                {mobileLabelPosOpen ? (
-                  <div className="metro-mobile-sel-bar__subrow">
-                    {LABEL_POSITION_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        className={`metro-label-pos-chip${curLabelPos === opt.key ? ' is-active' : ''}`}
-                        onClick={() => {
-                          onBeginInteraction?.();
-                          onUpdateStation({ ...st, labelPosition: opt.key });
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            );
-          }
-
-          if (selectedSectionId) {
-            const sec = sectionById.get(selectedSectionId);
-            if (!sec) return null;
-            const secLine = lineById.get(sec.lineId);
-            const pMeta = parallelMetaBySectionId.get(sec.id);
-            const isHoriz = pMeta?.axisHint === 'horizontal';
-            const secWps = getSectionWaypoints(sec.id);
-            return (
-              <div className="metro-mobile-sel-bar" onMouseDown={(e) => e.stopPropagation()}>
-                <div className="metro-mobile-sel-bar__row">
-                  <span className="metro-mobile-sel-bar__title">
-                    <span
-                      className="metro-floating-menu__dot"
-                      style={{ backgroundColor: secLine?.color || '#3b82f6' }}
-                    />
-                    <span>{secLine ? `${secLine.name} · 区间` : '区间'}</span>
-                  </span>
-                  <div className="metro-mobile-sel-bar__actions">
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip is-primary"
-                      onClick={() => {
-                        const sSt = stationById.get(sec.startStationId);
-                        const eSt = stationById.get(sec.endStationId);
-                        const fallbackWorld =
-                          sSt && eSt
-                            ? { x: (sSt.x + eSt.x) / 2, y: (sSt.y + eSt.y) / 2 }
-                            : { x: 0, y: 0 };
-                        const tap =
-                          lastSectionTapRef.current?.sectionId === sec.id
-                            ? lastSectionTapRef.current
-                            : { world: fallbackWorld, screen: worldToScreenPoint(fallbackWorld) };
-                        setSelectedSectionId(null);
-                        insertStationIntoSectionAt(sec, tap.world, tap.screen, false);
-                      }}
-                    >
-                      <PlusCircleOutlined /> {isEn ? 'Insert Station' : '在此插站'}
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip"
-                      onClick={() => {
-                        const sSt = stationById.get(sec.startStationId);
-                        const eSt = stationById.get(sec.endStationId);
-                        const fallbackWorld =
-                          sSt && eSt
-                            ? { x: (sSt.x + eSt.x) / 2, y: (sSt.y + eSt.y) / 2 }
-                            : { x: 0, y: 0 };
-                        const tap =
-                          lastSectionTapRef.current?.sectionId === sec.id
-                            ? lastSectionTapRef.current
-                            : { world: fallbackWorld, screen: worldToScreenPoint(fallbackWorld) };
-                        setSelectedSectionId(null);
-                        branchFromSectionAt(sec, tap.world, tap.screen, { alsoConnectFromAnchor: false });
-                      }}
-                    >
-                      <NodeIndexOutlined /> {isEn ? 'Branch' : '出岔引支线'}
-                    </button>
-                    {pMeta && pMeta.totalSlots === 2 ? (
-                      <button
-                        type="button"
-                        className="metro-mobile-sel-bar__chip"
-                        onClick={() => handleReorderParallelSection(sec.id, 'swap', false)}
-                      >
-                        <SwapOutlined /> {isHoriz ? '对调上下' : '对调左右'}
-                      </button>
-                    ) : null}
-                    {pMeta && pMeta.totalSlots > 2 ? (
-                      <>
-                        <button
-                          type="button"
-                          className="metro-mobile-sel-bar__chip"
-                          disabled={pMeta.slotIndex <= 0}
-                          onClick={() => handleReorderParallelSection(sec.id, 'prev', false)}
-                        >
-                          {isHoriz ? <ArrowUpOutlined /> : <ArrowLeftOutlined />}
-                        </button>
-                        <button
-                          type="button"
-                          className="metro-mobile-sel-bar__chip"
-                          disabled={pMeta.slotIndex >= pMeta.totalSlots - 1}
-                          onClick={() => handleReorderParallelSection(sec.id, 'next', false)}
-                        >
-                          {isHoriz ? <ArrowDownOutlined /> : <ArrowRightOutlined />}
-                        </button>
-                      </>
-                    ) : null}
-                    {secWps.map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        className="metro-mobile-sel-bar__chip"
-                        onClick={() => {
-                          setSelectedWaypoint({ sectionId: sec.id, waypointIndex: idx });
-                          setArcEditorWaypoint({ sectionId: sec.id, waypointIndex: idx });
-                        }}
-                      >
-                        {isEn ? `Bend ${idx + 1}` : `拐点 ${idx + 1}`}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__chip is-danger"
-                      onClick={() => {
-                        onDeleteSection(sec.id);
-                        setSelectedSectionId(null);
-                      }}
-                    >
-                      <DeleteOutlined />
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-mobile-sel-bar__close"
-                      onClick={() => setSelectedSectionId(null)}
-                      aria-label="关闭选中条"
-                    >
-                      <CloseOutlined />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          }
-          return null;
-        })()}
-
-      {/* 途经点圆弧调节弹窗（桌面端悬浮在节点旁，移动端自动沉入底部主控坞正上方） */}
-      {!readOnly && activeWaypointArcGeometry && (() => {
-        const screen = worldToScreenPoint(activeWaypointArcGeometry.currPt);
-        const left = Math.max(14, Math.min(screen.x + 18, stageSize.width - 276));
-        const top = Math.max(58, Math.min(screen.y - 26, stageSize.height - 156));
-        const wp = activeWaypointArcGeometry.waypoint;
-        const secId = activeWaypointArcGeometry.section.id;
-        const wpIdx = activeWaypointArcGeometry.waypointIndex;
-        const isArcMode = wp.mode === 'arc';
-        const curRadius = Math.round(activeWaypointArcGeometry.effectiveRadius);
-        const maxSliderR = Math.max(
-          120,
-          Math.min(600, Math.round(activeWaypointArcGeometry.handleInfo?.maxRadius || 180))
-        );
-
-        const applyWpPatch = (patch: Partial<Waypoint>, record = true) => {
-          if (record) onBeginInteraction?.();
-          const cur = getSectionWaypoints(secId);
-          writeSectionWaypoints(
-            secId,
-            cur.map((item, i) => (i === wpIdx ? { ...item, ...patch } : item))
-          );
-        };
-
-        return (
-          <div
-            className={`metro-wp-arc-bar${isCompact ? ' is-mobile-docked' : ''}`}
-            style={isCompact ? undefined : { left, top }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="metro-wp-arc-bar__top">
-              <ElasticCapsuleTabs<'corner' | 'arc'>
-                size="sm"
-                ariaLabel="圆弧模式切换"
-                value={isArcMode ? 'arc' : 'corner'}
-                onChange={(mode) => {
-                  if (mode === 'arc') applyWpPatch({ mode: 'arc' });
-                  else applyWpPatch({ mode: 'corner', radius: curRadius || 28 });
-                }}
-                options={[
-                  { value: 'corner', label: isEn ? 'Fillet Arc' : '相切圆弧' },
-                  { value: 'arc', label: isEn ? '3-Pt Arc' : '过点正圆弧' }
-                ]}
-              />
-              <div className="metro-wp-arc-bar__actions">
-                <button
-                  type="button"
-                  className="metro-wp-arc-bar__icon-btn"
-                  title="隐藏该途经点圆点手柄"
-                  onClick={() => {
-                    applyWpPatch({ hidden: true });
-                    setArcEditorWaypoint(null);
-                  }}
-                >
-                  <EyeInvisibleOutlined />
-                </button>
-                <button
-                  type="button"
-                  className="metro-wp-arc-bar__icon-btn is-danger"
-                  title="删除该途经点"
-                  onClick={() => deleteWaypoint(secId, wpIdx)}
-                >
-                  <DeleteOutlined />
-                </button>
-                <button
-                  type="button"
-                  className="metro-wp-arc-bar__icon-btn"
-                  title="关闭"
-                  onClick={() => setArcEditorWaypoint(null)}
-                >
-                  <CloseOutlined style={{ fontSize: 11 }} />
-                </button>
-              </div>
-            </div>
-
-            {!isArcMode ? (
-              <>
-                <div className="metro-wp-arc-bar__presets">
-                  {[
-                    { label: isEn ? 'Sharp' : '折角 0', r: 0 },
-                    { label: isEn ? 'S 20' : '小弧 20', r: 20 },
-                    { label: isEn ? 'M 48' : '中弧 48', r: 48 },
-                    { label: isEn ? 'L 96' : '大弧 96', r: 96 }
-                  ].map((preset) => (
-                    <button
-                      key={preset.r}
-                      type="button"
-                      className={`metro-wp-arc-bar__chip${Math.abs(curRadius - preset.r) <= 2 ? ' is-active' : ''}`}
-                      onClick={() => applyWpPatch({ mode: 'corner', radius: preset.r })}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="metro-wp-arc-bar__slider-row">
-                  <span>{isEn ? 'Radius' : '圆弧半径'}</span>
-                  <input
-                    type="range"
-                    className="metro-wp-arc-bar__slider"
-                    min={0}
-                    max={maxSliderR}
-                    value={Math.min(maxSliderR, curRadius)}
-                    onMouseDown={() => onBeginInteraction?.()}
-                    onChange={(e) => applyWpPatch({ mode: 'corner', radius: Number(e.target.value) }, false)}
-                  />
-                  <span className="metro-wp-arc-bar__val">R {curRadius}</span>
-                </div>
-              </>
-            ) : (
-              <div className="metro-wp-arc-bar__hint">
-                {isEn
-                  ? 'Pure circular arc passing through prev → this point → next. Drag point 360° to sculpt.'
-                  : '已生成穿过该点的标准正圆弧，直接 360° 拖动圆点即可调整曲率。'}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* 画布颜色弹窗与隐藏底图上传 */}
-      <DraggableModal
-        title="更改画布颜色"
-        open={canvasColorModal.visible}
-        onOk={handleConfirmCanvasColor}
-        onCancel={() =>
-          setCanvasColorModal((prev) => ({
-            ...prev,
-            visible: false,
-            currentColor: canvasBackgroundColor,
-            showPicker: false
-          }))
-        }
-        okText="确认"
-        cancelText="取消"
-      >
-        <div style={{ marginBottom: 16 }}>选择画布底色：</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {LINE_COLORS.map((color) => (
-            <div
-              key={color}
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: '50%',
-                backgroundColor: color,
-                border: color === canvasColorModal.currentColor ? '3px solid #1890ff' : '2px solid #d9d9d9',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}
-              onClick={() => setCanvasColorModal((prev) => ({ ...prev, currentColor: color }))}
-            >
-              {color === canvasColorModal.currentColor && (
-                <span style={{ color: '#fff', fontSize: 15, fontWeight: 'bold' }}>✓</span>
-              )}
-            </div>
-          ))}
-        </div>
-        <div style={{ marginTop: 16 }}>
-          <Button
-            type="dashed"
-            block
-            onClick={() => setCanvasColorModal((prev) => ({ ...prev, showPicker: true }))}
-          >
-            自定义颜色
-          </Button>
-        </div>
-        {canvasColorModal.showPicker && (
-          <div style={{ marginTop: 16, textAlign: 'center' }}>
-            <ColorPicker
-              value={canvasColorModal.currentColor || getDefaultCanvasBackground(mapSettings.canvasTheme)}
-              onChange={(color) => setCanvasColorModal((prev) => ({ ...prev, currentColor: color.toHexString() }))}
-              showText
-            />
-          </div>
-        )}
-      </DraggableModal>
-
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleImportImage}
-        style={{ display: 'none' }}
+      <CanvasSelectionModals
+        readOnly={readOnly}
+        isCompact={isCompact}
+        isEn={isEn}
+        terrainEditMode={terrainEditMode}
+        hasInlineRename={Boolean(inlineRename)}
+        hasArcEditorWaypoint={Boolean(arcEditorWaypoint)}
+        activeTool={activeTool}
+        lines={lines}
+        stations={stations}
+        lineById={lineById}
+        stationById={stationById}
+        sectionById={sectionById}
+        currentLineId={currentLineId}
+        currentLine={currentLine}
+        mapSettings={mapSettings}
+        stageSize={stageSize}
+        selectedStationIds={selectedStationIds}
+        selectedSectionId={selectedSectionId}
+        mobileLabelPosOpen={mobileLabelPosOpen}
+        parallelMetaBySectionId={parallelMetaBySectionId}
+        lastSectionTap={lastSectionTapRef.current}
+        activeWaypointArcGeometry={activeWaypointArcGeometry}
+        canvasBackgroundColor={canvasBackgroundColor}
+        canvasColorModal={canvasColorModal}
+        stationInfoModal={stationInfoModal}
+        imageInputRef={imageInputRef}
+        getStationColor={getStationColor}
+        getSectionWaypoints={getSectionWaypoints}
+        writeSectionWaypoints={writeSectionWaypoints}
+        worldToScreenPoint={worldToScreenPoint}
+        requireSelectedLineForDraw={requireSelectedLineForDraw}
+        onSelectLine={onSelectLine}
+        onBeginInteraction={onBeginInteraction}
+        onUpdateStation={onUpdateStation}
+        onDeleteStation={onDeleteStation}
+        onRemoveStationFromLine={onRemoveStationFromLine}
+        onDeleteSection={onDeleteSection}
+        onSetSelectedStationIds={setSelectedStationIds}
+        onSetSelectedSectionId={setSelectedSectionId}
+        onSetActiveTool={setActiveTool}
+        onSetDrawAnchorStationId={setDrawAnchorStationId}
+        onSetDrawPendingWaypoints={setDrawPendingWaypoints}
+        onSetInlineRename={setInlineRename}
+        onToggleMobileLabelPosOpen={() => setMobileLabelPosOpen((v) => !v)}
+        onInsertStationIntoSectionAt={insertStationIntoSectionAt}
+        onBranchFromSectionAt={branchFromSectionAt}
+        onReorderParallelSection={handleReorderParallelSection}
+        onSetSelectedWaypoint={setSelectedWaypoint}
+        onSetArcEditorWaypoint={setArcEditorWaypoint}
+        onDeleteWaypoint={deleteWaypoint}
+        onSetCanvasColorModal={setCanvasColorModal}
+        onConfirmCanvasColor={handleConfirmCanvasColor}
+        onImportImage={handleImportImage}
+        onSetStationInfoModal={setStationInfoModal}
+        onSaveStationNote={handleSaveStationNote}
       />
 
-      {/* 站点详情与附加标注弹窗 */}
-      <DraggableModal
-        title="站点信息"
-        open={stationInfoModal.visible}
-        onCancel={() => setStationInfoModal({ visible: false, station: null, note: '' })}
-        footer={null}
-      >
-        {stationInfoModal.station && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div>
-              <strong>名称：</strong>
-              {stationInfoModal.station.name}
-            </div>
-            <div>
-              <strong>经过线路：</strong>
-              {lines
-                .filter((line) => line.stationIds.includes(stationInfoModal.station!.id))
-                .map((line) => line.name)
-                .join('、') || '无'}
-            </div>
-            <div>
-              <strong>是否换乘站：</strong>
-              {lines.filter((line) => line.stationIds.includes(stationInfoModal.station!.id)).length > 1
-                ? '是'
-                : '否'}
-            </div>
-            <div>
-              <div style={{ marginBottom: 6 }}>
-                <strong>附加标注：</strong>
-              </div>
-              {readOnly ? (
-                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>
-                  {stationInfoModal.note || '暂无公开标注'}
-                </p>
-              ) : (
-                <Input.TextArea
-                  value={stationInfoModal.note}
-                  onChange={(e) => setStationInfoModal((prev) => ({ ...prev, note: e.target.value }))}
-                  placeholder="如：机场、高铁站、交通枢纽等"
-                  rows={3}
-                />
-              )}
-            </div>
-            {!readOnly && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button type="primary" onClick={handleSaveStationNote}>
-                  保存标注
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </DraggableModal>
-
-      {isCompact && (stationContextMenu.visible || sectionContextMenu.visible || canvasContextMenu.visible) ? (
-        <button
-          type="button"
-          className="metro-context-backdrop"
-          aria-label="关闭编辑菜单"
-          onClick={closeAllFloatingMenus}
-        />
-      ) : null}
-
-      {/* 画布右键菜单 */}
-      {canvasContextMenu.visible &&
-        (() => {
-          const menuLeft = Math.max(12, Math.min(canvasContextMenu.x, stageSize.width - 208));
-          const menuTop = Math.max(12, Math.min(canvasContextMenu.y, stageSize.height - 220));
-          return (
-            <div
-              className="canvas-context-menu metro-floating-menu"
-              role="menu"
-              aria-label="画布操作"
-              onMouseDown={(e) => e.stopPropagation()}
-              style={{ top: menuTop, left: menuLeft, zIndex: 1002 }}
-            >
-              <div className="metro-floating-menu__header">画布与引导</div>
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  closeAllFloatingMenus();
-                  setOnboardingState({ open: true, view: 'cheatsheet' });
-                }}
-              >
-                <QuestionCircleOutlined />
-                <span>手势与快捷键指南</span>
-              </button>
-              <div className="metro-floating-menu__divider" />
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  closeAllFloatingMenus();
-                  setCanvasColorModal({
-                    visible: true,
-                    currentColor: canvasBackgroundColor,
-                    showPicker: false
-                  });
-                }}
-              >
-                <BgColorsOutlined />
-                <span>更改画布颜色</span>
-              </button>
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  closeAllFloatingMenus();
-                  imageInputRef.current?.click();
-                }}
-              >
-                <PictureOutlined />
-                <span>导入参考底图</span>
-              </button>
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                disabled={!canvasBackgroundImage}
-                onClick={() => {
-                  if (canvasBackgroundImage) URL.revokeObjectURL(canvasBackgroundImage);
-                  setCanvasBackgroundImage(null);
-                  closeAllFloatingMenus();
-                  message.success?.('参考底图已清除');
-                }}
-              >
-                <DeleteOutlined />
-                <span>清除参考底图</span>
-              </button>
-              <div className="metro-floating-menu__divider" />
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  setCanvasBackgroundColor(getDefaultCanvasBackground(mapSettings.canvasTheme));
-                  closeAllFloatingMenus();
-                }}
-              >
-                <ReloadOutlined />
-                <span>恢复默认画布色</span>
-              </button>
-            </div>
-          );
-        })()}
-
-      {/* 区间与途经点一级右键菜单（点击「调整圆弧」后才打开二级圆弧面板） */}
-      {sectionContextMenu.visible && sectionContextMenu.sectionKey
-        ? (() => {
-            const sectionKey = sectionContextMenu.sectionKey!;
-            const pointIndex = sectionContextMenu.waypointIndex;
-            const sectionWaypoints = getSectionWaypoints(sectionKey);
-            const currentPoint = pointIndex === null ? null : sectionWaypoints[pointIndex];
-            const menuLeft = Math.max(12, Math.min(sectionContextMenu.x, stageSize.width - 236));
-            const menuTop = Math.max(12, Math.min(sectionContextMenu.y, stageSize.height - 260));
-
-            return (
-              <div
-                className="section-context-menu metro-floating-menu"
-                role="region"
-                aria-label="区间操作"
-                onMouseDown={(e) => e.stopPropagation()}
-                style={{ top: menuTop, left: menuLeft, zIndex: 1000, minWidth: 214 }}
-              >
-                {sectionContextMenu.waypointOnly && currentPoint && pointIndex !== null ? (
-                  <>
-                    <div className="metro-floating-menu__header">途经点 #{pointIndex + 1}</div>
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item"
-                      onClick={() => {
-                        const sec = sectionById.get(sectionKey);
-                        closeAllFloatingMenus();
-                        if (sec) {
-                          branchFromSectionAt(
-                            sec,
-                            getWaypointDisplayPoint(currentPoint),
-                            { x: sectionContextMenu.x, y: sectionContextMenu.y },
-                            { atWaypointIndex: pointIndex, alsoConnectFromAnchor: false }
-                          );
-                        }
-                      }}
-                    >
-                      <NodeIndexOutlined />
-                      <span>{isEn ? 'Branch from this waypoint' : '在此途经点引出支线'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item"
-                      onClick={() => {
-                        closeAllFloatingMenus();
-                        setSelectedWaypoint({ sectionId: sectionKey, waypointIndex: pointIndex });
-                        setArcEditorWaypoint({ sectionId: sectionKey, waypointIndex: pointIndex });
-                      }}
-                    >
-                      <EditOutlined />
-                      <span>调整圆弧半径 / 过点圆弧</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item"
-                      onClick={() => {
-                        onBeginInteraction?.();
-                        writeSectionWaypoints(
-                          sectionKey,
-                          sectionWaypoints.map((pt, idx) => (idx === pointIndex ? { ...pt, hidden: true } : pt))
-                        );
-                        closeAllFloatingMenus();
-                      }}
-                    >
-                      <EyeInvisibleOutlined />
-                      <span>隐藏途经点控制柄</span>
-                    </button>
-                    <div className="metro-floating-menu__divider" />
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item is-danger"
-                      onClick={() => {
-                        deleteWaypoint(sectionKey, pointIndex);
-                        closeAllFloatingMenus();
-                      }}
-                    >
-                      <DeleteOutlined />
-                      <span>删除途经点</span>
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div className="metro-floating-menu__header">区间操作</div>
-                    {(() => {
-                      const sec = sectionById.get(sectionKey);
-                      const pMeta = parallelMetaBySectionId.get(sectionKey);
-                      if (!sec || !pMeta || pMeta.totalSlots < 2) return null;
-                      const isHoriz = pMeta.axisHint === 'horizontal';
-                      const isMultiCorridor = pMeta.corridorSectionIds.length > pMeta.localGroupSectionIds.length;
-                      const hasCustomOrder = Boolean(sec.parallelOrder && sec.parallelOrder.length >= 2);
-                      return (
-                        <>
-                          <div
-                            style={{
-                              padding: '4px 10px 6px',
-                              fontSize: 11.5,
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              alignItems: 'center',
-                              gap: 5,
-                              opacity: 0.88
-                            }}
-                          >
-                            <span style={{ opacity: 0.68 }}>{isHoriz ? '上→下：' : '左→右：'}</span>
-                            {pMeta.orderedLineIds.map((lid, idx) => {
-                              const lObj = lineById.get(lid);
-                              if (!lObj) return null;
-                              return (
-                                <span
-                                  key={lid}
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 3,
-                                    fontWeight: lid === sec.lineId ? 700 : 500
-                                  }}
-                                >
-                                  {idx > 0 && <span style={{ opacity: 0.45 }}>·</span>}
-                                  <span
-                                    style={{
-                                      width: 7,
-                                      height: 7,
-                                      borderRadius: '50%',
-                                      backgroundColor: lObj.color,
-                                      display: 'inline-block'
-                                    }}
-                                  />
-                                  <span>{lObj.name}</span>
-                                </span>
-                              );
-                            })}
-                          </div>
-
-                          {pMeta.totalSlots === 2 ? (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                              <button
-                                type="button"
-                                className="metro-floating-menu__item"
-                                style={{ flex: 1 }}
-                                onClick={(ev) => {
-                                  handleReorderParallelSection(sectionKey, 'swap', Boolean(ev.altKey));
-                                  closeAllFloatingMenus();
-                                }}
-                              >
-                                <SwapOutlined />
-                                <span>{isHoriz ? '对调并行上下顺序' : '对调并行左右顺序'}</span>
-                              </button>
-                              {isMultiCorridor && (
-                                <button
-                                  type="button"
-                                  className="metro-floating-menu__mini-btn"
-                                  title="仅对调当前单区间的并行位置，保持其余共线段不变"
-                                  onClick={() => {
-                                    handleReorderParallelSection(sectionKey, 'swap', true);
-                                    closeAllFloatingMenus();
-                                  }}
-                                >
-                                  仅本段
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            <div style={{ display: 'flex', gap: 4, padding: '2px 6px 4px' }}>
-                              <button
-                                type="button"
-                                className="metro-floating-menu__mini-btn"
-                                style={{ flex: 1, justifyContent: 'center' }}
-                                disabled={pMeta.slotIndex <= 0}
-                                onClick={(ev) => {
-                                  handleReorderParallelSection(sectionKey, 'prev', Boolean(ev.altKey));
-                                  closeAllFloatingMenus();
-                                }}
-                              >
-                                {isHoriz ? <ArrowUpOutlined /> : <ArrowLeftOutlined />}
-                                <span>{isHoriz ? '上移' : '左移'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="metro-floating-menu__mini-btn"
-                                style={{ flex: 1, justifyContent: 'center' }}
-                                disabled={pMeta.slotIndex >= pMeta.totalSlots - 1}
-                                onClick={(ev) => {
-                                  handleReorderParallelSection(sectionKey, 'next', Boolean(ev.altKey));
-                                  closeAllFloatingMenus();
-                                }}
-                              >
-                                {isHoriz ? <ArrowDownOutlined /> : <ArrowRightOutlined />}
-                                <span>{isHoriz ? '下移' : '右移'}</span>
-                              </button>
-                              {hasCustomOrder && (
-                                <button
-                                  type="button"
-                                  className="metro-floating-menu__mini-btn"
-                                  title="恢复按左侧线路列表排序"
-                                  onClick={() => {
-                                    handleReorderParallelSection(sectionKey, 'reset', false);
-                                    closeAllFloatingMenus();
-                                  }}
-                                >
-                                  重置
-                                </button>
-                              )}
-                            </div>
-                          )}
-                          <div className="metro-floating-menu__divider" />
-                        </>
-                      );
-                    })()}
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item"
-                      onClick={() => {
-                        const sec = sectionById.get(sectionKey);
-                        const stage = stageRef.current;
-                        if (sec && stage) {
-                          const worldPos = getPointerWorldPosition(stage, {
-                            x: sectionContextMenu.x,
-                            y: sectionContextMenu.y
-                          });
-                          closeAllFloatingMenus();
-                          insertStationIntoSectionAt(
-                            sec,
-                            worldPos,
-                            { x: sectionContextMenu.x, y: sectionContextMenu.y },
-                            false
-                          );
-                        }
-                      }}
-                    >
-                      <PlusCircleOutlined />
-                      <span>在此处插入中间站</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item"
-                      onClick={() => {
-                        const sec = sectionById.get(sectionKey);
-                        const stage = stageRef.current;
-                        if (sec && stage) {
-                          const worldPos = getPointerWorldPosition(stage, {
-                            x: sectionContextMenu.x,
-                            y: sectionContextMenu.y
-                          });
-                          closeAllFloatingMenus();
-                          branchFromSectionAt(
-                            sec,
-                            worldPos,
-                            { x: sectionContextMenu.x, y: sectionContextMenu.y },
-                            { alsoConnectFromAnchor: false }
-                          );
-                        }
-                      }}
-                    >
-                      <NodeIndexOutlined />
-                      <span>{isEn ? 'Branch from here (no station)' : '在此处出岔引支线（无站名）'}</span>
-                    </button>
-                    {sectionWaypoints.length > 0 ? (
-                      <div className="metro-floating-menu__wp-list">
-                        {sectionWaypoints.map((pt, idx) => (
-                          <div key={idx} className="metro-floating-menu__wp-row">
-                            <span className="metro-floating-menu__wp-label">拐点 {idx + 1}</span>
-                            <button
-                              type="button"
-                              className="metro-floating-menu__mini-btn"
-                              onClick={() => {
-                                closeAllFloatingMenus();
-                                setSelectedWaypoint({ sectionId: sectionKey, waypointIndex: idx });
-                                setArcEditorWaypoint({ sectionId: sectionKey, waypointIndex: idx });
-                              }}
-                            >
-                              圆弧
-                            </button>
-                            <button
-                              type="button"
-                              className="metro-floating-menu__mini-btn"
-                              onClick={() => {
-                                onBeginInteraction?.();
-                                writeSectionWaypoints(
-                                  sectionKey,
-                                  sectionWaypoints.map((item, i) =>
-                                    i === idx ? { ...item, hidden: !item.hidden } : item
-                                  )
-                                );
-                                closeAllFloatingMenus();
-                              }}
-                            >
-                              {pt.hidden ? (
-                                <>
-                                  <EyeOutlined /> 显示
-                                </>
-                              ) : (
-                                <>
-                                  <EyeInvisibleOutlined /> 隐藏
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              className="metro-floating-menu__mini-btn is-danger"
-                              onClick={() => {
-                                deleteWaypoint(sectionKey, idx);
-                                closeAllFloatingMenus();
-                              }}
-                            >
-                              删除
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="metro-floating-menu__empty">按住线段直接拖动即可生出 360° 途经点</div>
-                    )}
-                    <div className="metro-floating-menu__divider" />
-                    <button
-                      type="button"
-                      className="metro-floating-menu__item is-danger"
-                      onClick={() => {
-                        onDeleteSection(sectionKey);
-                        closeAllFloatingMenus();
-                      }}
-                    >
-                      <DeleteOutlined />
-                      <span>删除当前区间</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            );
-          })()
-        : null}
-
-      {/* 站点右键菜单 */}
-      {stationContextMenu.visible &&
-        stationContextMenu.station &&
-        (() => {
-          const st = stationContextMenu.station!;
-          const isJunction = isJunctionStation(st);
-          const menuLeft = Math.max(12, Math.min(stationContextMenu.x, stageSize.width - 248));
-          const menuTop = Math.max(12, Math.min(stationContextMenu.y, stageSize.height - (isJunction ? 210 : 365)));
-          const curLabelPos: StationLabelPosition = st.labelPosition || 'auto';
-          const inCurrentLine = Boolean(currentLine && currentLine.stationIds.includes(st.id));
-
-          if (isJunction) {
-            return (
-              <div
-                className="station-context-menu metro-floating-menu"
-                role="region"
-                aria-label="分岔点操作"
-                onMouseDown={(e) => e.stopPropagation()}
-                style={{ top: menuTop, left: menuLeft, zIndex: 1000, width: 236 }}
-              >
-                <div className="metro-floating-menu__header">
-                  <span className="metro-floating-menu__dot" style={{ backgroundColor: getStationColor(st.id) }} />
-                  <span className="metro-floating-menu__title">{isEn ? 'Track Junction' : '线路分岔点（无站名）'}</span>
-                </div>
-
-                <button
-                  type="button"
-                  className="metro-floating-menu__item"
-                  onClick={() => {
-                    closeAllFloatingMenus();
-                    if (!currentLineId) {
-                      const owning = lines.find((l) => l.stationIds.includes(st.id));
-                      if (owning) onSelectLine?.(owning.id);
-                      else if (!requireSelectedLineForDraw()) return;
-                    }
-                    setActiveTool('draw');
-                    setDrawAnchorStationId(st.id);
-                    setDrawPendingWaypoints([]);
-                  }}
-                >
-                  <NodeIndexOutlined />
-                  <span>{isEn ? 'Branch from this junction' : '从分岔点引出支线'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="metro-floating-menu__item"
-                  onClick={() => {
-                    closeAllFloatingMenus();
-                    onBeginInteraction?.();
-                    const promotedName = generateNextStationName(stations);
-                    onUpdateStation({
-                      ...st,
-                      kind: undefined,
-                      name: promotedName,
-                      labelPosition: 'auto'
-                    });
-                    setInlineRename({ stationId: st.id, value: promotedName, originalName: promotedName });
-                  }}
-                >
-                  <PlusCircleOutlined />
-                  <span>{isEn ? 'Convert to regular station' : '转为普通车站'}</span>
-                </button>
-
-                <div className="metro-floating-menu__divider" />
-                <button
-                  type="button"
-                  className="metro-floating-menu__item is-danger"
-                  onClick={() => {
-                    onDeleteStation(st.id);
-                    closeAllFloatingMenus();
-                  }}
-                >
-                  <DeleteOutlined />
-                  <span>{isEn ? 'Delete junction (merge sections)' : '删除分岔点（合并区间）'}</span>
-                </button>
-              </div>
-            );
-          }
-
-          return (
-            <div
-              className="station-context-menu metro-floating-menu"
-              role="region"
-              aria-label="站点操作"
-              onMouseDown={(e) => e.stopPropagation()}
-              style={{ top: menuTop, left: menuLeft, zIndex: 1000, width: 236 }}
-            >
-              <div className="metro-floating-menu__header">
-                <span className="metro-floating-menu__dot" style={{ backgroundColor: getStationColor(st.id) }} />
-                <span className="metro-floating-menu__title">{st.name}</span>
-              </div>
-
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  closeAllFloatingMenus();
-                  if (!currentLineId) {
-                    const owning = lines.find((l) => l.stationIds.includes(st.id));
-                    if (owning) onSelectLine?.(owning.id);
-                    else if (!requireSelectedLineForDraw()) return;
-                  }
-                  setActiveTool('draw');
-                  setDrawAnchorStationId(st.id);
-                  setDrawPendingWaypoints([]);
-                }}
-              >
-                <NodeIndexOutlined />
-                <span>从此处起笔延伸 / 拉支线</span>
-              </button>
-
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  closeAllFloatingMenus();
-                  setInlineRename({ stationId: st.id, value: st.name, originalName: st.name });
-                }}
-              >
-                <EditOutlined />
-                <span>修改站名</span>
-              </button>
-
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  closeAllFloatingMenus();
-                  setStationInfoModal({ visible: true, station: st, note: st.note || '' });
-                }}
-              >
-                <PlusCircleOutlined />
-                <span>站点详情与备注</span>
-              </button>
-
-              <div className="metro-floating-menu__divider" />
-              <div style={{ padding: '4px 10px 2px', fontSize: 11, fontWeight: 600, opacity: 0.65 }}>站名方位</div>
-              <div className="metro-label-pos-row">
-                {LABEL_POSITION_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    className={`metro-label-pos-chip${curLabelPos === opt.key ? ' is-active' : ''}`}
-                    onClick={() => {
-                      onBeginInteraction?.();
-                      onUpdateStation({ ...st, labelPosition: opt.key });
-                      setStationContextMenu((prev) =>
-                        prev.station ? { ...prev, station: { ...prev.station, labelPosition: opt.key } } : prev
-                      );
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="metro-floating-menu__divider" />
-              <button
-                type="button"
-                className="metro-floating-menu__item"
-                onClick={() => {
-                  onBeginInteraction?.();
-                  onUpdateStation({ ...st, kind: 'junction', labelPosition: 'hidden' });
-                  closeAllFloatingMenus();
-                }}
-              >
-                <EyeInvisibleOutlined />
-                <span>{isEn ? 'Convert to hidden junction' : '转为无名分岔点'}</span>
-              </button>
-              {inCurrentLine && currentLine && onRemoveStationFromLine && (
-                <button
-                  type="button"
-                  className="metro-floating-menu__item"
-                  onClick={() => {
-                    onRemoveStationFromLine(currentLine.id, st.id);
-                    closeAllFloatingMenus();
-                    message.success?.(`已将「${st.name}」移出${currentLine.name}`);
-                  }}
-                >
-                  <DisconnectOutlined />
-                  <span>从「{currentLine.name}」移除</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="metro-floating-menu__item is-danger"
-                onClick={() => {
-                  onDeleteStation(st.id);
-                  closeAllFloatingMenus();
-                }}
-              >
-                <DeleteOutlined />
-                <span>删除站点</span>
-              </button>
-            </div>
-          );
-        })()}
+      <CanvasContextMenus
+        isCompact={isCompact}
+        isEn={isEn}
+        lines={lines}
+        stations={stations}
+        lineById={lineById}
+        sectionById={sectionById}
+        currentLineId={currentLineId}
+        currentLine={currentLine}
+        mapSettings={mapSettings}
+        stageSize={stageSize}
+        canvasBackgroundColor={canvasBackgroundColor}
+        canvasBackgroundImage={canvasBackgroundImage}
+        canvasContextMenu={canvasContextMenu}
+        sectionContextMenu={sectionContextMenu}
+        stationContextMenu={stationContextMenu}
+        parallelMetaBySectionId={parallelMetaBySectionId}
+        stageRef={stageRef}
+        imageInputRef={imageInputRef}
+        getStationColor={getStationColor}
+        getSectionWaypoints={getSectionWaypoints}
+        writeSectionWaypoints={writeSectionWaypoints}
+        getWaypointDisplayPoint={getWaypointDisplayPoint}
+        getPointerWorldPosition={getPointerWorldPosition}
+        requireSelectedLineForDraw={requireSelectedLineForDraw}
+        onCloseAllFloatingMenus={closeAllFloatingMenus}
+        onOpenCheatsheet={() => setOnboardingState({ open: true, view: 'cheatsheet' })}
+        onSetCanvasColorModal={setCanvasColorModal}
+        onSetCanvasBackgroundImage={setCanvasBackgroundImage}
+        onSetCanvasBackgroundColor={setCanvasBackgroundColor}
+        onBeginInteraction={onBeginInteraction}
+        onSelectLine={onSelectLine}
+        onUpdateStation={onUpdateStation}
+        onDeleteStation={onDeleteStation}
+        onRemoveStationFromLine={onRemoveStationFromLine}
+        onDeleteSection={onDeleteSection}
+        onSetActiveTool={setActiveTool}
+        onSetDrawAnchorStationId={setDrawAnchorStationId}
+        onSetDrawPendingWaypoints={setDrawPendingWaypoints}
+        onSetInlineRename={setInlineRename}
+        onSetStationInfoModal={setStationInfoModal}
+        onSetStationContextMenu={setStationContextMenu}
+        onInsertStationIntoSectionAt={insertStationIntoSectionAt}
+        onBranchFromSectionAt={branchFromSectionAt}
+        onReorderParallelSection={handleReorderParallelSection}
+        onSetSelectedWaypoint={setSelectedWaypoint}
+        onSetArcEditorWaypoint={setArcEditorWaypoint}
+        onDeleteWaypoint={deleteWaypoint}
+      />
 
       <CanvasOnboardingModal
         open={onboardingState.open}

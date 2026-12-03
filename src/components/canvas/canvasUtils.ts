@@ -1,0 +1,149 @@
+import { isJunctionStation, MapSettings, Station, StationLabelPosition, Waypoint } from '../../types';
+
+export const GUIDE_THRESHOLD_DEG = 8;
+export const SNAP_THRESHOLD_DEG = 3.5;
+export const SNAP_MAX_PERP_SCREEN_PX = 12;
+export const DRAW_STATION_SNAP_SCREEN_PX = 16;
+export const SNAP_ANGLES = [0, 45, 90, 135];
+export const SECTION_HIT_STROKE_WIDTH = 24;
+export const ZOOM_MIN = 0.05;
+export const ZOOM_MAX = 5;
+export const ZOOM_STEP_FACTOR = 1.15;
+export const WHEEL_STEP_LOCK_MS = 45;
+
+export type LabelRect = { x: number; y: number; width: number; height: number };
+
+export const rectsOverlap = (a: LabelRect, b: LabelRect): boolean =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+export const distanceToSegment = (
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number => {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lengthSquared));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+};
+
+export const CANVAS_THEME_PALETTES = {
+  light: {
+    background: '#ffffff',
+    lineGuide: '#94a3b8',
+    activeGuide: '#2563eb',
+    drawingLine: '#2563eb',
+    stationStroke: '#ffffff',
+    labelText: '#0f172a',
+    labelShadow: 'rgba(255,255,255,0.92)',
+    dotShadow: 'rgba(15,23,42,0.2)',
+    waypointFill: '#ffffff',
+    waypointStroke: '#2563eb',
+    waypointShadow: 'rgba(37,99,235,0.24)',
+    lineShadowOpacity: 0.28
+  },
+  dark: {
+    background: '#07111f',
+    lineGuide: '#475569',
+    activeGuide: '#93c5fd',
+    drawingLine: '#93c5fd',
+    stationStroke: '#07111f',
+    labelText: '#f8fafc',
+    labelShadow: 'rgba(2,6,23,0.95)',
+    dotShadow: 'rgba(147,197,253,0.34)',
+    waypointFill: '#07111f',
+    waypointStroke: '#93c5fd',
+    waypointShadow: 'rgba(147,197,253,0.36)',
+    lineShadowOpacity: 0.56
+  }
+} as const;
+
+export const getDefaultCanvasBackground = (theme: MapSettings['canvasTheme']): string =>
+  CANVAS_THEME_PALETTES[theme].background;
+
+export const DEFAULT_AMAP_SETTINGS = {
+  center: [116.391276, 39.907335] as [number, number],
+  zoom: 11,
+  style: 'normal' as const,
+  coordSystem: 'wgs84' as const
+};
+
+export type CanvasTool = 'select' | 'draw' | 'pan';
+export const CANVAS_TOOL_ORDER: CanvasTool[] = ['select', 'draw', 'pan'];
+
+export const LABEL_POSITION_OPTIONS: Array<{ key: StationLabelPosition; label: string }> = [
+  { key: 'auto', label: '自动' },
+  { key: 'right', label: '右' },
+  { key: 'left', label: '左' },
+  { key: 'top', label: '上' },
+  { key: 'bottom', label: '下' },
+  { key: 'top-right', label: '右上' },
+  { key: 'top-left', label: '左上' },
+  { key: 'bottom-right', label: '右下' },
+  { key: 'bottom-left', label: '左下' },
+  { key: 'hidden', label: '隐藏' }
+];
+
+export function generateNextStationName(stations: ReadonlyArray<Station>): string {
+  const realStations = stations.filter((s) => !isJunctionStation(s));
+  const existing = new Set(realStations.map((s) => s.name.trim()));
+  let idx = realStations.length + 1;
+  while (existing.has(`站点 ${idx}`) || existing.has(`站点${idx}`)) {
+    idx += 1;
+  }
+  return `站点 ${idx}`;
+}
+
+export interface CanvasOverlayRenderContext {
+  scale: number;
+  isAmapMode: boolean;
+  isDarkCanvas: boolean;
+  getStationDisplayPoint: (station: Station) => { x: number; y: number };
+  getWaypointDisplayPoint: (wp: Waypoint) => { x: number; y: number };
+}
+
+export interface CanvasContextMenuState {
+  visible: boolean;
+  x: number;
+  y: number;
+}
+
+export interface CanvasColorModalState {
+  visible: boolean;
+  currentColor: string;
+  showPicker: boolean;
+}
+
+export interface StationContextMenuState {
+  visible: boolean;
+  x: number;
+  y: number;
+  station: Station | null;
+}
+
+export interface SectionContextMenuState {
+  visible: boolean;
+  x: number;
+  y: number;
+  sectionKey: string | null;
+  waypointIndex: number | null;
+  waypointOnly: boolean;
+}
+
+export interface StationInfoModalState {
+  visible: boolean;
+  station: Station | null;
+  note: string;
+}
+
+export interface TerrainLabelDraftState {
+  x: number;
+  y: number;
+  value: string;
+  editingFeatureId?: string;
+}
