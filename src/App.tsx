@@ -1156,12 +1156,12 @@ const App: React.FC = () => {
   const handleRenameStation = (stationId: string, name: string) => {
     const trimmed = name.trim();
     if (!trimmed) {
-      message.warning('站点名称不能为空');
+      message.warning(language === 'en-US' ? 'Station name cannot be empty' : '站点名称不能为空');
       return;
     }
     pushHistory();
     setStations((prev) => prev.map((station) => (station.id === stationId ? { ...station, name: trimmed } : station)));
-    message.success('站点名称已更新');
+    message.success(language === 'en-US' ? 'Station renamed' : '站点名称已更新');
   };
 
   const normalizePair = (a: string, b: string) => (a < b ? `${a}_${b}` : `${b}_${a}`);
@@ -2125,18 +2125,31 @@ const App: React.FC = () => {
         if (documentSessionRef.current.isUnchanged(ticket)) {
           clearDirty();
           message.success({
-            content: isSavingAsCopy
-              ? '已另存为新副本，云端原地图已完整保留'
-              : shouldUpdateExisting
-                ? '已保存最新修改'
-                : '地图已保存',
+            content:
+              language === 'en-US'
+                ? isSavingAsCopy
+                  ? 'Saved as a new copy — original cloud map preserved'
+                  : shouldUpdateExisting
+                    ? 'Saved latest changes'
+                    : 'Map saved'
+                : isSavingAsCopy
+                  ? '已另存为新副本，云端原地图已完整保留'
+                  : shouldUpdateExisting
+                    ? '已保存最新修改'
+                    : '地图已保存',
             key: 'save-map'
           });
         } else {
-          message.success({ content: '已保存提交时的版本，后续修改仍需保存', key: 'save-map' });
+          message.success({
+            content: language === 'en-US' ? 'Saved snapshot — newer edits still need saving' : '已保存提交时的版本，后续修改仍需保存',
+            key: 'save-map'
+          });
         }
       } else {
-        message.success({ content: `“${map.name}”已保存`, key: 'save-map' });
+        message.success({
+          content: language === 'en-US' ? `Saved "${map.name}"` : `“${map.name}”已保存`,
+          key: 'save-map'
+        });
       }
     } catch (error: any) {
       if (getToken() === requestToken) {
@@ -2882,7 +2895,17 @@ const App: React.FC = () => {
             }
             break;
         }
-        return { ok: true, message: resolved.summary };
+        const localizeCmdSummary = (summary: string) => {
+          if (language !== 'en-US') return summary;
+          const zoomMatch = summary.match(/^缩放到\s*(\d+%)$/);
+          if (zoomMatch) return `Zoomed to ${zoomMatch[1]}`;
+          if (summary === '适配全图') return 'Fit to canvas';
+          if (summary === '复位视图') return 'Reset view';
+          const newLineMatch = summary.match(/^新建「(.+?)」（(\d+)\s*站）$/);
+          if (newLineMatch) return `Created "${newLineMatch[1]}" (${newLineMatch[2]} stops)`;
+          return summary;
+        };
+        return { ok: true, message: localizeCmdSummary(resolved.summary) };
       }
       case 'action': {
         if (resolved.undoable && recordHistory) pushHistory();
@@ -2942,7 +2965,15 @@ const App: React.FC = () => {
             handleNewMap();
             break;
         }
-        return { ok: true, message: resolved.summary };
+        const localizeActionSummary = (summary: string) => {
+          if (language !== 'en-US') return summary;
+          const zoomMatch = summary.match(/^缩放到\s*(\d+%)$/);
+          if (zoomMatch) return `Zoomed to ${zoomMatch[1]}`;
+          if (summary === '适配全图') return 'Fit to canvas';
+          if (summary === '复位视图') return 'Reset view';
+          return summary;
+        };
+        return { ok: true, message: localizeActionSummary(resolved.summary) };
       }
     }
   };
@@ -3593,13 +3624,19 @@ const App: React.FC = () => {
       duration: 9,
       content: (
         <span>
-          副本已打开，可以继续设计。
+          {language === 'en-US' ? 'Copy opened — ready to edit.' : '副本已打开，可以继续设计。'}
           <Button type="link" size="small" style={{ paddingInline: 4 }} onClick={() => setVideoModalOpen(true)}>
-            {hasDatedSegments ? '预览按开通日期生长的视频' : '预览线网演示视频'}
+            {language === 'en-US'
+              ? hasDatedSegments
+                ? 'Preview opening-date video'
+                : 'Preview demo video'
+              : hasDatedSegments
+                ? '预览按开通日期生长的视频'
+                : '预览线网演示视频'}
           </Button>
           {hasProOpsPatterns ? (
             <Button type="link" size="small" style={{ paddingInline: 4 }} onClick={() => setWorkspaceMode('pro')}>
-              体验快慢车运行图
+              {language === 'en-US' ? 'Try Express/Local timetable' : '体验快慢车运行图'}
             </Button>
           ) : null}
         </span>

@@ -930,7 +930,8 @@ export function buildOrderedLineSteps(
 export function createLineAllStopPattern(
   graph: MapGraph,
   lineId: string,
-  variantKey?: string
+  variantKey?: string,
+  language: 'zh-CN' | 'en-US' = 'zh-CN'
 ): ProServicePattern | null {
   const line = graph.lines.find((l) => l.id === lineId);
   if (!line) return null;
@@ -938,18 +939,23 @@ export function createLineAllStopPattern(
   const chosen = variantKey ? variants.find((v) => v.key === variantKey) : variants[0];
   const routeSteps = buildOrderedLineSteps(graph, lineId, { variantKey: chosen?.key });
   if (routeSteps.length === 0) return null;
+  const isEn = language === 'en-US';
 
   const suffix =
     variants.length > 1 && chosen
       ? ` ${chosen.label.split('（')[0]}`
       : chosen?.isLoop
-        ? ' 双向环行普通车'
-        : ' 全程普通车';
+        ? isEn
+          ? ' Loop Local'
+          : ' 双向环行普通车'
+        : isEn
+          ? ' Local'
+          : ' 全程普通车';
 
   return {
     id: createId(),
     name: `${line.name}${suffix}`,
-    code: '普通',
+    code: isEn ? 'LOC' : '普通',
     color: line.color,
     category: 'local',
     stopAtStart: true,
@@ -1041,7 +1047,8 @@ export function createMissingLocalPatternsForNetwork(
 export function createLineExpressPattern(
   graph: MapGraph,
   lineId: string,
-  variantKey?: string
+  variantKey?: string,
+  language: 'zh-CN' | 'en-US' = 'zh-CN'
 ): ProServicePattern | null {
   const line = graph.lines.find((l) => l.id === lineId);
   if (!line) return null;
@@ -1085,13 +1092,20 @@ export function createLineExpressPattern(
     return { ...step, stopAtEnd };
   });
 
+  const isEn = language === 'en-US';
   const prefix =
-    variants.length > 1 && chosen ? `${line.name} ${chosen.label.split('（')[0]}快车` : `${line.name} 大站快车`;
+    variants.length > 1 && chosen
+      ? isEn
+        ? `${line.name} ${chosen.label.split('（')[0]} Express`
+        : `${line.name} ${chosen.label.split('（')[0]}快车`
+      : isEn
+        ? `${line.name} Express`
+        : `${line.name} 大站快车`;
 
   return {
     id: createId(),
     name: prefix,
-    code: '快车',
+    code: isEn ? 'EXP' : '快车',
     color: '#ea580c',
     category: 'express',
     stopAtStart: true,

@@ -2035,7 +2035,7 @@ const Canvas: React.FC<CanvasProps> = ({
 
     const lngLat = getLngLatFromContainerPoint(containerPointer) || {};
     const newStationId = createId();
-    const defaultName = generateNextStationName(stations);
+    const defaultName = generateNextStationName(stations, language);
     const newStationObj: Station = {
       id: newStationId,
       name: defaultName,
@@ -2152,7 +2152,7 @@ const Canvas: React.FC<CanvasProps> = ({
     const exactWorld = isAmapMode ? worldPos : proj.projectedPoint;
     const lngLat = getLngLatFromContainerPoint(containerPointer) || {};
     const newStationId = createId();
-    const defaultName = generateNextStationName(stations);
+    const defaultName = generateNextStationName(stations, language);
     const newStationObj: Station = {
       id: newStationId,
       name: defaultName,

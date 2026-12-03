@@ -1109,7 +1109,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       );
       return;
     }
-    const p = createLineAllStopPattern(graph, targetLineId, targetVariantKey || undefined);
+    const p = createLineAllStopPattern(graph, targetLineId, targetVariantKey || undefined, language);
     if (!p) {
       message.warning(isEn ? 'This line has no connected sections yet' : '该线路尚无有效连接区间');
       return;
@@ -1141,7 +1141,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       );
       return;
     }
-    const rawExpress = createLineExpressPattern(graph, targetLineId, targetVariantKey || undefined);
+    const rawExpress = createLineExpressPattern(graph, targetLineId, targetVariantKey || undefined, language);
     if (!rawExpress) {
       message.warning(isEn ? 'This line has no connected sections yet' : '该线路尚无有效连接区间');
       return;

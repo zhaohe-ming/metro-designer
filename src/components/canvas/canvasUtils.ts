@@ -89,14 +89,23 @@ export const LABEL_POSITION_OPTIONS: Array<{ key: StationLabelPosition; label: s
   { key: 'hidden', label: '隐藏' }
 ];
 
-export function generateNextStationName(stations: ReadonlyArray<Station>): string {
+export function generateNextStationName(
+  stations: ReadonlyArray<Station>,
+  language: 'zh-CN' | 'en-US' = 'zh-CN'
+): string {
   const realStations = stations.filter((s) => !isJunctionStation(s));
   const existing = new Set(realStations.map((s) => s.name.trim()));
+  const prefix = language === 'en-US' ? 'Station' : '站点';
   let idx = realStations.length + 1;
-  while (existing.has(`站点 ${idx}`) || existing.has(`站点${idx}`)) {
+  while (
+    existing.has(`${prefix} ${idx}`) ||
+    existing.has(`${prefix}${idx}`) ||
+    existing.has(`站点 ${idx}`) ||
+    existing.has(`Station ${idx}`)
+  ) {
     idx += 1;
   }
-  return `站点 ${idx}`;
+  return `${prefix} ${idx}`;
 }
 
 export interface CanvasOverlayRenderContext {

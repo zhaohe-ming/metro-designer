@@ -93,7 +93,11 @@ const MareyChartView: React.FC<MareyChartViewProps> = ({
         <div className="pro-marey-diagnosis">
           <div className="pro-marey-diagnosis__text">
             <strong>{isEn ? 'Conflict Diagnosis: ' : '冲突原因说明：'}</strong>
-            {topBottleneck.summary}
+            {isEn
+              ? topBottleneck.suggestedPassingStationName
+                ? `Express catches Local near "${topBottleneck.stationName}" (${topBottleneck.affectedTrainPairs} pairs/hr) — enable passing loop at "${topBottleneck.suggestedPassingStationName}"`
+                : `Express catches Local near "${topBottleneck.stationName}" (${topBottleneck.affectedTrainPairs} pairs/hr) — add a passing loop`
+              : topBottleneck.summary}
             {model.bottlenecks.length > 1
               ? isEn
                 ? ` (+${model.bottlenecks.length - 1} more bottleneck${model.bottlenecks.length > 2 ? 's' : ''})`
