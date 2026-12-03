@@ -7542,9 +7542,8 @@ body[data-interface-theme="dark"] .metro-video-date-picker-btn {
 }
 
 .metro-elastic-tabs--block {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  display: flex;
+  align-items: center;
   width: 100%;
   align-self: stretch;
 }
@@ -9183,6 +9182,7 @@ input.metro-secret-token-masked,
 }
 
 .metro-elastic-tabs--block .metro-elastic-tabs__btn {
+  flex: 1 1 auto;
   min-width: 0;
   padding-left: 8px;
   padding-right: 8px;

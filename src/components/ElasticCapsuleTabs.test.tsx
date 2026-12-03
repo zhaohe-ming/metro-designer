@@ -158,4 +158,43 @@ describe('ElasticCapsuleTabs', () => {
     });
     expect(onChangeSpy).toHaveBeenCalledWith('dark');
   });
+
+  test('does not bounce capsule back to stale index when parent re-renders with new options array before value settles', () => {
+    const onChangeDeferred = jest.fn();
+    function DeferredHarness({ tick }: { tick: number }) {
+      return (
+        <ElasticCapsuleTabs
+          ariaLabel="预测时段"
+          value="light"
+          onChange={onChangeDeferred}
+          options={[
+            { value: 'light', label: `早高峰${tick ? '' : ''}` },
+            { value: 'dark', label: '晚高峰' },
+            { value: 'system', label: '全天平峰' }
+          ]}
+        />
+      );
+    }
+    act(() => {
+      root.render(<DeferredHarness tick={0} />);
+    });
+    act(() => {
+      jest.advanceTimersByTime(600);
+    });
+    const tray = getTray();
+    // Click second tab ('dark', rect left = 63..111)
+    firePointer('pointerdown', 80);
+    firePointer('pointerup', 80);
+    expect(onChangeDeferred).toHaveBeenCalledWith('dark');
+
+    // Simulate parent urgent re-render with fresh options reference while value is still old
+    act(() => {
+      root.render(<DeferredHarness tick={1} />);
+    });
+    act(() => {
+      jest.advanceTimersByTime(600);
+    });
+    // Capsule stays smoothly at target ('dark', x=53px) instead of bouncing back to 'light' (x=3px)
+    expect(tray.style.getPropertyValue('--capsule-x')).toBe('53.00px');
+  });
 });

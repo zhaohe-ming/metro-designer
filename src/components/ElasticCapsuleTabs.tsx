@@ -51,6 +51,7 @@ export function ElasticCapsuleTabs<T extends string | number>({
   });
 
   const syncSelectedRef = useRef<((nextIdx: number) => void) | null>(null);
+  const remeasureRef = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
     const element = containerRef.current;
@@ -410,6 +411,10 @@ export function ElasticCapsuleTabs<T extends string | number>({
       animate();
     };
 
+    remeasureRef.current = () => {
+      if (!pointer) measure(false);
+    };
+
     measure(true);
 
     const observer =
@@ -436,6 +441,7 @@ export function ElasticCapsuleTabs<T extends string | number>({
 
     return () => {
       syncSelectedRef.current = null;
+      remeasureRef.current = null;
       const activeId = pointer?.id;
       pointer = null;
       if (activeId !== undefined) releaseCapture(activeId);
@@ -459,7 +465,11 @@ export function ElasticCapsuleTabs<T extends string | number>({
 
   useLayoutEffect(() => {
     syncSelectedRef.current?.(selectedIndex);
-  }, [selectedIndex, options]);
+  }, [selectedIndex]);
+
+  useLayoutEffect(() => {
+    remeasureRef.current?.();
+  }, [options]);
 
   const cls = [
     'metro-elastic-tabs',

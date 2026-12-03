@@ -13,6 +13,7 @@ import {
   getDiffColor,
   getLoadFactorColor,
   NetworkRidershipResult,
+  resolveRidershipConfig,
   RidershipBaselineSnapshot,
   RidershipDiffResult,
   STATION_ROLE_WEIGHTS
@@ -39,6 +40,7 @@ export interface RidershipPanelProps {
   demandBrushStrength: number;
   baseline: RidershipBaselineSnapshot | null;
   diffResult: RidershipDiffResult | null;
+  isComputing?: boolean;
   isExportingImage?: boolean;
   onChangeOverlayMode: (mode: ProRidershipOverlayMode) => void;
   onUpdateConfig: (patch: Partial<ProRidershipConfig>) => void;
@@ -90,6 +92,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
   demandBrushStrength,
   baseline,
   diffResult,
+  isComputing = false,
   isExportingImage = false,
   onChangeOverlayMode,
   onUpdateConfig,
@@ -112,8 +115,55 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
   const isEn = language === 'en-US';
   const [rankTab, setRankTab] = useState<'sections' | 'stations' | 'lines' | 'advice'>('sections');
 
+  // 场景胶囊与参数滑块始终直读实时 proOps 配置（而非延迟的 result.config），彻底杜绝点击切换时胶囊先弹回旧态再跳回新态的抖动
+  const liveConfig = useMemo(() => resolveRidershipConfig(proOps), [proOps]);
   const { config, summary, sectionFlows, stationFlows, lineFlows, recommendations } = result;
-  const demandZones = config.demandZones || [];
+  const demandZones = liveConfig.demandZones || [];
+
+  const scenarioOptions = useMemo(
+    () => [
+      { value: 'am_peak' as ProRidershipScenario, label: isEn ? 'AM Peak' : '早高峰' },
+      { value: 'pm_peak' as ProRidershipScenario, label: isEn ? 'PM Peak' : '晚高峰' },
+      { value: 'off_peak' as ProRidershipScenario, label: isEn ? 'Off-Peak' : '全天平峰' }
+    ],
+    [isEn]
+  );
+
+  const brushOptions = useMemo(
+    () => [
+      { value: 'off' as const, label: isEn ? 'Off' : '关闭' },
+      { value: 'residential' as const, label: isEn ? 'Res.' : '居住区' },
+      { value: 'employment' as const, label: isEn ? 'CBD' : '就业区' },
+      { value: 'hub' as const, label: isEn ? 'Hub' : '枢纽核' }
+    ],
+    [isEn]
+  );
+
+  const rankOptions = useMemo(
+    () => [
+      {
+        value: 'sections' as const,
+        label: isEn ? 'Sections' : '断面',
+        ariaLabel: isEn ? 'Congested sections' : '拥堵断面'
+      },
+      {
+        value: 'stations' as const,
+        label: isEn ? 'Stations' : '车站',
+        ariaLabel: isEn ? 'Busiest stations' : '大客流站'
+      },
+      {
+        value: 'lines' as const,
+        label: isEn ? 'Lines' : '分线',
+        ariaLabel: isEn ? 'Line ridership' : '分线客流'
+      },
+      {
+        value: 'advice' as const,
+        label: isEn ? 'Advice' : '建议',
+        ariaLabel: isEn ? 'Optimization advice' : '调图建议'
+      }
+    ],
+    [isEn]
+  );
 
   const overriddenCount = useMemo(
     () => stationFlows.filter((s) => s.isRoleOverridden).length,
@@ -178,13 +228,17 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
         <div className="pro-card__title">
           <span>{isEn ? 'Forecast Scenario & Overlay' : '客流预测与画布热力'}</span>
           <span className="pro-sider-header__badge">
-            {summary.scheduledLineCount > 0
+            {isComputing
               ? isEn
-                ? `${summary.scheduledLineCount} scheduled`
-                : `${summary.scheduledLineCount} 线已排图`
-              : isEn
-                ? 'Baseline'
-                : '默认基线'}
+                ? 'Solving…'
+                : '计算中…'
+              : summary.scheduledLineCount > 0
+                ? isEn
+                  ? `${summary.scheduledLineCount} scheduled`
+                  : `${summary.scheduledLineCount} 线已排图`
+                : isEn
+                  ? 'Baseline'
+                  : '默认基线'}
           </span>
         </div>
 
@@ -192,13 +246,9 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           size="sm"
           block
           ariaLabel={isEn ? 'Forecast time period' : '预测时段切换'}
-          value={config.scenario}
+          value={liveConfig.scenario}
           onChange={(v) => onUpdateConfig({ scenario: v as ProRidershipScenario })}
-          options={[
-            { value: 'am_peak', label: isEn ? 'AM Peak' : '早高峰' },
-            { value: 'pm_peak', label: isEn ? 'PM Peak' : '晚高峰' },
-            { value: 'off_peak', label: isEn ? 'Off-Peak' : '全天平峰' }
-          ]}
+          options={scenarioOptions}
         />
 
         <div className="pro-field">
@@ -216,14 +266,14 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           <div className="pro-ridership-slider-row">
             <div className="pro-ridership-slider-row__head">
               <span>{isEn ? 'Demand Scale' : '全网需求倍率'}</span>
-              <strong>{config.demandMultiplier.toFixed(1)}×</strong>
+              <strong>{liveConfig.demandMultiplier.toFixed(1)}×</strong>
             </div>
             <input
               type="range"
               min={0.3}
               max={3.0}
               step={0.1}
-              value={config.demandMultiplier}
+              value={liveConfig.demandMultiplier}
               onChange={(e) => onUpdateConfig({ demandMultiplier: Number(e.target.value) })}
             />
           </div>
@@ -231,14 +281,14 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           <div className="pro-ridership-slider-row">
             <div className="pro-ridership-slider-row__head">
               <span>{isEn ? 'Transfer Penalty' : '换乘时间惩罚'}</span>
-              <strong>{config.transferPenaltyMin.toFixed(1)} min</strong>
+              <strong>{liveConfig.transferPenaltyMin.toFixed(1)} min</strong>
             </div>
             <input
               type="range"
               min={2}
               max={12}
               step={0.5}
-              value={config.transferPenaltyMin}
+              value={liveConfig.transferPenaltyMin}
               onChange={(e) => onUpdateConfig({ transferPenaltyMin: Number(e.target.value) })}
             />
           </div>
@@ -246,14 +296,14 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           <div className="pro-ridership-slider-row">
             <div className="pro-ridership-slider-row__head">
               <span>{isEn ? 'Route Concentration (β)' : '快路径集中度 (β)'}</span>
-              <strong>{config.logitBeta.toFixed(2)}</strong>
+              <strong>{liveConfig.logitBeta.toFixed(2)}</strong>
             </div>
             <input
               type="range"
               min={0.06}
               max={0.3}
               step={0.02}
-              value={config.logitBeta}
+              value={liveConfig.logitBeta}
               onChange={(e) => onUpdateConfig({ logitBeta: Number(e.target.value) })}
             />
           </div>
@@ -308,12 +358,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           ariaLabel={isEn ? 'Regional demand brush tool' : '区域热力画笔类型'}
           value={demandBrushKind}
           onChange={(v) => onChangeDemandBrushKind(v as ProDemandZoneKind | 'off')}
-          options={[
-            { value: 'off', label: isEn ? 'Off' : '关闭' },
-            { value: 'residential', label: isEn ? 'Res.' : '居住区' },
-            { value: 'employment', label: isEn ? 'CBD' : '就业区' },
-            { value: 'hub', label: isEn ? 'Hub' : '枢纽核' }
-          ]}
+          options={brushOptions}
         />
 
         {demandBrushKind !== 'off' ? (
@@ -811,7 +856,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
         )}
       </div>
 
-      {/* 6. 拥堵断面 / 大客流站 / 分线汇总 / 调图建议 */}
+      {/* 6. 断面 / 车站 / 分线 / 建议 */}
       <div className="pro-card">
         <ElasticCapsuleTabs
           size="sm"
@@ -819,12 +864,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           ariaLabel={isEn ? 'Ridership breakdowns' : '客流排行与诊断'}
           value={rankTab}
           onChange={(v) => setRankTab(v as typeof rankTab)}
-          options={[
-            { value: 'sections', label: isEn ? 'Sections' : '拥堵断面' },
-            { value: 'stations', label: isEn ? 'Stations' : '大客流站' },
-            { value: 'lines', label: isEn ? 'Lines' : '分线' },
-            { value: 'advice', label: isEn ? 'Advice' : '建议' }
-          ]}
+          options={rankOptions}
         />
 
         {rankTab === 'sections' && (

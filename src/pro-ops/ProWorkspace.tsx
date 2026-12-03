@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { message } from 'antd';
 import { Line, MapSettings, Section, Station } from '../types';
@@ -23,6 +23,7 @@ import {
   computeRidershipDiff,
   createRidershipBaselineSnapshot,
   loadRidershipBaseline,
+  NetworkRidershipResult,
   resolveRidershipConfig,
   RidershipBaselineSnapshot,
   saveRidershipBaseline,
@@ -416,8 +417,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     [reconciledState.proOps.servicePatterns, selectedPatternId]
   );
 
-  // 客流预测求解器：仅在打开「客流」页签或开启画布热力叠层时按需运行（零后台开销）；
-  // 使用 useDeferredValue 原子化降级高开销重算，避免大线网滑块拖动/画笔涂抹阻塞主线程。
+  // 客流预测求解器：
+  // 1. 仅在打开「客流」页签或开启画布热力叠层时按需运行（零后台开销）；
+  // 2. 内置 8 槽 LRU 缓存：同一线网在早高峰 / 晚高峰 / 全天平峰之间反复切换 0ms 秒出；
+  // 3. 大线网（>=120 站）首次命中未缓存参数时，先保留上帧结果让弹性胶囊与滑块 60fps 滑完（~190ms），
+  //    再异步运行求解并写入缓存，彻底消除点击卡顿与胶囊回弹。
   const shouldComputeRidership = activeTab === 'ridership' || ridershipOverlayMode !== 'off';
   const ridershipSolveInputs = useMemo(
     () => ({
@@ -431,11 +435,127 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     }),
     [graph, reconciledState.proOps, mapSettings, validations, kinematicsMap, timetableResult, isGeoMode]
   );
-  const deferredRidershipInputs = useDeferredValue(ridershipSolveInputs);
-  const ridershipResult = useMemo(() => {
-    if (!shouldComputeRidership) return null;
-    return solveNetworkRidership(deferredRidershipInputs);
-  }, [shouldComputeRidership, deferredRidershipInputs]);
+
+  const ridershipCacheRef = useRef<
+    Array<{
+      graph: MapGraph;
+      mapSettings: MapSettings;
+      validations: typeof validations;
+      kinematicsMap: typeof kinematicsMap;
+      timetable: typeof timetableResult;
+      isGeoMode: boolean;
+      stationProfiles: ProOpsDocument['stationProfiles'];
+      lineSpecs: ProOpsDocument['lineSpecs'];
+      scaleConfig: ProOpsDocument['scaleConfig'];
+      servicePatterns: ProOpsDocument['servicePatterns'];
+      trackConnections: ProOpsDocument['trackConnections'];
+      sectionOverrides: ProOpsDocument['sectionOverrides'];
+      configKey: string;
+      result: NetworkRidershipResult;
+    }>
+  >([]);
+
+  const ridershipConfigKey = useMemo(
+    () => JSON.stringify(resolveRidershipConfig(reconciledState.proOps)),
+    [reconciledState.proOps]
+  );
+
+  const lookupCachedRidership = useCallback(
+    (inputs: typeof ridershipSolveInputs, cfgKey: string): NetworkRidershipResult | null => {
+      const cache = ridershipCacheRef.current;
+      const p = inputs.proOps;
+      const hitIdx = cache.findIndex(
+        (entry) =>
+          entry.configKey === cfgKey &&
+          entry.graph === inputs.graph &&
+          entry.mapSettings === inputs.mapSettings &&
+          entry.validations === inputs.validations &&
+          entry.kinematicsMap === inputs.kinematicsMap &&
+          entry.timetable === inputs.timetable &&
+          entry.isGeoMode === inputs.isGeoMode &&
+          entry.stationProfiles === p.stationProfiles &&
+          entry.lineSpecs === p.lineSpecs &&
+          entry.scaleConfig === p.scaleConfig &&
+          entry.servicePatterns === p.servicePatterns &&
+          entry.trackConnections === p.trackConnections &&
+          entry.sectionOverrides === p.sectionOverrides
+      );
+      if (hitIdx < 0) return null;
+      const [hit] = cache.splice(hitIdx, 1);
+      cache.unshift(hit);
+      return hit.result;
+    },
+    []
+  );
+
+  const storeCachedRidership = useCallback(
+    (inputs: typeof ridershipSolveInputs, cfgKey: string, result: NetworkRidershipResult) => {
+      const cache = ridershipCacheRef.current;
+      const p = inputs.proOps;
+      cache.unshift({
+        graph: inputs.graph,
+        mapSettings: inputs.mapSettings,
+        validations: inputs.validations,
+        kinematicsMap: inputs.kinematicsMap,
+        timetable: inputs.timetable,
+        isGeoMode: inputs.isGeoMode,
+        stationProfiles: p.stationProfiles,
+        lineSpecs: p.lineSpecs,
+        scaleConfig: p.scaleConfig,
+        servicePatterns: p.servicePatterns,
+        trackConnections: p.trackConnections,
+        sectionOverrides: p.sectionOverrides,
+        configKey: cfgKey,
+        result
+      });
+      if (cache.length > 8) cache.length = 8;
+    },
+    []
+  );
+
+  const lastRidershipResultRef = useRef<NetworkRidershipResult | null>(null);
+  const [, setRidershipSolveTick] = useState(0);
+
+  const isLargeRidershipGraph = stations.length >= 120;
+  let ridershipResult: NetworkRidershipResult | null = null;
+  let isRidershipComputing = false;
+
+  if (shouldComputeRidership) {
+    const hit = lookupCachedRidership(ridershipSolveInputs, ridershipConfigKey);
+    if (hit) {
+      ridershipResult = hit;
+      lastRidershipResultRef.current = hit;
+    } else if (!isLargeRidershipGraph || !lastRidershipResultRef.current) {
+      // 小线网或首次打开尚无旧结果时同步求解并立即入缓存，零二次渲染
+      const solved = solveNetworkRidership(ridershipSolveInputs);
+      storeCachedRidership(ridershipSolveInputs, ridershipConfigKey, solved);
+      ridershipResult = solved;
+      lastRidershipResultRef.current = solved;
+    } else {
+      // 大线网切时段 / 拖滑块首次未命中缓存：先保留上帧结果让弹性胶囊 60fps 滑完，再异步求解并入缓存
+      ridershipResult = lastRidershipResultRef.current;
+      isRidershipComputing = true;
+    }
+  }
+
+  useEffect(() => {
+    if (!shouldComputeRidership || !isRidershipComputing) return;
+    const timer = window.setTimeout(() => {
+      const hit = lookupCachedRidership(ridershipSolveInputs, ridershipConfigKey);
+      const solved = hit || solveNetworkRidership(ridershipSolveInputs);
+      if (!hit) storeCachedRidership(ridershipSolveInputs, ridershipConfigKey, solved);
+      lastRidershipResultRef.current = solved;
+      setRidershipSolveTick((t) => t + 1);
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [
+    shouldComputeRidership,
+    isRidershipComputing,
+    ridershipSolveInputs,
+    ridershipConfigKey,
+    lookupCachedRidership,
+    storeCachedRidership
+  ]);
 
   useEffect(() => {
     if (ridershipFocusStationId && !stations.some((s) => s.id === ridershipFocusStationId)) {
@@ -1553,6 +1673,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   demandBrushStrength={demandBrushStrength}
                   baseline={ridershipBaseline}
                   diffResult={ridershipDiff}
+                  isComputing={isRidershipComputing}
                   isExportingImage={isExportingRidershipImg}
                   onChangeOverlayMode={setRidershipOverlayMode}
                   onUpdateConfig={handleUpdateRidershipConfig}
