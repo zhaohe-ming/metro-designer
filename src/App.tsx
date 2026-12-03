@@ -3277,17 +3277,31 @@ const App: React.FC = () => {
         resolvedInterfaceTheme === 'dark'
           ? {
               colorPrimary: '#2563eb',
-              borderRadius: 8
+              borderRadius: 10
             }
           : {
               colorPrimary: '#2563eb',
-              borderRadius: 8,
+              borderRadius: 10,
               colorText: '#0f172a',
               colorTextSecondary: '#475569',
               colorBorder: '#dde4ee',
               colorBorderSecondary: '#edf2f7',
               colorBgLayout: '#e9eef5'
-            }
+            },
+      components: {
+        Button: {
+          fontWeight: 600,
+          defaultShadow: 'none',
+          primaryShadow: 'none',
+          dangerShadow: 'none',
+          controlHeightSM: 30,
+          controlHeight: 34,
+          controlHeightLG: 42,
+          paddingInlineSM: 14,
+          paddingInline: 17,
+          paddingInlineLG: 22
+        }
+      }
     }),
     [resolvedInterfaceTheme]
   );

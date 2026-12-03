@@ -2027,9 +2027,7 @@ body[data-interface-theme="dark"] .metro-modal-root :where(.ant-modal-mask) {
   background: var(--color-primary-600);
 }
 
-.metro-toolbar__secondary.ant-btn,
-.metro-logout-btn.ant-btn,
-.metro-sidebar__ghost-btn.ant-btn {
+.metro-toolbar__secondary.ant-btn {
   background: #ffffff !important;
   border-color: var(--color-border) !important;
 }
@@ -2225,17 +2223,10 @@ body[data-interface-theme="dark"],
 .metro-app-shell[data-interface-theme="dark"] .metro-line-card,
 .metro-app-shell[data-interface-theme="dark"] .metro-empty-card,
 .metro-app-shell[data-interface-theme="dark"] .metro-station-item,
-.metro-app-shell[data-interface-theme="dark"] .metro-toolbar__secondary.ant-btn,
-.metro-app-shell[data-interface-theme="dark"] .metro-sidebar__ghost-btn.ant-btn {
+.metro-app-shell[data-interface-theme="dark"] .metro-toolbar__secondary.ant-btn {
   background: #111827 !important;
   border-color: #29364d !important;
   color: #dbeafe !important;
-}
-
-.metro-app-shell[data-interface-theme="dark"] .metro-toolbar__primary.ant-btn {
-  background: #3b82f6 !important;
-  border-color: #3b82f6 !important;
-  color: #ffffff !important;
 }
 
 /* 深色模式下的激活线路卡片：保留新版 accent + line-color 边框，只把背景换成深色变体 */
@@ -3930,25 +3921,18 @@ body[data-interface-theme="dark"] .metro-profile-actions,
   }
 }
 
-/* Blue-white sweep for controls that still had warm/dusty theme remnants. */
-.metro-app-shell:not([data-interface-theme="dark"]) :where(.ant-btn-primary),
-.auth-layout:not([data-interface-theme="dark"]) :where(.ant-btn-primary),
-.metro-toolbar__primary.ant-btn,
-.auth-submit-btn.ant-btn,
+/* Blue-white sweep for auth switcher active pill (AntD buttons are unified at bottom of styles.css). */
 .auth-switcher__btn.is-active {
   border-color: #2563eb !important;
-  background: linear-gradient(135deg, #2f7df6 0%, #1557d6 100%) !important;
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%) !important;
   color: #ffffff !important;
-  box-shadow: 0 12px 24px rgba(37, 99, 235, 0.22) !important;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
 }
 
-.metro-app-shell:not([data-interface-theme="dark"]) :where(.ant-btn-primary:hover),
-.auth-layout:not([data-interface-theme="dark"]) :where(.ant-btn-primary:hover),
-.auth-submit-btn.ant-btn:hover,
 .auth-switcher__btn.is-active:hover {
   border-color: #1d4ed8 !important;
-  background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%) !important;
-  box-shadow: 0 14px 28px rgba(37, 99, 235, 0.28) !important;
+  background: linear-gradient(180deg, #4b8ff8 0%, #1d4ed8 100%) !important;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.34) !important;
 }
 
 .auth-layout:not([data-interface-theme="dark"]) {
@@ -4631,8 +4615,8 @@ body[data-interface-theme="dark"] .metro-modal-root .ant-input-affix-wrapper inp
 
 .metro-header-save-btn.ant-btn {
   height: 32px !important;
-  padding: 0 13px !important;
-  border-radius: 8px !important;
+  padding: 0 14px !important;
+  border-radius: 999px !important;
   font-size: 13px !important;
   font-weight: 600 !important;
 }
@@ -9721,4 +9705,354 @@ body[data-interface-theme="dark"] .metro-line-style-option.is-active {
 
 body[data-interface-theme="dark"] .metro-line-style-hint {
   color: #94a3b8;
+}
+
+/* ============================================================ */
+/* 全站统一柔光微立体按钮体系（覆盖工作台、设置、弹窗与画廊）      */
+/* 严格不包含横向胶囊选择栏（.metro-elastic-tabs）                */
+/* ============================================================ */
+
+body .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition:
+    background 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms ease;
+}
+
+body .ant-btn > .ant-btn-icon + span {
+  margin-inline-start: 6px;
+}
+
+/* 标准按钮统一柔和胶囊廓形（保留圆形、纯图标、组合紧凑按钮、通栏块级与微操作按钮的专属几何） */
+body .ant-btn:not(.ant-btn-circle):not(.ant-btn-icon-only):not(.ant-btn-compact-item):not(.ant-btn-block):not(.metro-line-card__action):not(.metro-sidebar__search-btn):not(.metro-toolbar__export) {
+  border-radius: 999px;
+}
+
+@media (min-width: 769px) {
+  body .metro-toolbar__export.ant-btn {
+    border-radius: 999px;
+  }
+}
+
+body .ant-btn.ant-btn-block:not(.ant-btn-compact-item) {
+  border-radius: 12px;
+}
+
+body .ant-btn.ant-btn-icon-only:not(.ant-btn-circle):not(.metro-line-card__action):not(.metro-sidebar__search-btn) {
+  border-radius: 10px;
+}
+
+body .ant-btn.ant-btn-sm:not(.ant-btn-icon-only):not(.metro-line-card__action):not(.metro-sidebar__search-btn):not(.metro-sidebar__add-btn) {
+  font-size: 12.5px;
+}
+
+/* 弹窗底部确认/取消按钮舒展比例 */
+body .metro-modal-root .ant-modal-footer .ant-btn {
+  min-width: 84px;
+  height: 34px;
+}
+
+/* 1. 默认 / 虚线按钮 —— 白瓷微高光质感（亮色） */
+body .ant-btn.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.metro-toolbar__secondary):not(.metro-header-save-btn):not(.metro-line-card__action):not(.metro-sidebar__search-btn),
+body .ant-btn.ant-btn-dashed:not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border-color: rgba(15, 23, 42, 0.11);
+  color: #1e293b;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+body .ant-btn.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.metro-toolbar__secondary):not(.metro-header-save-btn):not(.metro-line-card__action):not(.metro-sidebar__search-btn):not(:disabled):not(.ant-btn-disabled):hover,
+body .ant-btn.ant-btn-dashed:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f6ff 100%);
+  border-color: rgba(37, 99, 235, 0.34);
+  color: #1d4ed8;
+  box-shadow:
+    0 3px 10px rgba(37, 99, 235, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  transform: translateY(-1px);
+}
+
+body .ant-btn.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.metro-toolbar__secondary):not(.metro-header-save-btn):not(.metro-line-card__action):not(.metro-sidebar__search-btn):not(:disabled):not(.ant-btn-disabled):active,
+body .ant-btn.ant-btn-dashed:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):active {
+  background: #f1f5f9;
+  border-color: rgba(37, 99, 235, 0.42);
+  color: #1e40af;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  transform: translateY(0) scale(0.975);
+}
+
+/* 2. 主按钮 —— 曜蓝微立体玻璃高光（亮色） */
+body .ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  border-color: rgba(29, 78, 216, 0.78);
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    0 3px 10px rgba(37, 99, 235, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+body .ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, #4b8ff8 0%, #1d4ed8 100%);
+  border-color: #1d4ed8;
+  color: #ffffff;
+  box-shadow:
+    0 2px 4px rgba(15, 23, 42, 0.1),
+    0 6px 16px rgba(37, 99, 235, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  transform: translateY(-1px);
+}
+
+body .ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):active {
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  border-color: #1e40af;
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.12),
+    inset 0 1px 2px rgba(15, 23, 42, 0.16);
+  transform: translateY(0) scale(0.975);
+}
+
+/* 3. 主色幽灵按钮（如设置中的「选择地貌模板…」「配置高德 API」）—— 轻雾冰蓝胶囊，去除生硬细蓝框 */
+body .ant-btn.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous) {
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.96) 0%, rgba(219, 234, 254, 0.84) 100%);
+  border-color: rgba(37, 99, 235, 0.22);
+  color: #1d4ed8;
+  box-shadow:
+    0 1px 2px rgba(37, 99, 235, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
+
+body .ant-btn.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, rgba(224, 240, 255, 0.98) 0%, rgba(191, 219, 254, 0.92) 100%);
+  border-color: rgba(37, 99, 235, 0.42);
+  color: #1e40af;
+  box-shadow:
+    0 3px 10px rgba(37, 99, 235, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  transform: translateY(-1px);
+}
+
+body .ant-btn.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):active {
+  background: rgba(191, 219, 254, 0.95);
+  border-color: rgba(37, 99, 235, 0.48);
+  color: #1e3a8a;
+  transform: translateY(0) scale(0.975);
+}
+
+/* 4. 危险按钮（默认 & 主色） */
+body .ant-btn.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost),
+body .ant-btn.ant-btn-dashed.ant-btn-dangerous:not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, #ffffff 0%, #fff5f5 100%);
+  border-color: rgba(220, 38, 38, 0.24);
+  color: #dc2626;
+  box-shadow:
+    0 1px 2px rgba(220, 38, 38, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+body .ant-btn.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover,
+body .ant-btn.ant-btn-dashed.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, #fff8f8 0%, #fee2e2 100%);
+  border-color: rgba(220, 38, 38, 0.44);
+  color: #b91c1c;
+  box-shadow:
+    0 3px 10px rgba(220, 38, 38, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transform: translateY(-1px);
+}
+
+body .ant-btn.ant-btn-primary.ant-btn-dangerous:not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%);
+  border-color: rgba(185, 28, 28, 0.78);
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    0 3px 10px rgba(220, 38, 38, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+body .ant-btn.ant-btn-primary.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, #f87171 0%, #dc2626 100%);
+  border-color: #b91c1c;
+  color: #ffffff;
+  box-shadow:
+    0 2px 4px rgba(15, 23, 42, 0.1),
+    0 6px 16px rgba(220, 38, 38, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transform: translateY(-1px);
+}
+
+body .ant-btn.ant-btn-primary.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):active,
+body .ant-btn.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):active {
+  transform: translateY(0) scale(0.975);
+}
+
+/* 5. 文本 & 链接按钮 —— 轻盈无框无抖动 */
+body .ant-btn.ant-btn-text {
+  font-weight: 500;
+  box-shadow: none;
+}
+
+body .ant-btn.ant-btn-text:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):hover {
+  background: rgba(15, 23, 42, 0.055);
+  color: #0f172a;
+}
+
+body .ant-btn.ant-btn-text.ant-btn-dangerous:not(:disabled):not(.ant-btn-disabled):hover {
+  background: rgba(239, 68, 68, 0.09);
+  color: #dc2626;
+}
+
+body .ant-btn.ant-btn-link {
+  font-weight: 500;
+  box-shadow: none;
+}
+
+/* 6. 聚焦环 & 禁用态 */
+body .ant-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
+}
+
+body .ant-btn.ant-btn-dangerous:focus-visible {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.22);
+}
+
+body .ant-btn:disabled,
+body .ant-btn.ant-btn-disabled {
+  opacity: 0.46;
+  transform: none;
+  box-shadow: none;
+}
+
+/* ==================== 暗色模式全站统一按钮质感 ==================== */
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.metro-toolbar__secondary):not(.metro-header-save-btn):not(.metro-line-card__action):not(.metro-sidebar__search-btn),
+body[data-interface-theme="dark"] .ant-btn.ant-btn-dashed:not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, rgba(51, 65, 85, 0.56) 0%, rgba(30, 41, 59, 0.84) 100%);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+  box-shadow:
+    0 1px 2px rgba(2, 6, 23, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.metro-toolbar__secondary):not(.metro-header-save-btn):not(.metro-line-card__action):not(.metro-sidebar__search-btn):not(:disabled):not(.ant-btn-disabled):hover,
+body[data-interface-theme="dark"] .ant-btn.ant-btn-dashed:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.22) 0%, rgba(30, 41, 59, 0.92) 100%);
+  border-color: rgba(96, 165, 250, 0.46);
+  color: #93c5fd;
+  box-shadow:
+    0 4px 12px rgba(2, 6, 23, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transform: translateY(-1px);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.metro-toolbar__secondary):not(.metro-header-save-btn):not(.metro-line-card__action):not(.metro-sidebar__search-btn):not(:disabled):not(.ant-btn-disabled):active,
+body[data-interface-theme="dark"] .ant-btn.ant-btn-dashed:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):active {
+  background: rgba(30, 41, 59, 0.96);
+  border-color: rgba(96, 165, 250, 0.56);
+  color: #bfdbfe;
+  transform: translateY(0) scale(0.975);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  border-color: rgba(96, 165, 250, 0.48);
+  color: #ffffff;
+  box-shadow:
+    0 2px 10px rgba(37, 99, 235, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%);
+  border-color: rgba(147, 197, 253, 0.65);
+  color: #ffffff;
+  box-shadow:
+    0 4px 16px rgba(37, 99, 235, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  transform: translateY(-1px);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous) {
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.22) 0%, rgba(37, 99, 235, 0.14) 100%);
+  border-color: rgba(96, 165, 250, 0.36);
+  color: #93c5fd;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.32) 0%, rgba(37, 99, 235, 0.22) 100%);
+  border-color: rgba(147, 197, 253, 0.56);
+  color: #dbeafe;
+  box-shadow:
+    0 4px 12px rgba(37, 99, 235, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transform: translateY(-1px);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost),
+body[data-interface-theme="dark"] .ant-btn.ant-btn-dashed.ant-btn-dangerous:not(.ant-btn-background-ghost) {
+  background: linear-gradient(180deg, rgba(127, 29, 29, 0.38) 0%, rgba(69, 10, 10, 0.58) 100%);
+  border-color: rgba(248, 113, 113, 0.32);
+  color: #fca5a5;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover,
+body[data-interface-theme="dark"] .ant-btn.ant-btn-dashed.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):not(.ant-btn-disabled):hover {
+  background: linear-gradient(180deg, rgba(153, 27, 27, 0.54) 0%, rgba(127, 29, 29, 0.72) 100%);
+  border-color: rgba(248, 113, 113, 0.56);
+  color: #fecaca;
+  transform: translateY(-1px);
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-text:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: #f8fafc;
+}
+
+body[data-interface-theme="dark"] .ant-btn.ant-btn-text.ant-btn-dangerous:not(:disabled):not(.ant-btn-disabled):hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+
+/* 特殊嵌入式小按钮护栏：避免画廊地图悬浮工具栏与侧栏微按钮产生边框或位移 */
+body .gallery-map-tools .ant-btn,
+body .gallery-map-tools .ant-btn:hover {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+body .metro-line-card__action.ant-btn,
+body .metro-line-card__action.ant-btn:hover,
+body .metro-sidebar__search-btn.ant-btn,
+body .metro-sidebar__search-btn.ant-btn:hover {
+  box-shadow: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body .ant-btn {
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  body .ant-btn:hover,
+  body .ant-btn:active {
+    transform: none;
+  }
 }
