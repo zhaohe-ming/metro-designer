@@ -156,6 +156,15 @@ type DocSnapshot = {
   stations: Station[];
   mapSettings: MapSettings;
 };
+
+/** 首次打开才挂载懒加载弹窗，之后保持壳体挂载以完整播放关闭退场动效 */
+function useLazyMount(open: boolean): boolean {
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open && !mounted) setMounted(true);
+  }, [open, mounted]);
+  return mounted || open;
+}
 const cloneDoc = (doc: DocSnapshot): DocSnapshot => ({
   lines: doc.lines.map(line => ({
     ...line,
@@ -649,6 +658,21 @@ const App: React.FC = () => {
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const [viewCmd, setViewCmd] = useState<{ seq: number; action: AppAction } | null>(null);
   const [signageLineId, setSignageLineId] = useState<string | null>(null);
+  const lastSignageLineIdRef = useRef<string | null>(null);
+  if (signageLineId) lastSignageLineIdRef.current = signageLineId;
+  const lastBaseMapPickerStyleRef = useRef<AmapStyle>('normal');
+  if (baseMapPickerStyle !== null) lastBaseMapPickerStyleRef.current = baseMapPickerStyle;
+
+  // 懒加载弹窗仅在首次打开时挂载，后续保持壳体挂载以完整播放关闭退场动效
+  const publishDialogMounted = useLazyMount(Boolean(publishSource));
+  const guestAnimationMounted = useLazyMount(guestAnimationOpen);
+  const videoModalMounted = useLazyMount(videoModalOpen);
+  const signageModalMounted = useLazyMount(Boolean(signageLineId));
+  const aiModalMounted = useLazyMount(aiModalOpen);
+  const lightCityPickerMounted = useLazyMount(lightCityPickerOpen);
+  const aboutModalMounted = useLazyMount(aboutVisible);
+  const aiApiSettingsMounted = useLazyMount(aiApiSettingsOpen);
+  const amapApiSettingsMounted = useLazyMount(amapApiSettingsOpen);
 
   // ── 专业运营模式（Pro Operations Mode）旁路状态：普通绘制时保持冷引用，零拷贝、零包体加载 ──
   const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'pro'>('studio');
@@ -3256,12 +3280,12 @@ const App: React.FC = () => {
   return (
     <ConfigProvider theme={antdThemeConfig}>
       <AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
-    {publishSource && (
+    {publishDialogMounted && (
       <React.Suspense fallback={null}>
         <PublishDialog source={publishSource} user={userProfile} language={language} onClose={()=>setPublishSource(null)} onDone={()=>{gallery.mine().then(r=>setMyPublications(r.works)).catch(()=>{});}}/>
       </React.Suspense>
     )}
-    {guestAnimationOpen && (
+    {guestAnimationMounted && (
       <React.Suspense fallback={null}>
         <GuestAnimationPreview open={guestAnimationOpen} onClose={() => setGuestAnimationOpen(false)} />
       </React.Suspense>
@@ -3653,7 +3677,7 @@ const App: React.FC = () => {
           </Content>
         </Layout>
 
-        {videoModalOpen && (
+        {videoModalMounted && (
           <React.Suspense fallback={null}>
             <VideoExportModal
               key={currentMap?.id || localProject?.id || 'unsaved'}
@@ -3684,11 +3708,11 @@ const App: React.FC = () => {
           </React.Suspense>
         )}
 
-        {signageLineId && (
+        {signageModalMounted && (
           <React.Suspense fallback={null}>
             <LineSignageModal
               open={Boolean(signageLineId)}
-              lineId={signageLineId}
+              lineId={signageLineId || lastSignageLineIdRef.current}
               lines={lines}
               stations={stations}
               sections={sections}
@@ -3701,7 +3725,7 @@ const App: React.FC = () => {
           </React.Suspense>
         )}
 
-        {aiModalOpen && (
+        {aiModalMounted && (
           <React.Suspense fallback={null}>
             <AIAssistantModal
               open={aiModalOpen}
@@ -3931,9 +3955,14 @@ const App: React.FC = () => {
           />
         </DraggableModal>
 
-        {baseMapPickerStyle !== null && <BaseMapPicker initialStyle={baseMapPickerStyle} language={language} hasContent={stations.length > 0 || sections.length > 0}
+        <BaseMapPicker
+          open={baseMapPickerStyle !== null}
+          initialStyle={baseMapPickerStyle || lastBaseMapPickerStyleRef.current}
+          language={language}
+          hasContent={stations.length > 0 || sections.length > 0}
           onOpenAmapSettings={() => setAmapApiSettingsOpen(true)}
-          onCancel={() => setBaseMapPickerStyle(null)} onConfirm={(style) => {
+          onCancel={() => setBaseMapPickerStyle(null)}
+          onConfirm={(style) => {
             pushHistory();
             setCurrentLineId(null);
             setMapSettings(prev => normalizeMapSettings({ ...prev, baseMap: {
@@ -3942,9 +3971,10 @@ const App: React.FC = () => {
             try { localStorage.setItem('metro_amap_style', style); } catch { /* The selected map still works for this session. */ }
             setBaseMapPickerStyle(null);
             setSettingsVisible(false);
-          }} />}
+          }}
+        />
 
-        {lightCityPickerOpen && (
+        {lightCityPickerMounted && (
           <React.Suspense fallback={null}>
             <LightCityPickerModal
               open={lightCityPickerOpen}
@@ -3982,9 +4012,9 @@ const App: React.FC = () => {
           </React.Suspense>
         )}
 
-        {aboutVisible && (
+        {aboutModalMounted && (
           <React.Suspense fallback={null}>
-            <AboutPanel language={language} onClose={() => setAboutVisible(false)}
+            <AboutPanel open={aboutVisible} language={language} onClose={() => setAboutVisible(false)}
               onOpenProfile={() => { setAboutVisible(false); setProfileVisible(true); }} />
           </React.Suspense>
         )}
@@ -4568,7 +4598,7 @@ const App: React.FC = () => {
             <Button onClick={() => setSettingsVisible(false)}>{text.close}</Button>
           </div>
         </DraggableModal>
-        {aiApiSettingsOpen && (
+        {aiApiSettingsMounted && (
           <React.Suspense fallback={null}>
             <AIApiSettingsModal
               open={aiApiSettingsOpen}
@@ -4578,7 +4608,7 @@ const App: React.FC = () => {
             />
           </React.Suspense>
         )}
-        {amapApiSettingsOpen && (
+        {amapApiSettingsMounted && (
           <React.Suspense fallback={null}>
             <AmapApiSettingsModal
               open={amapApiSettingsOpen}

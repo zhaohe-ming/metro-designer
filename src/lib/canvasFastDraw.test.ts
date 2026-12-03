@@ -245,4 +245,33 @@ describe('canvasFastDraw', () => {
       drawnLabels: 0
     });
   });
+
+  test('reveals hidden junction handles dynamically when showAllJunctions is true without rebuilding scene', () => {
+    const base = makeBaseScene();
+    const scene: FastNetworkScene = {
+      ...base,
+      stations: base.stations.map((st) =>
+        st.kind === 'junction' ? { ...st, showJunctionHandle: false } : st
+      )
+    };
+    const withoutDraw = createMockCanvas2DContext();
+    const sOff = drawFastNetworkToCanvas2D(withoutDraw.ctx, scene, {
+      x: 100,
+      y: 300,
+      scale: 1,
+      width: 900,
+      height: 600,
+      showAllJunctions: false
+    });
+    const withDraw = createMockCanvas2DContext();
+    const sOn = drawFastNetworkToCanvas2D(withDraw.ctx, scene, {
+      x: 100,
+      y: 300,
+      scale: 1,
+      width: 900,
+      height: 600,
+      showAllJunctions: true
+    });
+    expect(sOn.drawnStations).toBe(sOff.drawnStations + 1);
+  });
 });

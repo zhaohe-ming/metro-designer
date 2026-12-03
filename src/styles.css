@@ -1323,8 +1323,183 @@ body {
   box-shadow: inset 0 0 0 2px #ffffff, 0 0 0 1px var(--metro-blue);
 }
 
+/* 全站统一弹窗背景遮罩（方案 B：纯净克制压暗，无背景模糊，浅/深色画布均清晰通透） */
+.ant-modal-root .ant-modal-mask,
 .metro-modal-root :where(.ant-modal-mask) {
-  background: rgba(17, 24, 39, 0.22);
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-interface-theme="dark"] .ant-modal-root .ant-modal-mask,
+body[data-interface-theme="dark"] .metro-modal-root :where(.ant-modal-mask) {
+  background: rgba(2, 6, 23, 0.56);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 全站统一弹窗弹出/关闭动效（居中轻盈微缩放 + 透明度缓动，彻底消除鼠标点击点飘移与硬切） */
+@keyframes metroModalEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes metroModalLeave {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.97);
+  }
+}
+
+@keyframes metroMaskEnter {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes metroMaskLeave {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.ant-modal-root .ant-modal {
+  transform-origin: 50% 50% !important;
+}
+
+.metro-modal-motion-enter,
+.metro-modal-motion-appear {
+  transform-origin: 50% 50% !important;
+  opacity: 0;
+  animation-duration: 0.2s;
+  animation-fill-mode: both;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  animation-play-state: paused;
+}
+
+.metro-modal-motion-enter.metro-modal-motion-enter-active,
+.metro-modal-motion-appear.metro-modal-motion-appear-active {
+  animation-name: metroModalEnter;
+  animation-play-state: running;
+}
+
+.metro-modal-motion-leave {
+  transform-origin: 50% 50% !important;
+  animation-duration: 0.15s;
+  animation-fill-mode: both;
+  animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+  animation-play-state: paused;
+}
+
+.metro-modal-motion-leave.metro-modal-motion-leave-active {
+  animation-name: metroModalLeave;
+  animation-play-state: running;
+  pointer-events: none;
+}
+
+.metro-mask-motion-enter,
+.metro-mask-motion-appear {
+  opacity: 0;
+  animation-duration: 0.18s;
+  animation-fill-mode: both;
+  animation-timing-function: ease-out;
+  animation-play-state: paused;
+}
+
+.metro-mask-motion-enter.metro-mask-motion-enter-active,
+.metro-mask-motion-appear.metro-mask-motion-appear-active {
+  animation-name: metroMaskEnter;
+  animation-play-state: running;
+}
+
+.metro-mask-motion-leave {
+  animation-duration: 0.14s;
+  animation-fill-mode: both;
+  animation-timing-function: ease-in;
+  animation-play-state: paused;
+}
+
+.metro-mask-motion-leave.metro-mask-motion-leave-active {
+  animation-name: metroMaskLeave;
+  animation-play-state: running;
+  pointer-events: none;
+}
+
+/* 同步覆盖原生 AntD Modal / Modal.confirm 的默认 ant-zoom 与 ant-fade，确保全站一视同仁 */
+.ant-modal-root .ant-zoom-enter,
+.ant-modal-root .ant-zoom-appear {
+  transform-origin: 50% 50% !important;
+  animation-duration: 0.2s !important;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.ant-modal-root .ant-zoom-enter.ant-zoom-enter-active,
+.ant-modal-root .ant-zoom-appear.ant-zoom-appear-active {
+  animation-name: metroModalEnter !important;
+}
+
+.ant-modal-root .ant-zoom-leave {
+  transform-origin: 50% 50% !important;
+  animation-duration: 0.15s !important;
+  animation-timing-function: cubic-bezier(0.4, 0, 1, 1) !important;
+}
+
+.ant-modal-root .ant-zoom-leave.ant-zoom-leave-active {
+  animation-name: metroModalLeave !important;
+  pointer-events: none;
+}
+
+.ant-modal-root .ant-fade-enter,
+.ant-modal-root .ant-fade-appear {
+  animation-duration: 0.18s !important;
+}
+
+.ant-modal-root .ant-fade-enter.ant-fade-enter-active,
+.ant-modal-root .ant-fade-appear.ant-fade-appear-active {
+  animation-name: metroMaskEnter !important;
+}
+
+.ant-modal-root .ant-fade-leave {
+  animation-duration: 0.14s !important;
+}
+
+.ant-modal-root .ant-fade-leave.ant-fade-leave-active {
+  animation-name: metroMaskLeave !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metro-modal-motion-enter,
+  .metro-modal-motion-appear,
+  .metro-modal-motion-leave,
+  .metro-mask-motion-enter,
+  .metro-mask-motion-appear,
+  .metro-mask-motion-leave,
+  .ant-modal-root .ant-zoom-enter,
+  .ant-modal-root .ant-zoom-appear,
+  .ant-modal-root .ant-zoom-leave,
+  .ant-modal-root .ant-fade-enter,
+  .ant-modal-root .ant-fade-appear,
+  .ant-modal-root .ant-fade-leave,
+  .metro-onboarding-backdrop,
+  .metro-onboard-dialog {
+    animation-duration: 0.01ms !important;
+  }
 }
 
 .metro-modal-root :where(.ant-modal-content) {
@@ -8088,9 +8263,19 @@ body[data-interface-theme="dark"] .metro-elastic-tabs__badge,
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: metroMaskEnter 0.18s ease-out both;
+}
+
+.metro-onboarding-backdrop.is-closing {
+  animation: metroMaskLeave 0.14s ease-in both;
+  pointer-events: none;
+}
+
+body[data-interface-theme="dark"] .metro-onboarding-backdrop {
+  background: rgba(2, 6, 23, 0.56);
 }
 
 .metro-onboard-dialog {
@@ -8100,6 +8285,12 @@ body[data-interface-theme="dark"] .metro-elastic-tabs__badge,
   background: #ffffff;
   box-shadow: 0 24px 64px rgba(15, 23, 42, 0.2);
   overflow: hidden;
+  transform-origin: 50% 50%;
+  animation: metroModalEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.metro-onboard-dialog.is-closing {
+  animation: metroModalLeave 0.15s cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .metro-onboard {

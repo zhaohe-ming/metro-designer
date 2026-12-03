@@ -558,6 +558,7 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
       onCancel={handleCloseModal}
       footer={null}
       width={1040}
+      destroyOnHidden
     >
       <div className="metro-video-studio">
         {/* 左栏：地铁轨道样式时间轴 + 可折叠片头与画面 */}

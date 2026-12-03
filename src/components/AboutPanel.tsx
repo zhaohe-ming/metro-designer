@@ -6,14 +6,15 @@ import { desktopVersion } from '../lib/desktopClient';
 import DraggableModal from './DraggableModal';
 
 interface AboutPanelProps {
+  open?: boolean;
   language: 'zh-CN' | 'en-US';
   onClose: () => void;
   onOpenProfile: () => void;
 }
 
-const AboutPanel: React.FC<AboutPanelProps> = ({ language, onClose, onOpenProfile }) => {
+const AboutPanel: React.FC<AboutPanelProps> = ({ open = true, language, onClose, onOpenProfile }) => {
   const en = language === 'en-US';
-  return <DraggableModal open title={en ? 'About TransitCanvas' : '关于我们'} onCancel={onClose}
+  return <DraggableModal open={open} title={en ? 'About TransitCanvas' : '关于我们'} onCancel={onClose}
     width={560} className="metro-about" footer={<Button onClick={onClose}>{en ? 'Close' : '关闭'}</Button>}>
     <div className="metro-about__brand"><img src="/favicon.svg" alt="" width={40} height={40} />
       <div><h2>TransitCanvas</h2><p>{en ? 'Design and simulate a city transit network, one line at a time.' : '轨道工坊 · 从一条线路开始，构筑整座城市的轨道交通。'}</p></div></div>

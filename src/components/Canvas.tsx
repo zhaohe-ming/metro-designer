@@ -315,6 +315,8 @@ const Canvas: React.FC<CanvasProps> = ({
     }
     return 'select';
   });
+  const activeToolRef = useRef<CanvasTool>(activeTool);
+  activeToolRef.current = activeTool;
 
   // 连续绘制钢笔状态机
   const [drawAnchorStationId, setDrawAnchorStationId] = useState<string | null>(null);
@@ -453,6 +455,8 @@ const Canvas: React.FC<CanvasProps> = ({
   const sectionVisNodeMapRef = useRef<Map<string, Map<number, any>>>(new Map());
   const sectionHitNodeMapRef = useRef<Map<string, any>>(new Map());
   const stationGroupNodeMapRef = useRef<Map<string, any>>(new Map());
+  const lineBadgeNodeMapRef = useRef<Map<string, any>>(new Map());
+  const waypointNodeMapRef = useRef<Map<string, any>>(new Map());
 
   const syncZoomElementSizesRef = useRef<(viewportScale: number) => void>(() => {});
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -776,15 +780,18 @@ const Canvas: React.FC<CanvasProps> = ({
   }, []);
 
   const liftDrawingPen = useCallback(() => {
+    const hadPoints = drawingPointsRef.current.length > 0;
     drawingPointsRef.current = [];
-    if (drawingPreviewLineRef.current) {
+    if (drawingPreviewLineRef.current && (hadPoints || drawingPreviewLineRef.current.visible?.())) {
       drawingPreviewLineRef.current.points([]);
       drawingPreviewLineRef.current.visible(false);
     }
-    clearImperativeGuides();
-    setDrawAnchorStationId(null);
-    setDrawPendingWaypoints([]);
-    setDrawWaypointSubmode(false);
+    if (hadPoints) {
+      clearImperativeGuides();
+    }
+    setDrawAnchorStationId((prev) => (prev === null ? prev : null));
+    setDrawPendingWaypoints((prev) => (prev.length === 0 ? prev : []));
+    setDrawWaypointSubmode((prev) => (prev ? false : prev));
   }, [clearImperativeGuides]);
 
   useEffect(() => {
@@ -796,7 +803,7 @@ const Canvas: React.FC<CanvasProps> = ({
   useEffect(() => {
     liftDrawingPen();
     hideCursorDot();
-    setSelectedStationIds(new Set());
+    setSelectedStationIds((prev) => (prev.size === 0 ? prev : new Set()));
     setSelectedSectionId(null);
     setSelectedWaypoint(null);
     setArcEditorWaypoint(null);
@@ -818,19 +825,19 @@ const Canvas: React.FC<CanvasProps> = ({
     (tool: CanvasTool) => {
       commitInlineRenameIfNeeded();
       if (tool !== 'pan') {
-        setTerrainEditMode(false);
-        setTerrainDraftPoints([]);
-        setTerrainSnap(null);
-        setTerrainLabelDraft(null);
+        setTerrainEditMode((prev) => (prev ? false : prev));
+        setTerrainDraftPoints((prev) => (prev.length === 0 ? prev : []));
+        setTerrainSnap((prev) => (prev === null ? prev : null));
+        setTerrainLabelDraft((prev) => (prev === null ? prev : null));
       }
       setActiveTool(tool);
       if (tool !== 'draw') {
         liftDrawingPen();
         hideCursorDot();
       } else {
-        setSelectedWaypoint(null);
-        setArcEditorWaypoint(null);
-        setSelectedStationIds(new Set());
+        setSelectedWaypoint((prev) => (prev === null ? prev : null));
+        setArcEditorWaypoint((prev) => (prev === null ? prev : null));
+        setSelectedStationIds((prev) => (prev.size === 0 ? prev : new Set()));
       }
     },
     [commitInlineRenameIfNeeded, hideCursorDot, liftDrawingPen]
@@ -4294,7 +4301,6 @@ const Canvas: React.FC<CanvasProps> = ({
     const set = new Set<string>();
     selectedStationIds.forEach((id) => set.add(id));
     if (drawAnchorStationId) set.add(drawAnchorStationId);
-    if (drawSnapStationId) set.add(drawSnapStationId);
     if (mergeTargetStationId) set.add(mergeTargetStationId);
     if (highlightedStationId) set.add(highlightedStationId);
     if (inlineRename?.stationId) set.add(inlineRename.stationId);
@@ -4323,7 +4329,6 @@ const Canvas: React.FC<CanvasProps> = ({
   }, [
     selectedStationIds,
     drawAnchorStationId,
-    drawSnapStationId,
     mergeTargetStationId,
     highlightedStationId,
     inlineRename,
@@ -4384,22 +4389,16 @@ const Canvas: React.FC<CanvasProps> = ({
 
       const stationPoint = stationDisplayPoints[station.id] || { x: station.x, y: station.y };
       const isSelected = selectedStationIds.has(station.id);
-      const isDrawAnchor = drawAnchorStationId === station.id && activeTool === 'draw';
-      const isDrawSnapped = drawSnapStationId === station.id && activeTool === 'draw';
       const isMergeTarget = mergeTargetStationId === station.id;
       const isHighlighted = highlightedStationId === station.id;
       const showJunctionHandle =
         isJunction &&
         (isSelected ||
-          isDrawAnchor ||
-          isDrawSnapped ||
           isHighlighted ||
           isMergeTarget ||
-          activeTool === 'draw' ||
           (!mapSettings.hideWaypoints && Boolean(currentLineStationSet?.has(station.id))));
 
-      const hasHighlight = isDrawAnchor || isDrawSnapped || isSelected || isMergeTarget || isHighlighted;
-      if (isJunction && !showJunctionHandle && !hasHighlight) continue;
+      const hasHighlight = isSelected || isMergeTarget || isHighlighted;
 
       const passing = stationToLines.get(station.id);
       const stationColor =
@@ -4441,22 +4440,14 @@ const Canvas: React.FC<CanvasProps> = ({
         outerStrokeColor,
         highlight: hasHighlight
           ? {
-              radiusExtra: (isMergeTarget || isHighlighted || isDrawSnapped ? 7 : 5) * dotScale,
-              fill:
-                isMergeTarget || isDrawSnapped
-                  ? 'rgba(37, 99, 235, 0.14)'
-                  : isHighlighted
-                    ? 'rgba(245, 158, 11, 0.2)'
-                    : 'transparent',
-              stroke: isMergeTarget
-                ? '#10b981'
+              radiusExtra: (isMergeTarget || isHighlighted ? 7 : 5) * dotScale,
+              fill: isMergeTarget
+                ? 'rgba(37, 99, 235, 0.14)'
                 : isHighlighted
-                  ? '#f59e0b'
-                  : isDrawSnapped || isDrawAnchor
-                    ? currentLine?.color || '#2563eb'
-                    : '#3b82f6',
-              strokeWidth: 2.2 * dotScale,
-              dash: isDrawAnchor && !isDrawSnapped ? [4, 3] : undefined
+                  ? 'rgba(245, 158, 11, 0.2)'
+                  : 'transparent',
+              stroke: isMergeTarget ? '#10b981' : isHighlighted ? '#f59e0b' : '#3b82f6',
+              strokeWidth: 2.2 * dotScale
             }
           : undefined,
         label: labelRect
@@ -4527,11 +4518,8 @@ const Canvas: React.FC<CanvasProps> = ({
     readOnly,
     stationDisplayPoints,
     selectedStationIds,
-    drawAnchorStationId,
-    drawSnapStationId,
     mergeTargetStationId,
     highlightedStationId,
-    activeTool,
     mapSettings.hideWaypoints,
     mapSettings.dotLabelStyle.fontWeight,
     stationToLines,
@@ -4560,10 +4548,247 @@ const Canvas: React.FC<CanvasProps> = ({
   ]);
   fastNetworkSceneRef.current = fastNetworkScene;
 
-  const renderLines = (suppressShadow: boolean) => {
+  // 大线网工具切换零重绘核心：
+  // 1. 轨道 / 线路徽标 / 常规车站三大 Konva 子树通过 useMemo 与 activeTool / isSpaceHeld 彻底解耦；
+  // 2. 所有节点事件通过 canvasNodeHandlersRef 动态派发，杜绝闭包过期且不破坏 memo；
+  // 3. 切换选择 / 绘制 / 移动（或按住 Space）时，仅用一次命令式 useLayoutEffect 翻转 Layer/Group 的 listening
+  //    和已挂载节点的 draggable 标志（纯内存属性切换，0 次 React 全树 diff，0 次 Konva 整层重绘）。
+  const canDragEditableNodes = !readOnly && activeTool === 'select' && !isSpaceHeld;
+  const canDragEditableNodesRef = useRef(canDragEditableNodes);
+  canDragEditableNodesRef.current = canDragEditableNodes;
+  const canDragLineBadges =
+    canDragEditableNodes && !terrainEditMode && !mapSettings.lockLineNameLabels && Boolean(onApplyGraphTransaction);
+  const canDragLineBadgesRef = useRef(canDragLineBadges);
+  canDragLineBadgesRef.current = canDragLineBadges;
+
+  useLayoutEffect(() => {
+    const canListenLayer = canvasSceneReady && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld;
+    const canListenGroup = !terrainEditMode && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld;
+    if (!interactionSnapshotActiveRef.current) {
+      mainNetworkLayerRef.current?.listening?.(canListenLayer);
+    }
+    mainNetworkGroupRef.current?.listening?.(canListenGroup);
+    stationGroupNodeMapRef.current.forEach((node) => {
+      node?.draggable?.(canDragEditableNodes);
+    });
+    waypointNodeMapRef.current.forEach((node) => {
+      node?.draggable?.(canDragEditableNodes);
+    });
+    lineBadgeNodeMapRef.current.forEach((node) => {
+      node?.listening?.(canDragLineBadges);
+      node?.draggable?.(canDragLineBadges);
+    });
+  }, [
+    canvasSceneReady,
+    isMapInteracting,
+    terrainEditMode,
+    activeTool,
+    isSpaceHeld,
+    canDragEditableNodes,
+    canDragLineBadges
+  ]);
+
+  const canvasNodeHandlersRef = useRef<{
+    onSectionMouseDown: (seg: (typeof preparedLineSegments)[number], e: any) => void;
+    onSectionTouchStart: (seg: (typeof preparedLineSegments)[number], e: any) => void;
+    onSectionClick: (seg: (typeof preparedLineSegments)[number], e: any) => void;
+    onSectionDblClick: (seg: (typeof preparedLineSegments)[number], e: any) => void;
+    onSectionContextMenu: (seg: (typeof preparedLineSegments)[number], e: any) => void;
+    onLineBadgeDragEnd: (label: (typeof lineNamePlacements)[number], e: any) => void;
+    onLineBadgeDblClick: (label: (typeof lineNamePlacements)[number], e: any) => void;
+    onStationDragStart: (stationId: string) => void;
+    onStationDragMove: (stationId: string, pos: { x: number; y: number }, target: any, altKey: boolean) => void;
+    onStationDragEnd: () => void;
+    onStationTap: (station: Station, e: any) => void;
+    onStationClick: (station: Station, e: any) => void;
+    onStationDblClick: (station: Station, e: any) => void;
+    onStationRightClick: (e: any, station: Station) => void;
+  }>(null as any);
+
+  canvasNodeHandlersRef.current = {
+    onSectionMouseDown: (seg, e) => {
+      if (readOnly) return;
+      const button = e.evt?.button ?? 0;
+      if (button !== 0 || isSpaceHeldRef.current) return;
+      if (activeToolRef.current === 'select') {
+        e.cancelBubble = true;
+        const stage = e.target.getStage();
+        const pointer = stage?.getPointerPosition?.();
+        if (!pointer) return;
+        pendingSectionDragRef.current = {
+          sectionId: seg.section.id,
+          lineId: seg.line.id,
+          downPointer: { x: pointer.x, y: pointer.y },
+          downWorld: getPointerWorldPosition(stage, pointer),
+          insertedWaypointIndex: null,
+          baseWaypoints: [...(seg.section.waypoints || [])]
+        };
+      }
+    },
+    onSectionTouchStart: (seg, e) => {
+      if (readOnly || activeToolRef.current !== 'select') return;
+      const points = readTouchPoints(e);
+      if (points.length === 1) {
+        const stage = e.target.getStage();
+        pendingSectionDragRef.current = {
+          sectionId: seg.section.id,
+          lineId: seg.line.id,
+          downPointer: points[0],
+          downWorld: getPointerWorldPosition(stage, points[0]),
+          insertedWaypointIndex: null,
+          baseWaypoints: [...(seg.section.waypoints || [])]
+        };
+      }
+    },
+    onSectionClick: (seg, e) => {
+      if (readOnly) {
+        if (onReadOnlySectionClick) {
+          e.cancelBubble = true;
+          onReadOnlySectionClick(seg.section);
+        }
+        return;
+      }
+      const button = e.evt?.button;
+      if (button !== undefined && button !== 0) return;
+      if (e.evt?.touches !== undefined && !touchTapAllowedRef.current) return;
+      const stage = e.target.getStage();
+      const pointer = stage?.getPointerPosition?.();
+      if (!stage || !pointer) return;
+
+      if (activeToolRef.current === 'draw') {
+        e.cancelBubble = true;
+        const worldPos = getPointerWorldPosition(stage, pointer);
+        const captured = findNearestStationInDrawCapture(worldPos, Boolean(e.evt?.altKey));
+        if (captured) {
+          handleStationClickInDrawMode(captured);
+          return;
+        }
+        if (e.evt?.shiftKey) {
+          branchFromSectionAt(seg.section, worldPos, pointer, {
+            alsoConnectFromAnchor: Boolean(drawAnchorStationId)
+          });
+          return;
+        }
+        insertStationIntoSectionAt(seg.section, worldPos, pointer, Boolean(drawAnchorStationId));
+        return;
+      }
+
+      if (isCompact && activeToolRef.current === 'select') {
+        e.cancelBubble = true;
+        commitInlineRenameIfNeeded();
+        closeAllFloatingMenus();
+        lastSectionTapRef.current = {
+          sectionId: seg.section.id,
+          world: getPointerWorldPosition(stage, pointer),
+          screen: { x: pointer.x, y: pointer.y }
+        };
+        setArcEditorWaypoint(null);
+        setSelectedWaypoint(null);
+        setSelectedStationIds((prev) => (prev.size === 0 ? prev : new Set()));
+        setSelectedSectionId(seg.section.id);
+        onSelectLine?.(seg.line.id);
+      }
+    },
+    onSectionDblClick: (seg, e) => {
+      if (readOnly || activeToolRef.current !== 'select') return;
+      e.evt?.preventDefault?.();
+      e.cancelBubble = true;
+      pendingSectionDragRef.current = null;
+      const stage = e.target.getStage();
+      const pointer = stage?.getPointerPosition?.();
+      if (!stage || !pointer) return;
+      const worldPos = getPointerWorldPosition(stage, pointer);
+      insertStationIntoSectionAt(seg.section, worldPos, pointer, false);
+    },
+    onSectionContextMenu: (seg, e) => {
+      if (readOnly) {
+        e?.evt?.preventDefault?.();
+        return;
+      }
+      e.evt.preventDefault();
+      e.cancelBubble = true;
+      if (activeToolRef.current === 'draw' && (drawAnchorStationId || drawPendingWaypoints.length > 0)) {
+        liftDrawingPen();
+        return;
+      }
+      const stage = e.target.getStage();
+      const pointer = stage?.getPointerPosition?.();
+      if (!pointer) return;
+      setArcEditorWaypoint(null);
+      closeAllFloatingMenus();
+      setSectionContextMenu({
+        visible: true,
+        x: pointer.x,
+        y: pointer.y,
+        sectionKey: seg.section.id,
+        waypointIndex: null,
+        waypointOnly: false
+      });
+    },
+    onLineBadgeDragEnd: (label, e) => {
+      e.cancelBubble = true;
+      const container = e.target.getStage()?.container();
+      if (container) container.style.cursor = 'grab';
+      if (!onApplyGraphTransaction) return;
+      const centerX = e.target.x() + label.width / 2;
+      const centerY = e.target.y() + label.height / 2;
+      const geoLl = isAmapMode ? getLngLatFromContainerPoint({ x: centerX, y: centerY }) : null;
+      const nextLabelPos = {
+        x: Math.round(centerX * 10) / 10,
+        y: Math.round(centerY * 10) / 10,
+        ...(geoLl
+          ? {
+              lng: Number(geoLl.lng.toFixed(6)),
+              lat: Number(geoLl.lat.toFixed(6))
+            }
+          : label.line.labelPosition?.lng !== undefined && label.line.labelPosition?.lat !== undefined
+            ? {
+                lng: label.line.labelPosition.lng,
+                lat: label.line.labelPosition.lat
+              }
+            : {})
+      };
+      onApplyGraphTransaction(
+        (curr) => ({
+          ...curr,
+          lines: curr.lines.map((l) => (l.id === label.line.id ? { ...l, labelPosition: nextLabelPos } : l))
+        }),
+        { recordHistory: true }
+      );
+    },
+    onLineBadgeDblClick: (label, e) => {
+      if (!canDragLineBadgesRef.current || !onApplyGraphTransaction || !label.line.labelPosition) return;
+      e.cancelBubble = true;
+      onApplyGraphTransaction(
+        (curr) => ({
+          ...curr,
+          lines: curr.lines.map((l) => (l.id === label.line.id ? { ...l, labelPosition: undefined } : l))
+        }),
+        { recordHistory: true }
+      );
+      message.success?.('已恢复该线路名称标签的自动跟随排布');
+    },
+    onStationDragStart: (stationId) => beginStationDrag(stationId),
+    onStationDragMove: (stationId, pos, target, altKey) => handleStationDragMove(stationId, pos, target, altKey),
+    onStationDragEnd: () => commitStationDrag(),
+    onStationTap: (station, e) => handleStationTap(station, e),
+    onStationClick: (station, e) => {
+      if (isCompact) {
+        touchTapAllowedRef.current = true;
+        handleStationTap(station, e);
+      } else {
+        handleStationClick(station, e);
+      }
+    },
+    onStationDblClick: (station, e) => handleStationDoubleClick(station, e),
+    onStationRightClick: (e, station) => handleStationRightClick(e, station)
+  };
+
+  const renderedTrackLines = useMemo(() => {
     const result: JSX.Element[] = [];
     const hitStroke = Math.max(SECTION_HIT_STROKE_WIDTH / Math.max(0.28, viewportScaleForHit), scaledLineWidth + 14);
     const sectionCullPad = Math.max(36, scaledLineWidth * 4);
+    const invStrokeScale = 1 / Math.max(1e-4, strokeScale);
 
     preparedLineSegments.forEach((seg) => {
       const { slotIndex, renderFlat } = seg;
@@ -4580,130 +4805,6 @@ const Canvas: React.FC<CanvasProps> = ({
         }
       }
 
-      const handleSectionMouseDown = (e: any) => {
-        if (readOnly) return;
-        const button = e.evt?.button ?? 0;
-        if (button !== 0 || isSpaceHeldRef.current) return;
-        if (activeTool === 'select') {
-          e.cancelBubble = true;
-          const stage = e.target.getStage();
-          const pointer = stage?.getPointerPosition?.();
-          if (!pointer) return;
-          pendingSectionDragRef.current = {
-            sectionId: seg.section.id,
-            lineId: seg.line.id,
-            downPointer: { x: pointer.x, y: pointer.y },
-            downWorld: getPointerWorldPosition(stage, pointer),
-            insertedWaypointIndex: null,
-            baseWaypoints: [...(seg.section.waypoints || [])]
-          };
-        }
-      };
-
-      const handleSectionTouchStart = (e: any) => {
-        if (readOnly || activeTool !== 'select') return;
-        const points = readTouchPoints(e);
-        if (points.length === 1) {
-          const stage = e.target.getStage();
-          pendingSectionDragRef.current = {
-            sectionId: seg.section.id,
-            lineId: seg.line.id,
-            downPointer: points[0],
-            downWorld: getPointerWorldPosition(stage, points[0]),
-            insertedWaypointIndex: null,
-            baseWaypoints: [...(seg.section.waypoints || [])]
-          };
-        }
-      };
-
-      const handleSectionClick = (e: any) => {
-        if (readOnly) {
-          if (onReadOnlySectionClick) {
-            e.cancelBubble = true;
-            onReadOnlySectionClick(seg.section);
-          }
-          return;
-        }
-        const button = e.evt?.button;
-        if (button !== undefined && button !== 0) return;
-        if (e.evt?.touches !== undefined && !touchTapAllowedRef.current) return;
-        const stage = e.target.getStage();
-        const pointer = stage?.getPointerPosition?.();
-        if (!stage || !pointer) return;
-
-        if (activeTool === 'draw') {
-          e.cancelBubble = true;
-          const worldPos = getPointerWorldPosition(stage, pointer);
-          const captured = findNearestStationInDrawCapture(worldPos, Boolean(e.evt?.altKey));
-          if (captured) {
-            handleStationClickInDrawMode(captured);
-            return;
-          }
-          if (e.evt?.shiftKey) {
-            branchFromSectionAt(seg.section, worldPos, pointer, {
-              alsoConnectFromAnchor: Boolean(drawAnchorStationId)
-            });
-            return;
-          }
-          insertStationIntoSectionAt(seg.section, worldPos, pointer, Boolean(drawAnchorStationId));
-          return;
-        }
-
-        if (isCompact && activeTool === 'select') {
-          e.cancelBubble = true;
-          commitInlineRenameIfNeeded();
-          closeAllFloatingMenus();
-          lastSectionTapRef.current = {
-            sectionId: seg.section.id,
-            world: getPointerWorldPosition(stage, pointer),
-            screen: { x: pointer.x, y: pointer.y }
-          };
-          setArcEditorWaypoint(null);
-          setSelectedWaypoint(null);
-          setSelectedStationIds(new Set());
-          setSelectedSectionId(seg.section.id);
-          onSelectLine?.(seg.line.id);
-        }
-      };
-
-      const handleSectionDblClick = (e: any) => {
-        if (readOnly || activeTool !== 'select') return;
-        e.evt?.preventDefault?.();
-        e.cancelBubble = true;
-        pendingSectionDragRef.current = null;
-        const stage = e.target.getStage();
-        const pointer = stage?.getPointerPosition?.();
-        if (!stage || !pointer) return;
-        const worldPos = getPointerWorldPosition(stage, pointer);
-        insertStationIntoSectionAt(seg.section, worldPos, pointer, false);
-      };
-
-      const handleSectionContextMenu = (e: any) => {
-        if (readOnly) {
-          e?.evt?.preventDefault?.();
-          return;
-        }
-        e.evt.preventDefault();
-        e.cancelBubble = true;
-        if (activeTool === 'draw' && (drawAnchorStationId || drawPendingWaypoints.length > 0)) {
-          liftDrawingPen();
-          return;
-        }
-        const stage = e.target.getStage();
-        const pointer = stage?.getPointerPosition?.();
-        if (!pointer) return;
-        setArcEditorWaypoint(null);
-        closeAllFloatingMenus();
-        setSectionContextMenu({
-          visible: true,
-          x: pointer.x,
-          y: pointer.y,
-          sectionKey: seg.section.id,
-          waypointIndex: null,
-          waypointOnly: false
-        });
-      };
-
       const strokePasses = getTrackStrokePasses({
         color: seg.line.color,
         lineStyle: seg.line.lineStyle || 'solid',
@@ -4712,7 +4813,6 @@ const Canvas: React.FC<CanvasProps> = ({
         surfaceColor: effectiveCanvasBg,
         presetCasingWidth: stylePreset.lineCasingWidth * strokeScale
       });
-      const invStrokeScale = 1 / Math.max(1e-4, strokeScale);
 
       result.push(
         <Line
@@ -4729,17 +4829,17 @@ const Canvas: React.FC<CanvasProps> = ({
           lineCap="round"
           lineJoin="round"
           perfectDrawEnabled={false}
-          listening={activeTool !== 'pan' && !isSpaceHeld}
+          listening={true}
           sectionId={seg.section.id}
-          onMouseDown={handleSectionMouseDown}
-          onTouchStart={handleSectionTouchStart}
-          onTap={handleSectionClick}
-          onClick={handleSectionClick}
-          onDblClick={handleSectionDblClick}
-          onContextMenu={handleSectionContextMenu}
+          onMouseDown={(e) => canvasNodeHandlersRef.current.onSectionMouseDown(seg, e)}
+          onTouchStart={(e) => canvasNodeHandlersRef.current.onSectionTouchStart(seg, e)}
+          onTap={(e) => canvasNodeHandlersRef.current.onSectionClick(seg, e)}
+          onClick={(e) => canvasNodeHandlersRef.current.onSectionClick(seg, e)}
+          onDblClick={(e) => canvasNodeHandlersRef.current.onSectionDblClick(seg, e)}
+          onContextMenu={(e) => canvasNodeHandlersRef.current.onSectionContextMenu(seg, e)}
         />,
         ...strokePasses.map((pass, passIdx) => {
-          const enableShadow = !suppressShadow && Boolean(pass.isShadowBase);
+          const enableShadow = !suppressShadows && Boolean(pass.isShadowBase);
           return (
             <Line
               key={`${seg.section.id}_${slotIndex}_p${passIdx}`}
@@ -4784,7 +4884,568 @@ const Canvas: React.FC<CanvasProps> = ({
       );
     });
     return result;
-  };
+  }, [
+    preparedLineSegments,
+    selectedSectionId,
+    visibleWorldBounds,
+    pinnedStationIds,
+    segmentBoundsBySectionId,
+    viewportScaleForHit,
+    scaledLineWidth,
+    strokeScale,
+    isDarkCanvas,
+    effectiveCanvasBg,
+    stylePreset,
+    suppressShadows,
+    canvasPalette.lineShadowOpacity
+  ]);
+
+  const renderedLineBadges = useMemo(() => {
+    return lineNamePlacements.map((label) => {
+      if (
+        visibleWorldBounds &&
+        !boundsIntersect(
+          { minX: label.x, maxX: label.x + label.width, minY: label.y, maxY: label.y + label.height },
+          visibleWorldBounds,
+          48
+        )
+      ) {
+        return null;
+      }
+      const badgeVis = resolveLineBadgeVisual(stylePreset, label.line.color, lineBadgeColors);
+      const badgeStrokeW =
+        badgeVis.strokeWidth > 0
+          ? isAmapMode
+            ? Math.max(1.5, scaledLineLabelStrokeWidth)
+            : scaledLineLabelStrokeWidth
+          : 0;
+      return (
+        <Group
+          key={`line_label_${label.key}`}
+          ref={(node) => {
+            if (node) {
+              lineBadgeNodeMapRef.current.set(label.key, node);
+              node.listening?.(canDragLineBadgesRef.current);
+              node.draggable?.(canDragLineBadgesRef.current);
+            } else {
+              lineBadgeNodeMapRef.current.delete(label.key);
+            }
+          }}
+          name="zoom-sized-pill"
+          x={label.x}
+          y={label.y}
+          listening={canDragLineBadgesRef.current}
+          draggable={canDragLineBadgesRef.current}
+          onMouseEnter={(e) => {
+            if (!canDragLineBadgesRef.current) return;
+            const container = e.target.getStage()?.container();
+            if (container) container.style.cursor = 'grab';
+          }}
+          onMouseLeave={(e) => {
+            if (!canDragLineBadgesRef.current) return;
+            const container = e.target.getStage()?.container();
+            if (container) container.style.cursor = '';
+          }}
+          onMouseDown={(e) => {
+            if (canDragLineBadgesRef.current) e.cancelBubble = true;
+          }}
+          onTouchStart={(e) => {
+            if (canDragLineBadgesRef.current) e.cancelBubble = true;
+          }}
+          onDragStart={(e) => {
+            e.cancelBubble = true;
+            const container = e.target.getStage()?.container();
+            if (container) container.style.cursor = 'grabbing';
+          }}
+          onDragMove={(e) => {
+            e.cancelBubble = true;
+          }}
+          onDragEnd={(e) => canvasNodeHandlersRef.current.onLineBadgeDragEnd(label, e)}
+          onDblClick={(e) => canvasNodeHandlersRef.current.onLineBadgeDblClick(label, e)}
+        >
+          <Rect
+            width={label.width}
+            height={label.height}
+            cornerRadius={label.height * badgeVis.cornerRadiusRatio}
+            fill={badgeVis.fill}
+            stroke={badgeStrokeW > 0 ? badgeVis.stroke : undefined}
+            strokeWidth={badgeStrokeW}
+            shadowEnabled={!suppressShadows}
+            shadowForStrokeEnabled={false}
+            shadowColor={suppressShadows ? undefined : label.line.color}
+            shadowBlur={suppressShadows ? 0 : isAmapMode ? 8 : 4}
+            shadowOpacity={suppressShadows ? 0 : isAmapMode ? 0.22 : 0.16}
+            perfectDrawEnabled={false}
+          />
+          <Text
+            text={label.labelText}
+            width={label.width}
+            height={label.height}
+            align="center"
+            verticalAlign="middle"
+            wrap="none"
+            fontSize={scaledLineLabelFontSize}
+            fontStyle={`${stylePreset.lineLabelFontWeight}`}
+            fill={badgeVis.text}
+            perfectDrawEnabled={false}
+          />
+        </Group>
+      );
+    });
+  }, [
+    lineNamePlacements,
+    visibleWorldBounds,
+    stylePreset,
+    lineBadgeColors,
+    isAmapMode,
+    scaledLineLabelStrokeWidth,
+    suppressShadows,
+    scaledLineLabelFontSize
+  ]);
+
+  const { regularStations, junctionStations } = useMemo(() => {
+    const regular: Station[] = [];
+    const junctions: Station[] = [];
+    for (let i = 0; i < stations.length; i += 1) {
+      if (isJunctionStation(stations[i])) junctions.push(stations[i]);
+      else regular.push(stations[i]);
+    }
+    return { regularStations: regular, junctionStations: junctions };
+  }, [stations]);
+
+  const renderedRegularStations = useMemo(() => {
+    const darkOutline = isDarkCanvas ? '#f8fafc' : '#0f172a';
+    const stationCullPad = Math.max(180 * labelScale, 48);
+    return regularStations.map((station) => {
+      const stationPoint = stationDisplayPoints[station.id] || { x: station.x, y: station.y };
+      const isSelected = selectedStationIds.has(station.id);
+      const isMergeTarget = mergeTargetStationId === station.id;
+      const isHighlighted = highlightedStationId === station.id;
+      if (visibleWorldBounds && !pinnedStationIds.has(station.id)) {
+        if (!pointInBounds(stationPoint.x, stationPoint.y, visibleWorldBounds, stationCullPad)) {
+          return null;
+        }
+      }
+      const passing = stationToLines.get(station.id);
+      const stationColor =
+        currentLine && passing?.some((l) => l.id === currentLine.id)
+          ? currentLine.color
+          : passing?.[0]?.color || '#64748b';
+      const labelRect = labelPlacements[station.id];
+      const isInterchangeStation = (stationLineCounts[station.id] || 0) > 1;
+      const baseR = isInterchangeStation ? scaledInterchangeRadius : scaledNormalStationRadius;
+      const dotNudge = !isInterchangeStation ? stationTrackNudges.get(station.id) : undefined;
+      const nx = dotNudge ? dotNudge.dx : 0;
+      const ny = dotNudge ? dotNudge.dy : 0;
+
+      return (
+        <Group
+          key={station.id}
+          id={station.id}
+          ref={(node) => {
+            if (node) {
+              stationGroupNodeMapRef.current.set(station.id, node);
+              node.draggable?.(canDragEditableNodesRef.current);
+            } else {
+              stationGroupNodeMapRef.current.delete(station.id);
+            }
+          }}
+          name="touch-edit-node touch-station zoom-sized-dot"
+          dragDistance={isCompact ? 8 : 3}
+          x={stationPoint.x}
+          y={stationPoint.y}
+          draggable={canDragEditableNodesRef.current}
+          onDragStart={() => canvasNodeHandlersRef.current.onStationDragStart(station.id)}
+          onDragMove={(e) =>
+            canvasNodeHandlersRef.current.onStationDragMove(
+              station.id,
+              { x: e.target.x(), y: e.target.y() },
+              e.target,
+              Boolean(e.evt?.altKey)
+            )
+          }
+          onDragEnd={() => canvasNodeHandlersRef.current.onStationDragEnd()}
+          onTap={(e) => canvasNodeHandlersRef.current.onStationTap(station, e)}
+          onClick={(e) => canvasNodeHandlersRef.current.onStationClick(station, e)}
+          onDblClick={(e) => canvasNodeHandlersRef.current.onStationDblClick(station, e)}
+          onContextMenu={(e) => canvasNodeHandlersRef.current.onStationRightClick(e, station)}
+        >
+          {isCompact ? (
+            <Circle
+              radius={Math.max(scaledNormalStationRadius, 22 / (isAmapMode ? 1 : scale))}
+              fill="rgba(0,0,0,0.001)"
+            />
+          ) : null}
+
+          {(isSelected || isMergeTarget || isHighlighted) && (
+            <Circle
+              x={nx}
+              y={ny}
+              radius={baseR + (isMergeTarget || isHighlighted ? 7 : 5) * dotScale}
+              fill={
+                isMergeTarget
+                  ? 'rgba(37, 99, 235, 0.14)'
+                  : isHighlighted
+                    ? 'rgba(245, 158, 11, 0.2)'
+                    : 'transparent'
+              }
+              stroke={isMergeTarget ? '#10b981' : isHighlighted ? '#f59e0b' : '#3b82f6'}
+              strokeWidth={2.2 * dotScale}
+              listening={false}
+              perfectDrawEnabled={false}
+            />
+          )}
+
+          {isInterchangeStation ? (
+            (() => {
+              const linesHere = passing || [];
+              const plan = planInterchange(
+                stylePreset.interchangeShape,
+                stylePreset.interchangeOuterStroke,
+                linesHere.map((l) => l.color)
+              );
+              const outerStrokeColor =
+                plan.outerStroke === 'dark'
+                  ? darkOutline
+                  : plan.outerStroke === 'lineColor'
+                    ? linesHere[0]?.color || stationColor
+                    : 'transparent';
+
+              if (plan.shape === 'curvedArrows') {
+                const innerR = scaledInterchangeRadius * 0.42;
+                const outerR = scaledInterchangeRadius * 0.72;
+                return (
+                  <>
+                    <Circle
+                      radius={scaledInterchangeRadius}
+                      fill={canvasPalette.stationStroke}
+                      shadowColor={canvasPalette.dotShadow}
+                      shadowBlur={suppressShadows ? 0 : 6}
+                      perfectDrawEnabled={false}
+                    />
+                    {plan.curvedArrows.map((arrow, i) => (
+                      <Path
+                        key={`arrow_${i}`}
+                        data={buildCurvedArrowPath(0, 0, innerR, outerR, arrow)}
+                        fill={arrow.color}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                    ))}
+                    <Circle
+                      radius={scaledInterchangeRadius}
+                      fill="transparent"
+                      stroke={outerStrokeColor}
+                      strokeWidth={scaledInterchangeStrokeWidth}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                  </>
+                );
+              }
+
+              if (plan.shape === 'lineColorArcs') {
+                return (
+                  <>
+                    <Circle
+                      radius={scaledInterchangeRadius}
+                      fill={canvasPalette.stationStroke}
+                      shadowColor={canvasPalette.dotShadow}
+                      shadowBlur={suppressShadows ? 0 : 6}
+                      perfectDrawEnabled={false}
+                    />
+                    {plan.sectors.map((s, i) => (
+                      <Arc
+                        key={`arc_${i}`}
+                        innerRadius={Math.max(0, scaledInterchangeRadius - scaledInterchangeStrokeWidth)}
+                        outerRadius={scaledInterchangeRadius}
+                        angle={s.sweepDeg}
+                        rotation={s.startDeg}
+                        fill={s.color}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                    ))}
+                  </>
+                );
+              }
+
+              if (plan.shape === 'capsule') {
+                const cap = computeCapsuleLayout(scaledInterchangeRadius, plan.colors);
+                return (
+                  <>
+                    <Rect
+                      x={-cap.width / 2}
+                      y={-cap.height / 2}
+                      width={cap.width}
+                      height={cap.height}
+                      cornerRadius={cap.cornerRadius}
+                      fill={canvasPalette.stationStroke}
+                      stroke={darkOutline}
+                      strokeWidth={scaledInterchangeStrokeWidth}
+                      shadowColor={canvasPalette.dotShadow}
+                      shadowBlur={suppressShadows ? 0 : 6}
+                      perfectDrawEnabled={false}
+                    />
+                    {cap.dots.map((dot, i) => (
+                      <Circle
+                        key={`cap_dot_${i}`}
+                        x={dot.cx}
+                        y={0}
+                        radius={cap.dotRadius}
+                        fill={dot.color}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                    ))}
+                  </>
+                );
+              }
+
+              if (plan.shape === 'hubCapsule') {
+                const hub = computeHubCapsuleLayout(scaledInterchangeRadius, plan.colors);
+                return (
+                  <>
+                    <Rect
+                      x={-hub.width / 2}
+                      y={-hub.height / 2}
+                      width={hub.width}
+                      height={hub.height}
+                      cornerRadius={hub.cornerRadius}
+                      fill={canvasPalette.stationStroke}
+                      stroke={darkOutline}
+                      strokeWidth={scaledInterchangeStrokeWidth}
+                      shadowColor={canvasPalette.dotShadow}
+                      shadowBlur={suppressShadows ? 0 : 6}
+                      perfectDrawEnabled={false}
+                    />
+                    {hub.bars.map((bar, i) => (
+                      <Rect
+                        key={`hub_bar_${i}`}
+                        x={bar.x}
+                        y={bar.y}
+                        width={hub.barWidth}
+                        height={hub.barHeight}
+                        cornerRadius={hub.barRadius}
+                        fill={bar.color}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                    ))}
+                  </>
+                );
+              }
+
+              if (plan.shape === 'beckRing') {
+                return (
+                  <Circle
+                    radius={scaledInterchangeRadius}
+                    fill={canvasPalette.stationStroke}
+                    stroke={darkOutline}
+                    strokeWidth={scaledInterchangeStrokeWidth}
+                    shadowColor={canvasPalette.dotShadow}
+                    shadowBlur={suppressShadows ? 0 : 6}
+                    perfectDrawEnabled={false}
+                  />
+                );
+              }
+
+              return (
+                <>
+                  <Circle
+                    radius={scaledInterchangeRadius}
+                    fill={canvasPalette.stationStroke}
+                    stroke={darkOutline}
+                    strokeWidth={scaledInterchangeStrokeWidth}
+                    shadowColor={canvasPalette.dotShadow}
+                    shadowBlur={suppressShadows ? 0 : 6}
+                    perfectDrawEnabled={false}
+                  />
+                  <Circle
+                    radius={scaledInterchangeInnerRadius}
+                    fill="transparent"
+                    stroke={darkOutline}
+                    strokeWidth={scaledInterchangeStrokeWidth * 0.5}
+                    listening={false}
+                    perfectDrawEnabled={false}
+                  />
+                </>
+              );
+            })()
+          ) : (() => {
+            const tangentDeg = stationTangentAngles.get(station.id) || 0;
+            if (stylePreset.stationShape === 'pill') {
+              const pw = scaledNormalStationRadius * 1.15;
+              const ph = scaledNormalStationRadius * 2.1;
+              return (
+                <Group x={nx} y={ny} rotation={tangentDeg}>
+                  <Rect
+                    x={-pw / 2}
+                    y={-ph / 2}
+                    width={pw}
+                    height={ph}
+                    cornerRadius={pw / 2}
+                    fill={canvasPalette.stationStroke}
+                    stroke={stationColor}
+                    strokeWidth={scaledNormalStationStrokeWidth}
+                    shadowEnabled={!suppressShadows}
+                    shadowForStrokeEnabled={false}
+                    shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
+                    shadowBlur={suppressShadows ? 0 : 4}
+                    perfectDrawEnabled={false}
+                  />
+                </Group>
+              );
+            }
+
+            if (stylePreset.stationShape === 'squarePill') {
+              const size = scaledNormalStationRadius * 1.92;
+              return (
+                <Rect
+                  x={nx - size / 2}
+                  y={ny - size / 2}
+                  width={size}
+                  height={size}
+                  cornerRadius={size * 0.28}
+                  fill={canvasPalette.stationStroke}
+                  stroke={stationColor}
+                  strokeWidth={scaledNormalStationStrokeWidth}
+                  shadowEnabled={!suppressShadows}
+                  shadowForStrokeEnabled={false}
+                  shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
+                  shadowBlur={suppressShadows ? 0 : 4}
+                  perfectDrawEnabled={false}
+                />
+              );
+            }
+
+            if (stylePreset.stationShape === 'tick') {
+              const tickLen = scaledNormalStationRadius * 1.85;
+              const tickW = Math.max(scaledNormalStationStrokeWidth, scaledNormalStationRadius * 0.56);
+              return (
+                <Group x={nx} y={ny}>
+                  <Circle
+                    radius={Math.max(scaledNormalStationRadius * 1.65, 8 * dotScale)}
+                    fill="rgba(0,0,0,0.001)"
+                  />
+                  <Group rotation={tangentDeg}>
+                    <Line
+                      points={[0, 0, 0, -tickLen]}
+                      stroke={stationColor}
+                      strokeWidth={tickW}
+                      lineCap="butt"
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                  </Group>
+                </Group>
+              );
+            }
+
+            return stylePreset.stationShape === 'ring' ? (
+              <Circle
+                x={nx}
+                y={ny}
+                radius={scaledNormalStationRadius}
+                fill={canvasPalette.stationStroke}
+                stroke={stationColor}
+                strokeWidth={scaledNormalStationStrokeWidth}
+                shadowEnabled={!suppressShadows}
+                shadowForStrokeEnabled={false}
+                shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
+                shadowBlur={suppressShadows ? 0 : 4}
+                perfectDrawEnabled={false}
+              />
+            ) : (
+              <Circle
+                x={nx}
+                y={ny}
+                radius={scaledNormalStationRadius}
+                fill={stationColor}
+                stroke={canvasPalette.stationStroke}
+                strokeWidth={scaledNormalStationStrokeWidth}
+                shadowEnabled={!suppressShadows}
+                shadowForStrokeEnabled={false}
+                shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
+                shadowBlur={suppressShadows ? 0 : 4}
+                perfectDrawEnabled={false}
+              />
+            );
+          })()}
+
+          {labelRect ? (
+            <Group
+              name="zoom-sized-label-rel"
+              x={labelRect.x - stationPoint.x}
+              y={labelRect.y - stationPoint.y}
+              listening={false}
+            >
+              <Text
+                text={station.name}
+                width={labelRect.width}
+                height={labelRect.height}
+                fontSize={scaledFontSize}
+                fontStyle={`${mapSettings.dotLabelStyle.fontWeight}`}
+                fill={readableLabelText}
+                align="center"
+                verticalAlign="middle"
+                wrap="none"
+                stroke={isLargeGraph ? (isAmapMode ? readableLabelShadow : canvasPalette.labelShadow) : undefined}
+                strokeWidth={isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0}
+                fillAfterStrokeEnabled={isLargeGraph}
+                shadowEnabled={!suppressShadows && !isLargeGraph}
+                shadowForStrokeEnabled={false}
+                shadowColor={
+                  isLargeGraph || suppressShadows
+                    ? undefined
+                    : isAmapMode
+                      ? readableLabelShadow
+                      : canvasPalette.labelShadow
+                }
+                shadowBlur={suppressShadows || isLargeGraph ? 0 : isAmapMode ? 5 : isDarkCanvas ? 5 : 2}
+                shadowOpacity={suppressShadows || isLargeGraph ? 0 : 1}
+                perfectDrawEnabled={false}
+              />
+            </Group>
+          ) : null}
+        </Group>
+      );
+    });
+  }, [
+    regularStations,
+    stationDisplayPoints,
+    selectedStationIds,
+    mergeTargetStationId,
+    highlightedStationId,
+    visibleWorldBounds,
+    pinnedStationIds,
+    labelScale,
+    stationToLines,
+    currentLine,
+    labelPlacements,
+    stationLineCounts,
+    scaledInterchangeRadius,
+    scaledInterchangeInnerRadius,
+    scaledInterchangeStrokeWidth,
+    scaledNormalStationRadius,
+    scaledNormalStationStrokeWidth,
+    stationTrackNudges,
+    stationTangentAngles,
+    isCompact,
+    isAmapMode,
+    scale,
+    dotScale,
+    stylePreset,
+    isDarkCanvas,
+    canvasPalette,
+    suppressShadows,
+    scaledFontSize,
+    mapSettings.dotLabelStyle.fontWeight,
+    readableLabelText,
+    readableLabelShadow,
+    isLargeGraph,
+    effectiveScale
+  ]);
 
   const anchorStation = drawAnchorStationId ? stationById.get(drawAnchorStationId) || null : null;
   const drawSnapStation = drawSnapStationId ? stationById.get(drawSnapStationId) || null : null;
@@ -5246,10 +5907,7 @@ const Canvas: React.FC<CanvasProps> = ({
           )}
         </Layer>
 
-        <Layer
-          ref={mainNetworkLayerRef}
-          listening={canvasSceneReady && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld}
-        >
+        <Layer ref={mainNetworkLayerRef}>
           {canvasSceneReady && (
             <>
               <Shape
@@ -5276,7 +5934,8 @@ const Canvas: React.FC<CanvasProps> = ({
                     y: pos.y,
                     scale: sx,
                     width: sz.width,
-                    height: sz.height
+                    height: sz.height,
+                    showAllJunctions: activeToolRef.current === 'draw'
                   });
                 }}
               />
@@ -5308,150 +5967,10 @@ const Canvas: React.FC<CanvasProps> = ({
               <Group
                 ref={mainNetworkGroupRef}
                 opacity={terrainEditMode ? 0.32 : 1}
-                listening={!terrainEditMode && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld}
               >
-              {renderLines(suppressShadows)}
+              {renderedTrackLines}
 
-              {lineNamePlacements.map((label) => {
-                if (
-                  visibleWorldBounds &&
-                  !boundsIntersect(
-                    { minX: label.x, maxX: label.x + label.width, minY: label.y, maxY: label.y + label.height },
-                    visibleWorldBounds,
-                    48
-                  )
-                ) {
-                  return null;
-                }
-                const canDragBadge =
-                  !readOnly &&
-                  !terrainEditMode &&
-                  activeTool === 'select' &&
-                  !isSpaceHeld &&
-                  !mapSettings.lockLineNameLabels &&
-                  Boolean(onApplyGraphTransaction);
-                return (
-                  <Group
-                    key={`line_label_${label.key}`}
-                    name="zoom-sized-pill"
-                    x={label.x}
-                    y={label.y}
-                    listening={canDragBadge}
-                    draggable={canDragBadge}
-                    onMouseEnter={(e) => {
-                      if (!canDragBadge) return;
-                      const container = e.target.getStage()?.container();
-                      if (container) container.style.cursor = 'grab';
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!canDragBadge) return;
-                      const container = e.target.getStage()?.container();
-                      if (container) container.style.cursor = '';
-                    }}
-                    onMouseDown={(e) => {
-                      if (canDragBadge) e.cancelBubble = true;
-                    }}
-                    onTouchStart={(e) => {
-                      if (canDragBadge) e.cancelBubble = true;
-                    }}
-                    onDragStart={(e) => {
-                      e.cancelBubble = true;
-                      const container = e.target.getStage()?.container();
-                      if (container) container.style.cursor = 'grabbing';
-                    }}
-                    onDragMove={(e) => {
-                      e.cancelBubble = true;
-                    }}
-                    onDragEnd={(e) => {
-                      e.cancelBubble = true;
-                      const container = e.target.getStage()?.container();
-                      if (container) container.style.cursor = 'grab';
-                      if (!onApplyGraphTransaction) return;
-                      const centerX = e.target.x() + label.width / 2;
-                      const centerY = e.target.y() + label.height / 2;
-                      const geoLl = isAmapMode ? getLngLatFromContainerPoint({ x: centerX, y: centerY }) : null;
-                      const nextLabelPos = {
-                        x: Math.round(centerX * 10) / 10,
-                        y: Math.round(centerY * 10) / 10,
-                        ...(geoLl
-                          ? {
-                              lng: Number(geoLl.lng.toFixed(6)),
-                              lat: Number(geoLl.lat.toFixed(6))
-                            }
-                          : label.line.labelPosition?.lng !== undefined && label.line.labelPosition?.lat !== undefined
-                            ? {
-                                lng: label.line.labelPosition.lng,
-                                lat: label.line.labelPosition.lat
-                              }
-                            : {})
-                      };
-                      onApplyGraphTransaction(
-                        (curr) => ({
-                          ...curr,
-                          lines: curr.lines.map((l) =>
-                            l.id === label.line.id ? { ...l, labelPosition: nextLabelPos } : l
-                          )
-                        }),
-                        { recordHistory: true }
-                      );
-                    }}
-                    onDblClick={(e) => {
-                      if (!canDragBadge || !onApplyGraphTransaction || !label.line.labelPosition) return;
-                      e.cancelBubble = true;
-                      onApplyGraphTransaction(
-                        (curr) => ({
-                          ...curr,
-                          lines: curr.lines.map((l) =>
-                            l.id === label.line.id ? { ...l, labelPosition: undefined } : l
-                          )
-                        }),
-                        { recordHistory: true }
-                      );
-                      message.success?.('已恢复该线路名称标签的自动跟随排布');
-                    }}
-                  >
-                    {(() => {
-                      const badgeVis = resolveLineBadgeVisual(stylePreset, label.line.color, lineBadgeColors);
-                      const badgeStrokeW =
-                        badgeVis.strokeWidth > 0
-                          ? isAmapMode
-                            ? Math.max(1.5, scaledLineLabelStrokeWidth)
-                            : scaledLineLabelStrokeWidth
-                          : 0;
-                      return (
-                        <>
-                          <Rect
-                            width={label.width}
-                            height={label.height}
-                            cornerRadius={label.height * badgeVis.cornerRadiusRatio}
-                            fill={badgeVis.fill}
-                            stroke={badgeStrokeW > 0 ? badgeVis.stroke : undefined}
-                            strokeWidth={badgeStrokeW}
-                            shadowEnabled={!suppressShadows}
-                            shadowForStrokeEnabled={false}
-                            shadowColor={suppressShadows ? undefined : label.line.color}
-                            shadowBlur={suppressShadows ? 0 : isAmapMode ? 8 : 4}
-                            shadowOpacity={suppressShadows ? 0 : isAmapMode ? 0.22 : 0.16}
-                            perfectDrawEnabled={false}
-                          />
-                          <Text
-                            text={label.labelText}
-                            width={label.width}
-                            height={label.height}
-                            align="center"
-                            verticalAlign="middle"
-                            wrap="none"
-                            fontSize={scaledLineLabelFontSize}
-                            fontStyle={`${stylePreset.lineLabelFontWeight}`}
-                            fill={badgeVis.text}
-                            perfectDrawEnabled={false}
-                          />
-                        </>
-                      );
-                    })()}
-                  </Group>
-                );
-              })}
+              {renderedLineBadges}
 
               {/* 途经点控制柄：支持全局「默认隐藏途经点」开关（选中或调节圆弧时仍显示当前控制柄） */}
               {sections.map((section) => {
@@ -5485,9 +6004,18 @@ const Canvas: React.FC<CanvasProps> = ({
                   const isSelectedWp =
                     (selectedWaypoint?.sectionId === section.id && selectedWaypoint?.waypointIndex === idx) ||
                     (arcEditorWaypoint?.sectionId === section.id && arcEditorWaypoint?.waypointIndex === idx);
+                  const wpKey = `wp_${section.id}_${idx}`;
                   return (
                     <Circle
-                      key={`wp_${section.id}_${idx}`}
+                      key={wpKey}
+                      ref={(node) => {
+                        if (node) {
+                          waypointNodeMapRef.current.set(wpKey, node);
+                          node.draggable?.(canDragEditableNodesRef.current);
+                        } else {
+                          waypointNodeMapRef.current.delete(wpKey);
+                        }
+                      }}
                       x={waypointPoint.x}
                       y={waypointPoint.y}
                       radius={isSelectedWp ? scaledWaypointRadius * 1.22 : scaledWaypointRadius}
@@ -5501,7 +6029,7 @@ const Canvas: React.FC<CanvasProps> = ({
                       name="touch-edit-node"
                       sectionId={section.id}
                       waypointIndex={idx}
-                      draggable={!readOnly && activeTool === 'select' && !isSpaceHeld}
+                      draggable={canDragEditableNodesRef.current}
                       dragDistance={isCompact ? 8 : 3}
                       onClick={(e) => {
                         if (readOnly) return;
@@ -5687,10 +6215,11 @@ const Canvas: React.FC<CanvasProps> = ({
                 </>
               )}
 
-              {/* 站点与换乘符号 */}
-              {stations.map((station) => {
-                const isJunction = isJunctionStation(station);
-                if (isJunction && readOnly) return null;
+              {/* 常规车站与换乘符号（通过 useMemo 与 activeTool 彻底解耦，切换工具零重绘） */}
+              {renderedRegularStations}
+
+              {/* 隐形分岔/合流道岔点（全图仅 0~数个，按需在绘制或选中态显示） */}
+              {!readOnly && junctionStations.map((station) => {
                 const stationPoint = getDisplayPoint(station);
                 const isSelected = selectedStationIds.has(station.id);
                 const isDrawAnchor = drawAnchorStationId === station.id && activeTool === 'draw';
@@ -5704,441 +6233,91 @@ const Canvas: React.FC<CanvasProps> = ({
                   }
                 }
                 const stationColor = getStationColor(station.id);
-                const labelRect = isJunction ? undefined : labelPlacements[station.id];
-                const isInterchangeStation = !isJunction && (stationLineCounts[station.id] || 0) > 1;
                 const showJunctionHandle =
-                  isJunction &&
-                  (isSelected ||
-                    isDrawAnchor ||
-                    isDrawSnapped ||
-                    isHighlighted ||
-                    isMergeTarget ||
-                    activeTool === 'draw' ||
-                    (!mapSettings.hideWaypoints && Boolean(currentLine && currentLine.stationIds.includes(station.id))));
-                const baseR = isJunction
-                  ? Math.max(4.5, 5.2 * dotScale)
-                  : isInterchangeStation
-                    ? scaledInterchangeRadius
-                    : scaledNormalStationRadius;
+                  isSelected ||
+                  isDrawAnchor ||
+                  isDrawSnapped ||
+                  isHighlighted ||
+                  isMergeTarget ||
+                  activeTool === 'draw' ||
+                  (!mapSettings.hideWaypoints && Boolean(currentLine && currentLine.stationIds.includes(station.id)));
+                const baseR = Math.max(4.5, 5.2 * dotScale);
+                const diamondSize = Math.max(7.2, 8.2 * dotScale);
 
                 return (
                   <Group
                     key={station.id}
                     id={station.id}
                     ref={(node) => {
-                      if (node) stationGroupNodeMapRef.current.set(station.id, node);
-                      else stationGroupNodeMapRef.current.delete(station.id);
+                      if (node) {
+                        stationGroupNodeMapRef.current.set(station.id, node);
+                        node.draggable?.(canDragEditableNodesRef.current);
+                      } else {
+                        stationGroupNodeMapRef.current.delete(station.id);
+                      }
                     }}
                     name="touch-edit-node touch-station zoom-sized-dot"
                     dragDistance={isCompact ? 8 : 3}
                     x={stationPoint.x}
                     y={stationPoint.y}
-                    draggable={!readOnly && activeTool === 'select' && !isSpaceHeld}
-                    onDragStart={() => beginStationDrag(station.id)}
+                    draggable={canDragEditableNodesRef.current}
+                    onDragStart={() => canvasNodeHandlersRef.current.onStationDragStart(station.id)}
                     onDragMove={(e) =>
-                      handleStationDragMove(
+                      canvasNodeHandlersRef.current.onStationDragMove(
                         station.id,
                         { x: e.target.x(), y: e.target.y() },
                         e.target,
                         Boolean(e.evt?.altKey)
                       )
                     }
-                    onDragEnd={commitStationDrag}
-                    onTap={(e) => handleStationTap(station, e)}
-                    onClick={(e) => {
-                      if (isCompact) {
-                        touchTapAllowedRef.current = true;
-                        handleStationTap(station, e);
-                      } else {
-                        handleStationClick(station, e);
-                      }
-                    }}
-                    onDblClick={(e) => handleStationDoubleClick(station, e)}
-                    onContextMenu={(e) => handleStationRightClick(e, station)}
+                    onDragEnd={() => canvasNodeHandlersRef.current.onStationDragEnd()}
+                    onTap={(e) => canvasNodeHandlersRef.current.onStationTap(station, e)}
+                    onClick={(e) => canvasNodeHandlersRef.current.onStationClick(station, e)}
+                    onDblClick={(e) => canvasNodeHandlersRef.current.onStationDblClick(station, e)}
+                    onContextMenu={(e) => canvasNodeHandlersRef.current.onStationRightClick(e, station)}
                   >
-                    {isCompact || isJunction ? (
+                    <Circle
+                      radius={
+                        isCompact
+                          ? Math.max(scaledNormalStationRadius, 22 / (isAmapMode ? 1 : scale))
+                          : Math.max(9 * dotScale, 11 / Math.max(0.35, isAmapMode ? 1 : scale))
+                      }
+                      fill="rgba(0,0,0,0.001)"
+                    />
+                    {(isSelected || isMergeTarget || isHighlighted) && (
                       <Circle
-                        radius={
-                          isCompact
-                            ? Math.max(scaledNormalStationRadius, 22 / (isAmapMode ? 1 : scale))
-                            : Math.max(9 * dotScale, 11 / Math.max(0.35, isAmapMode ? 1 : scale))
+                        radius={baseR + (isMergeTarget || isHighlighted ? 7 : 5) * dotScale}
+                        fill={
+                          isMergeTarget
+                            ? 'rgba(37, 99, 235, 0.14)'
+                            : isHighlighted
+                              ? 'rgba(245, 158, 11, 0.2)'
+                              : 'transparent'
                         }
-                        fill="rgba(0,0,0,0.001)"
-                      />
-                    ) : null}
-
-                    {(isDrawAnchor || isDrawSnapped || isSelected || isMergeTarget || isHighlighted) && (() => {
-                      const hlNudge = !isInterchangeStation && !isJunction ? stationTrackNudges.get(station.id) : undefined;
-                      return (
-                        <Circle
-                          x={hlNudge ? hlNudge.dx : 0}
-                          y={hlNudge ? hlNudge.dy : 0}
-                          radius={baseR + (isMergeTarget || isHighlighted || isDrawSnapped ? 7 : 5) * dotScale}
-                          fill={
-                            isMergeTarget || isDrawSnapped
-                              ? 'rgba(37, 99, 235, 0.14)'
-                              : isHighlighted
-                                ? 'rgba(245, 158, 11, 0.2)'
-                                : 'transparent'
-                          }
-                          stroke={
-                            isMergeTarget
-                              ? '#10b981'
-                              : isHighlighted
-                                ? '#f59e0b'
-                                : isDrawSnapped
-                                  ? currentLine?.color || '#2563eb'
-                                  : isDrawAnchor
-                                    ? currentLine?.color || '#2563eb'
-                                    : '#3b82f6'
-                          }
-                          strokeWidth={2.2 * dotScale}
-                          dash={isDrawAnchor && !isDrawSnapped ? [4, 3] : undefined}
-                          listening={false}
-                          perfectDrawEnabled={false}
-                        />
-                      );
-                    })()}
-
-                    {isJunction ? (
-                      showJunctionHandle ? (() => {
-                        const diamondSize = Math.max(7.2, 8.2 * dotScale);
-                        return (
-                          <Rect
-                            x={0}
-                            y={0}
-                            width={diamondSize}
-                            height={diamondSize}
-                            offsetX={diamondSize / 2}
-                            offsetY={diamondSize / 2}
-                            rotation={45}
-                            cornerRadius={1.4 * dotScale}
-                            fill={canvasPalette.stationStroke}
-                            stroke={stationColor}
-                            strokeWidth={Math.max(1.8, 2.1 * dotScale)}
-                            shadowColor={canvasPalette.dotShadow}
-                            shadowBlur={suppressShadows ? 0 : 4}
-                            listening={false}
-                            perfectDrawEnabled={false}
-                          />
-                        );
-                      })() : null
-                    ) : isInterchangeStation ? (
-                      (() => {
-                        const linesHere = stationToLines.get(station.id) || [];
-                        const plan = planInterchange(
-                          stylePreset.interchangeShape,
-                          stylePreset.interchangeOuterStroke,
-                          linesHere.map((l) => l.color)
-                        );
-                        const darkOutline = isDarkCanvas ? '#f8fafc' : '#0f172a';
-                        const outerStrokeColor =
-                          plan.outerStroke === 'dark'
-                            ? darkOutline
-                            : plan.outerStroke === 'lineColor'
-                              ? linesHere[0]?.color || stationColor
-                              : 'transparent';
-
-                        if (plan.shape === 'curvedArrows') {
-                          const innerR = scaledInterchangeRadius * 0.42;
-                          const outerR = scaledInterchangeRadius * 0.72;
-                          return (
-                            <>
-                              <Circle
-                                radius={scaledInterchangeRadius}
-                                fill={canvasPalette.stationStroke}
-                                shadowColor={canvasPalette.dotShadow}
-                                shadowBlur={suppressShadows ? 0 : 6}
-                                perfectDrawEnabled={false}
-                              />
-                              {plan.curvedArrows.map((arrow, i) => (
-                                <Path
-                                  key={`arrow_${i}`}
-                                  data={buildCurvedArrowPath(0, 0, innerR, outerR, arrow)}
-                                  fill={arrow.color}
-                                  listening={false}
-                                  perfectDrawEnabled={false}
-                                />
-                              ))}
-                              <Circle
-                                radius={scaledInterchangeRadius}
-                                fill="transparent"
-                                stroke={outerStrokeColor}
-                                strokeWidth={scaledInterchangeStrokeWidth}
-                                listening={false}
-                                perfectDrawEnabled={false}
-                              />
-                            </>
-                          );
-                        }
-
-                        if (plan.shape === 'lineColorArcs') {
-                          return (
-                            <>
-                              <Circle
-                                radius={scaledInterchangeRadius}
-                                fill={canvasPalette.stationStroke}
-                                shadowColor={canvasPalette.dotShadow}
-                                shadowBlur={suppressShadows ? 0 : 6}
-                                perfectDrawEnabled={false}
-                              />
-                              {plan.sectors.map((s, i) => (
-                                <Arc
-                                  key={`arc_${i}`}
-                                  innerRadius={Math.max(0, scaledInterchangeRadius - scaledInterchangeStrokeWidth)}
-                                  outerRadius={scaledInterchangeRadius}
-                                  angle={s.sweepDeg}
-                                  rotation={s.startDeg}
-                                  fill={s.color}
-                                  listening={false}
-                                  perfectDrawEnabled={false}
-                                />
-                              ))}
-                            </>
-                          );
-                        }
-
-                        if (plan.shape === 'capsule') {
-                          const cap = computeCapsuleLayout(scaledInterchangeRadius, plan.colors);
-                          return (
-                            <>
-                              <Rect
-                                x={-cap.width / 2}
-                                y={-cap.height / 2}
-                                width={cap.width}
-                                height={cap.height}
-                                cornerRadius={cap.cornerRadius}
-                                fill={canvasPalette.stationStroke}
-                                stroke={darkOutline}
-                                strokeWidth={scaledInterchangeStrokeWidth}
-                                shadowColor={canvasPalette.dotShadow}
-                                shadowBlur={suppressShadows ? 0 : 6}
-                                perfectDrawEnabled={false}
-                              />
-                              {cap.dots.map((dot, i) => (
-                                <Circle
-                                  key={`cap_dot_${i}`}
-                                  x={dot.cx}
-                                  y={0}
-                                  radius={cap.dotRadius}
-                                  fill={dot.color}
-                                  listening={false}
-                                  perfectDrawEnabled={false}
-                                />
-                              ))}
-                            </>
-                          );
-                        }
-
-                        if (plan.shape === 'hubCapsule') {
-                          const hub = computeHubCapsuleLayout(scaledInterchangeRadius, plan.colors);
-                          return (
-                            <>
-                              <Rect
-                                x={-hub.width / 2}
-                                y={-hub.height / 2}
-                                width={hub.width}
-                                height={hub.height}
-                                cornerRadius={hub.cornerRadius}
-                                fill={canvasPalette.stationStroke}
-                                stroke={darkOutline}
-                                strokeWidth={scaledInterchangeStrokeWidth}
-                                shadowColor={canvasPalette.dotShadow}
-                                shadowBlur={suppressShadows ? 0 : 6}
-                                perfectDrawEnabled={false}
-                              />
-                              {hub.bars.map((bar, i) => (
-                                <Rect
-                                  key={`hub_bar_${i}`}
-                                  x={bar.x}
-                                  y={bar.y}
-                                  width={hub.barWidth}
-                                  height={hub.barHeight}
-                                  cornerRadius={hub.barRadius}
-                                  fill={bar.color}
-                                  listening={false}
-                                  perfectDrawEnabled={false}
-                                />
-                              ))}
-                            </>
-                          );
-                        }
-
-                        if (plan.shape === 'beckRing') {
-                          return (
-                            <Circle
-                              radius={scaledInterchangeRadius}
-                              fill={canvasPalette.stationStroke}
-                              stroke={darkOutline}
-                              strokeWidth={scaledInterchangeStrokeWidth}
-                              shadowColor={canvasPalette.dotShadow}
-                              shadowBlur={suppressShadows ? 0 : 6}
-                              perfectDrawEnabled={false}
-                            />
-                          );
-                        }
-
-                        return (
-                          <>
-                            <Circle
-                              radius={scaledInterchangeRadius}
-                              fill={canvasPalette.stationStroke}
-                              stroke={darkOutline}
-                              strokeWidth={scaledInterchangeStrokeWidth}
-                              shadowColor={canvasPalette.dotShadow}
-                              shadowBlur={suppressShadows ? 0 : 6}
-                              perfectDrawEnabled={false}
-                            />
-                            <Circle
-                              radius={scaledInterchangeInnerRadius}
-                              fill="transparent"
-                              stroke={darkOutline}
-                              strokeWidth={scaledInterchangeStrokeWidth * 0.5}
-                              listening={false}
-                              perfectDrawEnabled={false}
-                            />
-                          </>
-                        );
-                      })()
-                    ) : (() => {
-                      const dotNudge = stationTrackNudges.get(station.id);
-                      const nx = dotNudge ? dotNudge.dx : 0;
-                      const ny = dotNudge ? dotNudge.dy : 0;
-                      const tangentDeg = stationTangentAngles.get(station.id) || 0;
-
-                      if (stylePreset.stationShape === 'pill') {
-                        const pw = scaledNormalStationRadius * 1.15;
-                        const ph = scaledNormalStationRadius * 2.1;
-                        return (
-                          <Group x={nx} y={ny} rotation={tangentDeg}>
-                            <Rect
-                              x={-pw / 2}
-                              y={-ph / 2}
-                              width={pw}
-                              height={ph}
-                              cornerRadius={pw / 2}
-                              fill={canvasPalette.stationStroke}
-                              stroke={stationColor}
-                              strokeWidth={scaledNormalStationStrokeWidth}
-                              shadowEnabled={!suppressShadows}
-                              shadowForStrokeEnabled={false}
-                              shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
-                              shadowBlur={suppressShadows ? 0 : 4}
-                              perfectDrawEnabled={false}
-                            />
-                          </Group>
-                        );
-                      }
-
-                      if (stylePreset.stationShape === 'squarePill') {
-                        const size = scaledNormalStationRadius * 1.92;
-                        return (
-                          <Rect
-                            x={nx - size / 2}
-                            y={ny - size / 2}
-                            width={size}
-                            height={size}
-                            cornerRadius={size * 0.28}
-                            fill={canvasPalette.stationStroke}
-                            stroke={stationColor}
-                            strokeWidth={scaledNormalStationStrokeWidth}
-                            shadowEnabled={!suppressShadows}
-                            shadowForStrokeEnabled={false}
-                            shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
-                            shadowBlur={suppressShadows ? 0 : 4}
-                            perfectDrawEnabled={false}
-                          />
-                        );
-                      }
-
-                      if (stylePreset.stationShape === 'tick') {
-                        const tickLen = scaledNormalStationRadius * 1.85;
-                        const tickW = Math.max(scaledNormalStationStrokeWidth, scaledNormalStationRadius * 0.56);
-                        return (
-                          <Group x={nx} y={ny}>
-                            <Circle
-                              radius={Math.max(scaledNormalStationRadius * 1.65, 8 * dotScale)}
-                              fill="rgba(0,0,0,0.001)"
-                            />
-                            <Group rotation={tangentDeg}>
-                              <Line
-                                points={[0, 0, 0, -tickLen]}
-                                stroke={stationColor}
-                                strokeWidth={tickW}
-                                lineCap="butt"
-                                listening={false}
-                                perfectDrawEnabled={false}
-                              />
-                            </Group>
-                          </Group>
-                        );
-                      }
-
-                      return stylePreset.stationShape === 'ring' ? (
-                        <Circle
-                          x={nx}
-                          y={ny}
-                          radius={scaledNormalStationRadius}
-                          fill={canvasPalette.stationStroke}
-                          stroke={stationColor}
-                          strokeWidth={scaledNormalStationStrokeWidth}
-                          shadowEnabled={!suppressShadows}
-                          shadowForStrokeEnabled={false}
-                          shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
-                          shadowBlur={suppressShadows ? 0 : 4}
-                          perfectDrawEnabled={false}
-                        />
-                      ) : (
-                        <Circle
-                          x={nx}
-                          y={ny}
-                          radius={scaledNormalStationRadius}
-                          fill={stationColor}
-                          stroke={canvasPalette.stationStroke}
-                          strokeWidth={scaledNormalStationStrokeWidth}
-                          shadowEnabled={!suppressShadows}
-                          shadowForStrokeEnabled={false}
-                          shadowColor={suppressShadows ? undefined : canvasPalette.dotShadow}
-                          shadowBlur={suppressShadows ? 0 : 4}
-                          perfectDrawEnabled={false}
-                        />
-                      );
-                    })()}
-
-                    {labelRect ? (
-                      <Group
-                        name="zoom-sized-label-rel"
-                        x={labelRect.x - stationPoint.x}
-                        y={labelRect.y - stationPoint.y}
+                        stroke={isMergeTarget ? '#10b981' : isHighlighted ? '#f59e0b' : '#3b82f6'}
+                        strokeWidth={2.2 * dotScale}
                         listening={false}
-                      >
-                        <Text
-                          text={station.name}
-                          width={labelRect.width}
-                          height={labelRect.height}
-                          fontSize={scaledFontSize}
-                          fontStyle={`${mapSettings.dotLabelStyle.fontWeight}`}
-                          fill={readableLabelText}
-                          align="center"
-                          verticalAlign="middle"
-                          wrap="none"
-                          stroke={isLargeGraph ? (isAmapMode ? readableLabelShadow : canvasPalette.labelShadow) : undefined}
-                          strokeWidth={isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0}
-                          fillAfterStrokeEnabled={isLargeGraph}
-                          shadowEnabled={!suppressShadows && !isLargeGraph}
-                          shadowForStrokeEnabled={false}
-                          shadowColor={
-                            isLargeGraph || suppressShadows
-                              ? undefined
-                              : isAmapMode
-                                ? readableLabelShadow
-                                : canvasPalette.labelShadow
-                          }
-                          shadowBlur={suppressShadows || isLargeGraph ? 0 : isAmapMode ? 5 : isDarkCanvas ? 5 : 2}
-                          shadowOpacity={suppressShadows || isLargeGraph ? 0 : 1}
-                          perfectDrawEnabled={false}
-                        />
-                      </Group>
+                        perfectDrawEnabled={false}
+                      />
+                    )}
+                    {showJunctionHandle ? (
+                      <Rect
+                        x={0}
+                        y={0}
+                        width={diamondSize}
+                        height={diamondSize}
+                        offsetX={diamondSize / 2}
+                        offsetY={diamondSize / 2}
+                        rotation={45}
+                        cornerRadius={1.4 * dotScale}
+                        fill={canvasPalette.stationStroke}
+                        stroke={stationColor}
+                        strokeWidth={Math.max(1.8, 2.1 * dotScale)}
+                        shadowColor={canvasPalette.dotShadow}
+                        shadowBlur={suppressShadows ? 0 : 4}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
                     ) : null}
                   </Group>
                 );
@@ -6184,6 +6363,44 @@ const Canvas: React.FC<CanvasProps> = ({
 
               {activeTool === 'draw' && (
                 <>
+                  {(() => {
+                    const rings: JSX.Element[] = [];
+                    const addHighlightRing = (stId: string | null, isSnap: boolean) => {
+                      if (!stId) return;
+                      const st = stationById.get(stId);
+                      if (!st) return;
+                      const pt = getDisplayPoint(st);
+                      const isJunc = isJunctionStation(st);
+                      const isIc = !isJunc && (stationLineCounts[st.id] || 0) > 1;
+                      const nudge = !isIc && !isJunc ? stationTrackNudges.get(st.id) : undefined;
+                      const baseR = isJunc
+                        ? Math.max(4.5, 5.2 * dotScale)
+                        : isIc
+                          ? scaledInterchangeRadius
+                          : scaledNormalStationRadius;
+                      rings.push(
+                        <Circle
+                          key={isSnap ? `draw_snap_ring_${st.id}` : `draw_anchor_ring_${st.id}`}
+                          x={pt.x + (nudge ? nudge.dx : 0)}
+                          y={pt.y + (nudge ? nudge.dy : 0)}
+                          radius={baseR + (isSnap ? 7 : 5) * dotScale}
+                          fill={isSnap ? 'rgba(37, 99, 235, 0.14)' : 'transparent'}
+                          stroke={currentLine?.color || '#2563eb'}
+                          strokeWidth={2.2 * dotScale}
+                          dash={isSnap ? undefined : [4, 3]}
+                          listening={false}
+                          perfectDrawEnabled={false}
+                        />
+                      );
+                    };
+                    if (drawAnchorStationId && drawAnchorStationId !== drawSnapStationId) {
+                      addHighlightRing(drawAnchorStationId, false);
+                    }
+                    if (drawSnapStationId) {
+                      addHighlightRing(drawSnapStationId, true);
+                    }
+                    return rings;
+                  })()}
                   <Line
                     ref={drawingPreviewLineRef}
                     points={drawingPointsRef.current}

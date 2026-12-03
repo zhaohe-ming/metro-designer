@@ -114,6 +114,7 @@ export interface FastDrawViewport {
   scale: number;
   width: number;
   height: number;
+  showAllJunctions?: boolean;
 }
 
 export interface FastDrawStats {
@@ -359,7 +360,7 @@ export function drawFastNetworkToCanvas2D(
     }
 
     if (st.kind === 'junction') {
-      if (!st.showJunctionHandle) continue;
+      if (!st.showJunctionHandle && !viewport.showAllJunctions) continue;
       ctx.save();
       ctx.translate(st.x, st.y);
       ctx.rotate(Math.PI / 4);

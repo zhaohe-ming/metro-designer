@@ -17,6 +17,7 @@ const styles: { value: AmapStyle; zh: string; en: string; hint: string; hintEn: 
 ];
 
 interface BaseMapPickerProps {
+  open?: boolean;
   initialStyle: AmapStyle;
   language: 'zh-CN' | 'en-US';
   hasContent: boolean;
@@ -26,6 +27,7 @@ interface BaseMapPickerProps {
 }
 
 const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
+  open = true,
   initialStyle,
   language,
   hasContent,
@@ -34,6 +36,9 @@ const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
   onOpenAmapSettings
 }) => {
   const [selected, setSelected] = useState(initialStyle);
+  useEffect(() => {
+    if (open) setSelected(initialStyle);
+  }, [open, initialStyle]);
   const [amapActive, setAmapActive] = useState(() => isCustomAmapActive());
   const [hasKey, setHasKey] = useState(() => hasConfiguredCustomAmapKey());
   useEffect(() => {
@@ -46,8 +51,8 @@ const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
   }, []);
   const en = language === 'en-US';
   return (
-    <DraggableModal open title={en ? 'Choose a basemap style' : '选择底图风格'}
-      onCancel={onCancel} width={580} className="metro-basemap-picker" wrapClassName="metro-basemap-wrap"
+    <DraggableModal open={open} title={en ? 'Choose a basemap style' : '选择底图风格'}
+      onCancel={onCancel} width={580} className="metro-basemap-picker" wrapClassName="metro-basemap-wrap" destroyOnHidden
       footer={<><Button onClick={onCancel}>{en ? 'Cancel' : '取消'}</Button>
         <Button type="primary" onClick={() => onConfirm(selected)}>{en ? 'Start drawing' : '开始绘制'}</Button></>}>
       <p className="metro-basemap-intro">{en ? 'Choose a look. You can change it in Settings → Map.' : '选一种喜欢的风格，之后可在“设置 → 地图”中切换。'}</p>

@@ -2,7 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from 'antd';
 import type { ModalProps } from 'antd';
 
-const DraggableModal: React.FC<ModalProps> = ({ title, open, modalRender, className, rootClassName, ...rest }) => {
+const DraggableModal: React.FC<ModalProps> = ({
+  title,
+  open,
+  modalRender,
+  className,
+  rootClassName,
+  afterClose,
+  transitionName = 'metro-modal-motion',
+  maskTransitionName = 'metro-mask-motion',
+  ...rest
+}) => {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const draggingRef = useRef(false);
   const startRef = useRef({ x: 0, y: 0 });
@@ -31,7 +41,7 @@ const DraggableModal: React.FC<ModalProps> = ({ title, open, modalRender, classN
 
   useEffect(() => {
     if (!open) {
-      setOffset({ x: 0, y: 0 });
+      draggingRef.current = false;
     }
   }, [open]);
 
@@ -53,12 +63,21 @@ const DraggableModal: React.FC<ModalProps> = ({ title, open, modalRender, classN
     return modalRender ? modalRender(wrapped) : wrapped;
   };
 
+  const handleAfterClose = () => {
+    draggingRef.current = false;
+    setOffset({ x: 0, y: 0 });
+    afterClose?.();
+  };
+
   return (
     <Modal
       {...rest}
       open={open}
       title={draggableTitle}
       modalRender={mergedModalRender}
+      afterClose={handleAfterClose}
+      transitionName={transitionName}
+      maskTransitionName={maskTransitionName}
       className={className}
       rootClassName={['metro-modal-root', rootClassName].filter(Boolean).join(' ')}
     />

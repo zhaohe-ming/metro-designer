@@ -157,6 +157,23 @@ const CanvasOnboardingModal: React.FC<CanvasOnboardingModalProps> = ({
   const [view, setView] = useState<'tour' | 'cheatsheet'>(initialView);
   const [step, setStep] = useState(0);
   const [sheetPage, setSheetPage] = useState(0);
+  const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setClosing(false);
+      return;
+    }
+    if (!mounted) return;
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setMounted(false);
+      setClosing(false);
+    }, 155);
+    return () => window.clearTimeout(timer);
+  }, [open, mounted]);
 
   useEffect(() => {
     if (open) {
@@ -322,23 +339,23 @@ const CanvasOnboardingModal: React.FC<CanvasOnboardingModalProps> = ({
     onClose();
   };
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!mounted || typeof document === 'undefined') return null;
 
   const currentTour = tourSteps[step];
   const currentSheet = shortcutGroups[Math.min(sheetPage, shortcutGroups.length - 1)];
 
   return createPortal(
     <div
-      className="metro-onboarding-backdrop"
+      className={`metro-onboarding-backdrop${closing ? ' is-closing' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? 'Canvas Gesture Guide' : '画布手势与操作指南'}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) handleFinish();
+        if (e.target === e.currentTarget && !closing) handleFinish();
       }}
     >
       <div
-        className="metro-onboard-dialog"
+        className={`metro-onboard-dialog${closing ? ' is-closing' : ''}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="metro-onboard">
