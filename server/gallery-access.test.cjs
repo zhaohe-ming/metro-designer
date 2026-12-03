@@ -259,7 +259,14 @@ test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly
         schemaVersion: 1,
         lineSpecs: { L1: { rollingStock: '6A', maxSpeedKmh: 120 } },
         stationProfiles: { S1: { hasPassingTrack: true, stationRole: 'cbd' } },
-        ridershipConfig: { scenario: 'pm_peak', demandMultiplier: 1.5, transferPenaltyMin: 6, logitBeta: 0.16, peakHourShare: 0.115 },
+        ridershipConfig: {
+          scenario: 'pm_peak',
+          demandMultiplier: 1.5,
+          transferPenaltyMin: 6,
+          logitBeta: 0.16,
+          peakHourShare: 0.115,
+          demandZones: [{ id: 'dz_1', name: '金融城', kind: 'employment', x: 120, y: 40, radius: 260, strength: 2.0 }]
+        },
         servicePatterns: [
           {
             id: 'p1',
@@ -286,4 +293,6 @@ test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly
   assert.equal(populated.proOps.stationProfiles.S1.hasPassingTrack, undefined);
   assert.equal(populated.proOps.ridershipConfig.scenario, 'pm_peak');
   assert.equal(populated.proOps.ridershipConfig.demandMultiplier, 1.5);
+  assert.equal(populated.proOps.ridershipConfig.demandZones.length, 1);
+  assert.equal(populated.proOps.ridershipConfig.demandZones[0].kind, 'employment');
 });

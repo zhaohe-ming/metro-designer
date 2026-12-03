@@ -102,9 +102,31 @@ describe('ProWorkspace i18n and unified Select controls', () => {
       flowTabBtn!.click();
     });
     expect(siderHost.textContent).toContain('Forecast Scenario & Overlay');
+    expect(siderHost.textContent).toContain('Regional Demand Brush');
+    expect(siderHost.textContent).toContain('Scenario A/B Comparison');
     expect(siderHost.textContent).toContain('Network KPIs');
-    expect(siderHost.textContent).toContain('Export CSV Report');
+    expect(siderHost.textContent).toContain('HD PNG');
     expect(stageHost.textContent).toContain('AM Peak');
+
+    // Activate Demand Brush (CBD) and verify floating brush banner
+    const cbdBrushBtn = Array.from(siderHost.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'CBD'
+    );
+    expect(cbdBrushBtn).toBeTruthy();
+    act(() => {
+      cbdBrushBtn!.click();
+    });
+    expect(stageHost.textContent).toContain('Demand Brush');
+
+    // Save Baseline A and verify A/B comparison activates
+    const saveBaselineBtn = Array.from(siderHost.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save Baseline A'
+    );
+    expect(saveBaselineBtn).toBeTruthy();
+    act(() => {
+      saveBaselineBtn!.click();
+    });
+    expect(siderHost.textContent).toContain('A Saved');
     expect(host.querySelectorAll('select')).toHaveLength(0);
   });
 

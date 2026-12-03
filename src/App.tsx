@@ -3497,6 +3497,7 @@ const App: React.FC = () => {
                     readOnly={workspaceMode === 'pro'}
                 onReadOnlyStationClick={workspaceMode === 'pro' ? proCanvasBridge?.onReadOnlyStationClick : undefined}
                 onReadOnlySectionClick={workspaceMode === 'pro' ? proCanvasBridge?.onReadOnlySectionClick : undefined}
+                onReadOnlyStageClick={workspaceMode === 'pro' ? proCanvasBridge?.onReadOnlyStageClick : undefined}
                 renderStageOverlay={workspaceMode === 'pro' ? proCanvasBridge?.renderStageOverlay : undefined}
                 documentKey={currentMap?.id || localProject?.id || guestDraftId || 'draft'}
                 isDocumentLoading={isMapOpening}

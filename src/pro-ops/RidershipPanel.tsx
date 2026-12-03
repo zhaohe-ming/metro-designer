@@ -2,16 +2,24 @@ import React, { useMemo, useState } from 'react';
 import ElasticCapsuleTabs from '../components/ElasticCapsuleTabs';
 import ProSelect from './ProSelect';
 import {
+  getDemandZoneKindLabel,
   getRidershipOverlayLabel,
+  getRidershipScenarioLabel,
   getStationRoleLabel,
   ProLanguage
 } from './i18n';
 import {
+  getDemandZoneColor,
+  getDiffColor,
   getLoadFactorColor,
   NetworkRidershipResult,
+  RidershipBaselineSnapshot,
+  RidershipDiffResult,
   STATION_ROLE_WEIGHTS
 } from './ridership';
 import {
+  ProDemandZone,
+  ProDemandZoneKind,
   ProOpsDocument,
   ProRidershipConfig,
   ProRidershipOverlayMode,
@@ -26,6 +34,12 @@ export interface RidershipPanelProps {
   overlayMode: ProRidershipOverlayMode;
   focusStationId: string | null;
   language: ProLanguage;
+  demandBrushKind: ProDemandZoneKind | 'off';
+  demandBrushRadius: number;
+  demandBrushStrength: number;
+  baseline: RidershipBaselineSnapshot | null;
+  diffResult: RidershipDiffResult | null;
+  isExportingImage?: boolean;
   onChangeOverlayMode: (mode: ProRidershipOverlayMode) => void;
   onUpdateConfig: (patch: Partial<ProRidershipConfig>) => void;
   onSelectFocusStation: (stationId: string | null) => void;
@@ -39,18 +53,30 @@ export interface RidershipPanelProps {
     }
   ) => void;
   onResetAllStationRoles: () => void;
+  onChangeDemandBrushKind: (kind: ProDemandZoneKind | 'off') => void;
+  onChangeDemandBrushRadius: (radius: number) => void;
+  onChangeDemandBrushStrength: (strength: number) => void;
+  onUpdateDemandZone: (zoneId: string, patch: Partial<ProDemandZone>) => void;
+  onDeleteDemandZone: (zoneId: string) => void;
+  onClearDemandZones: () => void;
+  onSaveBaseline: () => void;
+  onClearBaseline: () => void;
   onExportCsv: () => void;
+  onExportSvg: () => void;
+  onExportPng: () => void;
 }
 
 function formatPassengerCount(count: number, isEn: boolean): string {
+  const sign = count < 0 ? '-' : '';
+  const abs = Math.abs(count);
   if (isEn) {
-    if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
-    if (count >= 10_000) return `${(count / 1_000).toFixed(1)}k`;
-    return count.toLocaleString();
+    if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
+    if (abs >= 10_000) return `${sign}${(abs / 1_000).toFixed(1)}k`;
+    return `${sign}${abs.toLocaleString()}`;
   }
-  if (count >= 100_000_000) return `${(count / 100_000_000).toFixed(2)} 亿`;
-  if (count >= 10_000) return `${(count / 10_000).toFixed(1)} 万`;
-  return count.toLocaleString();
+  if (abs >= 100_000_000) return `${sign}${(abs / 100_000_000).toFixed(2)} 亿`;
+  if (abs >= 10_000) return `${sign}${(abs / 10_000).toFixed(1)} 万`;
+  return `${sign}${abs.toLocaleString()}`;
 }
 
 const RidershipPanel: React.FC<RidershipPanelProps> = ({
@@ -59,18 +85,35 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
   overlayMode,
   focusStationId,
   language,
+  demandBrushKind,
+  demandBrushRadius,
+  demandBrushStrength,
+  baseline,
+  diffResult,
+  isExportingImage = false,
   onChangeOverlayMode,
   onUpdateConfig,
   onSelectFocusStation,
   onSelectFocusSection,
   onUpdateStationDemand,
   onResetAllStationRoles,
-  onExportCsv
+  onChangeDemandBrushKind,
+  onChangeDemandBrushRadius,
+  onChangeDemandBrushStrength,
+  onUpdateDemandZone,
+  onDeleteDemandZone,
+  onClearDemandZones,
+  onSaveBaseline,
+  onClearBaseline,
+  onExportCsv,
+  onExportSvg,
+  onExportPng
 }) => {
   const isEn = language === 'en-US';
   const [rankTab, setRankTab] = useState<'sections' | 'stations' | 'lines' | 'advice'>('sections');
 
   const { config, summary, sectionFlows, stationFlows, lineFlows, recommendations } = result;
+  const demandZones = config.demandZones || [];
 
   const overriddenCount = useMemo(
     () => stationFlows.filter((s) => s.isRoleOverridden).length,
@@ -86,7 +129,11 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
   const topSections = useMemo(
     () =>
       [...sectionFlows]
-        .sort((a, b) => b.maxLoadFactor - a.maxLoadFactor || Math.max(b.forwardVolume, b.reverseVolume) - Math.max(a.forwardVolume, a.reverseVolume))
+        .sort(
+          (a, b) =>
+            b.maxLoadFactor - a.maxLoadFactor ||
+            Math.max(b.forwardVolume, b.reverseVolume) - Math.max(a.forwardVolume, a.reverseVolume)
+        )
         .slice(0, 15),
     [sectionFlows]
   );
@@ -107,12 +154,26 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
     [stationFlows, isEn]
   );
 
+  const overlayOptions = useMemo(() => {
+    const modes: ProRidershipOverlayMode[] = [
+      'load_factor',
+      'flow_band',
+      'station_bubble',
+      ...(baseline ? (['ab_diff'] as ProRidershipOverlayMode[]) : []),
+      'off'
+    ];
+    return modes.map((m) => ({
+      value: m,
+      label: getRidershipOverlayLabel(m, language)
+    }));
+  }, [baseline, language]);
+
   const maxLoadPct = Math.round(summary.maxLoadFactor * 100);
   const maxLoadColor = getLoadFactorColor(summary.maxLoadFactor, false);
 
   return (
     <>
-      {/* 1. 预测时段、画布叠层与模型参数 */}
+      {/* 1. 预测时段、画布叠层与模型参数 + 高清图/报表导出 */}
       <div className="pro-card">
         <div className="pro-card__title">
           <span>{isEn ? 'Forecast Scenario & Overlay' : '客流预测与画布热力'}</span>
@@ -147,12 +208,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
             searchable={false}
             ariaLabel={isEn ? 'Canvas Visualization' : '画布可视化叠层'}
             onChange={(v) => onChangeOverlayMode(v as ProRidershipOverlayMode)}
-            options={(['load_factor', 'flow_band', 'station_bubble', 'off'] as ProRidershipOverlayMode[]).map(
-              (m) => ({
-                value: m,
-                label: getRidershipOverlayLabel(m, language)
-              })
-            )}
+            options={overlayOptions}
           />
         </div>
 
@@ -203,24 +259,342 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
           </div>
         </div>
 
-        <div className="pro-quick-grid">
-          <button type="button" className="pro-btn pro-btn--sm" onClick={onExportCsv}>
-            {isEn ? 'Export CSV Report' : '导出 CSV 报表'}
-          </button>
+        <div className="pro-ridership-export-row">
           <button
             type="button"
-            className="pro-btn pro-btn--sm"
-            disabled={overriddenCount === 0}
-            onClick={onResetAllStationRoles}
+            className="pro-btn pro-btn--primary pro-btn--sm"
+            disabled={isExportingImage}
+            onClick={onExportPng}
           >
-            {isEn
-              ? `Reset Roles${overriddenCount > 0 ? ` (${overriddenCount})` : ''}`
-              : `重置站点角色${overriddenCount > 0 ? ` (${overriddenCount})` : ''}`}
+            {isExportingImage
+              ? isEn
+                ? 'Rendering…'
+                : '渲染中…'
+              : isEn
+                ? 'HD PNG'
+                : '导出高清 PNG'}
+          </button>
+          <button type="button" className="pro-btn pro-btn--sm" onClick={onExportSvg}>
+            {isEn ? 'SVG' : '导出 SVG'}
+          </button>
+          <button type="button" className="pro-btn pro-btn--sm" onClick={onExportCsv}>
+            {isEn ? 'CSV' : 'CSV'}
           </button>
         </div>
+
+        {overriddenCount > 0 && (
+          <button type="button" className="pro-btn pro-btn--sm" onClick={onResetAllStationRoles}>
+            {isEn
+              ? `Reset Station Roles (${overriddenCount})`
+              : `重置车站客流角色 (${overriddenCount})`}
+          </button>
+        )}
       </div>
 
-      {/* 2. 全网客流核心 KPI 看板 */}
+      {/* 2. Phase 2：区域人口 / 就业热力画笔 */}
+      <div className="pro-card">
+        <div className="pro-card__title">
+          <span>{isEn ? 'Regional Demand Brush' : '区域人口 / 就业热力画笔'}</span>
+          {demandZones.length > 0 && (
+            <button type="button" className="pro-btn pro-btn--sm" onClick={onClearDemandZones}>
+              {isEn ? `Clear (${demandZones.length})` : `清空 (${demandZones.length})`}
+            </button>
+          )}
+        </div>
+
+        <ElasticCapsuleTabs
+          size="sm"
+          block
+          ariaLabel={isEn ? 'Regional demand brush tool' : '区域热力画笔类型'}
+          value={demandBrushKind}
+          onChange={(v) => onChangeDemandBrushKind(v as ProDemandZoneKind | 'off')}
+          options={[
+            { value: 'off', label: isEn ? 'Off' : '关闭' },
+            { value: 'residential', label: isEn ? 'Res.' : '居住区' },
+            { value: 'employment', label: isEn ? 'CBD' : '就业区' },
+            { value: 'hub', label: isEn ? 'Hub' : '枢纽核' }
+          ]}
+        />
+
+        {demandBrushKind !== 'off' ? (
+          <>
+            <div className="pro-card__hint" style={{ color: 'var(--color-primary-600)' }}>
+              {isEn
+                ? `Brush active: click anywhere on the canvas to drop a "${getDemandZoneKindLabel(demandBrushKind, language)}" zone.`
+                : `画笔已激活：直接点击画布任意位置，即可放置「${getDemandZoneKindLabel(demandBrushKind, language)}」并实时驱动周边客流。`}
+            </div>
+            <div className="pro-ridership-sliders">
+              <div className="pro-ridership-slider-row">
+                <div className="pro-ridership-slider-row__head">
+                  <span>{isEn ? 'Influence Radius' : '辐射半径'}</span>
+                  <strong>{Math.round(demandBrushRadius)} px</strong>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={1200}
+                  step={20}
+                  value={demandBrushRadius}
+                  onChange={(e) => onChangeDemandBrushRadius(Number(e.target.value))}
+                />
+              </div>
+              <div className="pro-ridership-slider-row">
+                <div className="pro-ridership-slider-row__head">
+                  <span>{isEn ? 'Intensity Multiplier' : '热力强度'}</span>
+                  <strong>{demandBrushStrength.toFixed(1)}×</strong>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={3.5}
+                  step={0.1}
+                  value={demandBrushStrength}
+                  onChange={(e) => onChangeDemandBrushStrength(Number(e.target.value))}
+                />
+              </div>
+            </div>
+          </>
+        ) : (
+          demandZones.length === 0 && (
+            <div className="pro-card__hint">
+              {isEn
+                ? 'Paint Residential, CBD, or Hub zones directly on blank or light-city maps to shape commuter demand spatially.'
+                : '适合架空造城或规划新城：选择画笔在画布直接涂抹居住区、就业 CBD 或枢纽核，周边车站客流按高斯衰减场实时重算。'}
+            </div>
+          )
+        )}
+
+        {demandZones.length > 0 && (
+          <div className="pro-ridership-zone-list">
+            {demandZones.map((z) => {
+              const col = getDemandZoneColor(z.kind, false);
+              return (
+                <div key={z.id} className="pro-ridership-zone-row">
+                  <div className="pro-ridership-zone-row__info">
+                    <span className="pro-line-dot" style={{ background: col }} />
+                    <span className="pro-ridership-zone-row__name">{z.name}</span>
+                    <span className="pro-ridership-zone-row__meta">
+                      {getDemandZoneKindLabel(z.kind, language)} · R{Math.round(z.radius)} · {z.strength.toFixed(1)}×
+                    </span>
+                  </div>
+                  <div className="pro-ridership-zone-row__actions">
+                    <button
+                      type="button"
+                      className="pro-btn pro-btn--sm"
+                      title={isEn ? 'Boost strength' : '增强热力'}
+                      onClick={() =>
+                        onUpdateDemandZone(z.id, {
+                          strength: Math.min(4.0, Math.round((z.strength + 0.3) * 10) / 10)
+                        })
+                      }
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      className="pro-btn pro-btn--sm pro-btn--danger"
+                      title={isEn ? 'Remove zone' : '删除此热力区'}
+                      onClick={() => onDeleteDemandZone(z.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 3. Phase 2：线网方案 A/B 对比 */}
+      <div className="pro-card">
+        <div className="pro-card__title">
+          <span>{isEn ? 'Scenario A/B Comparison' : '线网方案 A/B 对比'}</span>
+          {baseline && (
+            <span className="pro-ridership-tag">
+              {isEn ? 'A Saved' : '已存基准 A'}
+            </span>
+          )}
+        </div>
+
+        <div className="pro-quick-grid">
+          <button type="button" className="pro-btn pro-btn--sm" onClick={onSaveBaseline}>
+            {baseline
+              ? isEn
+                ? 'Update Baseline A'
+                : '更新基准方案 A'
+              : isEn
+                ? 'Save Baseline A'
+                : '保存基准方案 A'}
+          </button>
+          {baseline ? (
+            <button
+              type="button"
+              className={`pro-btn pro-btn--sm${overlayMode === 'ab_diff' ? ' pro-btn--primary' : ''}`}
+              onClick={() =>
+                onChangeOverlayMode(overlayMode === 'ab_diff' ? 'load_factor' : 'ab_diff')
+              }
+            >
+              {overlayMode === 'ab_diff'
+                ? isEn
+                  ? 'Exit Diff Map'
+                  : '退出对比视图'
+                : isEn
+                  ? 'Show Diff Map'
+                  : '查看对比热力'}
+            </button>
+          ) : (
+            <button type="button" className="pro-btn pro-btn--sm" disabled>
+              {isEn ? 'Show Diff Map' : '查看对比热力'}
+            </button>
+          )}
+        </div>
+
+        {!baseline ? (
+          <div className="pro-card__hint">
+            {isEn
+              ? 'Save Baseline A, then tweak headways, rolling stock, demand zones, or return to Studio to draw a new relief line—your baseline persists so you can measure exact relief.'
+              : '先存当前状态为「基准方案 A」，随后调间隔、换编组、涂热力区，或点「返回绘制」修一条新分流线再回到这里，即可量化全网增客与既有线减压幅度。'}
+          </div>
+        ) : diffResult ? (
+          <>
+            <div className="pro-card__hint" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>
+                {isEn ? 'Baseline A: ' : '基准 A：'}
+                {getRidershipScenarioLabel(baseline.scenario, language)} · {baseline.lineCount}
+                {isEn ? 'L' : '线'} {baseline.stationCount}
+                {isEn ? 'S' : '站'}
+              </span>
+              <button
+                type="button"
+                className="pro-btn pro-btn--sm pro-btn--danger"
+                onClick={onClearBaseline}
+              >
+                {isEn ? 'Clear A' : '清除 A'}
+              </button>
+            </div>
+
+            <div className="pro-ridership-kpi-grid">
+              <div className="pro-ridership-kpi">
+                <span className="pro-ridership-kpi__label">{isEn ? 'Daily Trips Δ' : '日均客流变化'}</span>
+                <strong
+                  className="pro-ridership-kpi__val"
+                  style={{ color: diffResult.deltaDailyTrips >= 0 ? '#059669' : '#ea580c' }}
+                >
+                  {diffResult.deltaDailyTrips >= 0 ? '+' : ''}
+                  {formatPassengerCount(diffResult.deltaDailyTrips, isEn)}
+                </strong>
+              </div>
+              <div className="pro-ridership-kpi">
+                <span className="pro-ridership-kpi__label">{isEn ? 'Max Load Δ' : '最高满载率变化'}</span>
+                <strong
+                  className="pro-ridership-kpi__val"
+                  style={{ color: diffResult.deltaMaxLoadFactor <= 0 ? '#059669' : '#e11d48' }}
+                >
+                  {diffResult.deltaMaxLoadFactor > 0 ? '+' : ''}
+                  {Math.round(diffResult.deltaMaxLoadFactor * 100)}%
+                </strong>
+              </div>
+              <div className="pro-ridership-kpi">
+                <span className="pro-ridership-kpi__label">{isEn ? 'Overloaded' : '超载区间数'}</span>
+                <strong
+                  className="pro-ridership-kpi__val"
+                  style={{ color: diffResult.deltaOverloadedSections <= 0 ? '#059669' : '#e11d48' }}
+                >
+                  {baseline.summary.overloadedSectionCount} → {summary.overloadedSectionCount}
+                </strong>
+              </div>
+              <div className="pro-ridership-kpi">
+                <span className="pro-ridership-kpi__label">{isEn ? 'Avg Xfer Δ' : '平均换乘变化'}</span>
+                <strong className="pro-ridership-kpi__val">
+                  {diffResult.deltaAvgTransfers > 0 ? '+' : ''}
+                  {diffResult.deltaAvgTransfers.toFixed(2)}
+                </strong>
+              </div>
+            </div>
+
+            {diffResult.topRelievedSections.length > 0 && (
+              <div className="pro-ridership-rank-list" style={{ maxHeight: 160 }}>
+                <div className="pro-ridership-subhead">
+                  {isEn ? 'Most Relieved Sections (A → B)' : '既有线减压最明显区间（A → B）'}
+                </div>
+                {diffResult.topRelievedSections.slice(0, 5).map((d) => (
+                  <button
+                    key={`rel_${d.sectionId}`}
+                    type="button"
+                    className="pro-ridership-rank-row"
+                    onClick={() => onSelectFocusSection(d.sectionId, d.fromStationId)}
+                  >
+                    <div className="pro-ridership-rank-row__main">
+                      <div className="pro-ridership-rank-row__title">
+                        <span className="pro-line-dot" style={{ background: d.lineColor }} />
+                        <span>
+                          {d.fromStationName} ↔ {d.toStationName}
+                        </span>
+                      </div>
+                      <div className="pro-ridership-rank-row__sub">
+                        {d.lineName} · {Math.round(d.baselineLoadFactor * 100)}% →{' '}
+                        {Math.round(d.currentLoadFactor * 100)}%
+                      </div>
+                    </div>
+                    <span
+                      className="pro-ridership-badge"
+                      style={{ background: getDiffColor(d.deltaLoadFactor, false, false) }}
+                    >
+                      {Math.round(d.deltaLoadFactor * 100)}%
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {diffResult.topIncreasedSections.length > 0 && (
+              <div className="pro-ridership-rank-list" style={{ maxHeight: 160 }}>
+                <div className="pro-ridership-subhead">
+                  {isEn ? 'Increased / New Sections (A → B)' : '新增或增压区间（A → B）'}
+                </div>
+                {diffResult.topIncreasedSections.slice(0, 5).map((d) => (
+                  <button
+                    key={`inc_${d.sectionId}`}
+                    type="button"
+                    className="pro-ridership-rank-row"
+                    onClick={() => onSelectFocusSection(d.sectionId, d.fromStationId)}
+                  >
+                    <div className="pro-ridership-rank-row__main">
+                      <div className="pro-ridership-rank-row__title">
+                        <span className="pro-line-dot" style={{ background: d.lineColor }} />
+                        <span>
+                          {d.fromStationName} ↔ {d.toStationName}
+                        </span>
+                      </div>
+                      <div className="pro-ridership-rank-row__sub">
+                        {d.lineName} ·{' '}
+                        {d.isNewSection
+                          ? isEn
+                            ? `New (${Math.round(d.currentLoadFactor * 100)}%)`
+                            : `新增区间（当前 ${Math.round(d.currentLoadFactor * 100)}%）`
+                          : `${Math.round(d.baselineLoadFactor * 100)}% → ${Math.round(d.currentLoadFactor * 100)}%`}
+                      </div>
+                    </div>
+                    <span
+                      className="pro-ridership-badge"
+                      style={{ background: getDiffColor(d.deltaLoadFactor, d.isNewSection, false) }}
+                    >
+                      {d.isNewSection
+                        ? isEn
+                          ? 'NEW'
+                          : '新增'
+                        : `+${Math.round(d.deltaLoadFactor * 100)}%`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {/* 4. 全网客流核心 KPI 看板 */}
       <div className="pro-card">
         <div className="pro-card__title">
           <span>{isEn ? 'Network KPIs' : '全网客流总览'}</span>
@@ -280,7 +654,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
         </div>
       </div>
 
-      {/* 3. 单站客流检视、OD 飞线聚焦与用地角色标定 */}
+      {/* 5. 单站客流检视、OD 飞线聚焦与用地角色标定 */}
       <div className="pro-card">
         <div className="pro-card__title">
           <span>{isEn ? 'Station OD & Role' : '单站 OD 与用地角色'}</span>
@@ -437,7 +811,7 @@ const RidershipPanel: React.FC<RidershipPanelProps> = ({
         )}
       </div>
 
-      {/* 4. 拥堵断面 / 大客流站 / 分线汇总 / 调图建议 */}
+      {/* 6. 拥堵断面 / 大客流站 / 分线汇总 / 调图建议 */}
       <div className="pro-card">
         <ElasticCapsuleTabs
           size="sm"

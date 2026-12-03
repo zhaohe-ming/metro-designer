@@ -1,5 +1,6 @@
 import { DistanceSource } from './distance';
 import {
+  ProDemandZoneKind,
   ProRidershipOverlayMode,
   ProRidershipScenario,
   ProRollingStockCode,
@@ -194,10 +195,23 @@ export function getRidershipOverlayLabel(mode: ProRidershipOverlayMode, lang: Pr
     if (mode === 'load_factor') return 'Load Factor';
     if (mode === 'flow_band') return 'Flow Band';
     if (mode === 'station_bubble') return 'Station Bubbles';
+    if (mode === 'ab_diff') return 'A/B Diff';
     return 'Off';
   }
   if (mode === 'load_factor') return '满载率热力';
   if (mode === 'flow_band') return '断面流量带';
   if (mode === 'station_bubble') return '车站气泡';
+  if (mode === 'ab_diff') return '方案对比 (A→B)';
   return '关闭叠层';
+}
+
+export function getDemandZoneKindLabel(kind: ProDemandZoneKind, lang: ProLanguage): string {
+  if (lang === 'en-US') {
+    if (kind === 'residential') return 'Residential';
+    if (kind === 'employment') return 'Employment / CBD';
+    return 'Transit Hub';
+  }
+  if (kind === 'residential') return '居住人口区';
+  if (kind === 'employment') return '就业 / CBD';
+  return '交通枢纽核';
 }

@@ -258,6 +258,7 @@ interface CanvasProps {
   readOnly?: boolean;
   onReadOnlyStationClick?: (station: Station) => void;
   onReadOnlySectionClick?: (section: Section) => void;
+  onReadOnlyStageClick?: (point: { x: number; y: number; lng?: number; lat?: number }) => void;
   renderStageOverlay?: (ctx: CanvasOverlayRenderContext) => React.ReactNode;
   currentLineId: string | null;
   lines: LineType[];
@@ -305,6 +306,7 @@ const Canvas: React.FC<CanvasProps> = ({
   readOnly = false,
   onReadOnlyStationClick,
   onReadOnlySectionClick,
+  onReadOnlyStageClick,
   renderStageOverlay,
   currentLineId,
   lines,
@@ -3222,7 +3224,22 @@ const Canvas: React.FC<CanvasProps> = ({
   };
 
   const handleBlankStageClick = (e: any) => {
-    if (readOnly) return;
+    if (readOnly) {
+      if (onReadOnlyStageClick) {
+        const stage = e.target.getStage();
+        const pointer = stage?.getPointerPosition();
+        if (stage && pointer) {
+          const rawWorld = getPointerWorldPosition(stage, pointer);
+          const ll = isAmapMode ? getLngLatFromContainerPoint(pointer) : null;
+          onReadOnlyStageClick({
+            x: Math.round(rawWorld.x * 10) / 10,
+            y: Math.round(rawWorld.y * 10) / 10,
+            ...(ll ? { lng: ll.lng, lat: ll.lat } : {})
+          });
+        }
+      }
+      return;
+    }
     const stage = e.target.getStage();
     if (!stage) return;
     const pointer = stage.getPointerPosition();

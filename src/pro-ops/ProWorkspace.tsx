@@ -15,10 +15,18 @@ import ProSelect from './ProSelect';
 import RidershipPanel from './RidershipPanel';
 import {
   buildRidershipCsv,
+  clearRidershipBaseline,
+  computeRidershipDiff,
+  createRidershipBaselineSnapshot,
+  loadRidershipBaseline,
   resolveRidershipConfig,
+  RidershipBaselineSnapshot,
+  saveRidershipBaseline,
   solveNetworkRidership
 } from './ridership';
+import { buildRidershipReportSvg } from './ridershipExport';
 import {
+  getDemandZoneKindLabel,
   getDistanceSourceLabel,
   getRidershipScenarioLabel,
   getRollingStockLabel,
@@ -81,6 +89,8 @@ import {
   LEGACY_PASSING_STATION_TYPE,
   makeCanonicalLinePairKey,
   normalizeProOpsDocument,
+  ProDemandZone,
+  ProDemandZoneKind,
   ProOpsDocument,
   ProRidershipConfig,
   ProRidershipOverlayMode,
@@ -119,6 +129,7 @@ interface ThroughDraftSegment {
 export interface ProCanvasBridge {
   onReadOnlyStationClick: (station: Station) => void;
   onReadOnlySectionClick: (section: Section) => void;
+  onReadOnlyStageClick?: (point: { x: number; y: number; lng?: number; lat?: number }) => void;
   renderStageOverlay: (ctx: CanvasOverlayRenderContext) => React.ReactNode;
 }
 
@@ -428,6 +439,31 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   const [activeTab, setActiveTab] = useState<'services' | 'scale' | 'connections' | 'ridership'>('services');
   const [ridershipOverlayMode, setRidershipOverlayMode] = useState<ProRidershipOverlayMode>('off');
   const [ridershipFocusStationId, setRidershipFocusStationId] = useState<string | null>(null);
+  const [demandBrushKind, setDemandBrushKind] = useState<ProDemandZoneKind | 'off'>('off');
+  const [demandBrushRadius, setDemandBrushRadius] = useState<number>(() => {
+    if (stations.length < 2) return 220;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    stations.forEach((s) => {
+      if (s.x < minX) minX = s.x;
+      if (s.x > maxX) maxX = s.x;
+      if (s.y < minY) minY = s.y;
+      if (s.y > maxY) maxY = s.y;
+    });
+    const span = Math.hypot(maxX - minX, maxY - minY);
+    return Math.max(100, Math.min(900, Math.round((span * 0.085) / 20) * 20));
+  });
+  const [demandBrushStrength, setDemandBrushStrength] = useState<number>(1.5);
+  const baselineStorageKey = useMemo(() => {
+    const cleanName = (mapDisplayName || 'draft').trim() || 'draft';
+    return `${cleanName}::${lines[0]?.id || 'net'}`;
+  }, [mapDisplayName, lines]);
+  const [ridershipBaseline, setRidershipBaseline] = useState<RidershipBaselineSnapshot | null>(() =>
+    loadRidershipBaseline(`${(mapDisplayName || 'draft').trim() || 'draft'}::${lines[0]?.id || 'net'}`)
+  );
+  const [isExportingRidershipImg, setIsExportingRidershipImg] = useState(false);
   const [targetLineId, setTargetLineId] = useState<string>(() => lines[0]?.id || '');
   const [targetVariantKey, setTargetVariantKey] = useState<string>('');
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(
@@ -647,32 +683,226 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     message.success(isEn ? 'Reset all station demand roles to auto' : '已重置全部车站客流角色为自动推断');
   }, [commitDoc, isEn]);
 
+  const ridershipDiff = useMemo(() => {
+    if (!ridershipBaseline || !ridershipResult) return null;
+    return computeRidershipDiff(ridershipBaseline, ridershipResult);
+  }, [ridershipBaseline, ridershipResult]);
+
+  useEffect(() => {
+    setRidershipBaseline(loadRidershipBaseline(baselineStorageKey));
+  }, [baselineStorageKey]);
+
+  const placeDemandZoneAt = useCallback(
+    (pt: { x: number; y: number; lng?: number; lat?: number }) => {
+      if (demandBrushKind === 'off') return;
+      commitDoc((prev) => {
+        const cur = resolveRidershipConfig(prev);
+        const existing = cur.demandZones || [];
+        const seq = existing.filter((z) => z.kind === demandBrushKind).length + 1;
+        const prefix =
+          demandBrushKind === 'employment'
+            ? isEn
+              ? 'CBD'
+              : '就业区'
+            : demandBrushKind === 'hub'
+              ? isEn
+                ? 'Hub'
+                : '枢纽核'
+              : isEn
+                ? 'Res'
+                : '居住区';
+        const nextZone: ProDemandZone = {
+          id: `dz_${createId()}`,
+          name: `${prefix} ${seq}`,
+          kind: demandBrushKind,
+          x: Math.round(pt.x * 10) / 10,
+          y: Math.round(pt.y * 10) / 10,
+          ...(typeof pt.lng === 'number' && typeof pt.lat === 'number' ? { lng: pt.lng, lat: pt.lat } : {}),
+          radius: demandBrushRadius,
+          strength: demandBrushStrength
+        };
+        return {
+          ...prev,
+          ridershipConfig: {
+            ...cur,
+            demandZones: [...existing.slice(-59), nextZone]
+          }
+        };
+      });
+    },
+    [demandBrushKind, demandBrushRadius, demandBrushStrength, commitDoc, isEn]
+  );
+
+  const handleUpdateDemandZone = useCallback(
+    (zoneId: string, patch: Partial<ProDemandZone>) => {
+      commitDoc((prev) => {
+        const cur = resolveRidershipConfig(prev);
+        const nextZones = (cur.demandZones || []).map((z) => (z.id === zoneId ? { ...z, ...patch } : z));
+        return { ...prev, ridershipConfig: { ...cur, demandZones: nextZones } };
+      });
+    },
+    [commitDoc]
+  );
+
+  const handleDeleteDemandZone = useCallback(
+    (zoneId: string) => {
+      commitDoc((prev) => {
+        const cur = resolveRidershipConfig(prev);
+        const nextZones = (cur.demandZones || []).filter((z) => z.id !== zoneId);
+        return {
+          ...prev,
+          ridershipConfig: {
+            ...cur,
+            ...(nextZones.length > 0 ? { demandZones: nextZones } : { demandZones: undefined })
+          }
+        };
+      });
+    },
+    [commitDoc]
+  );
+
+  const handleClearDemandZones = useCallback(() => {
+    commitDoc((prev) => {
+      const cur = resolveRidershipConfig(prev);
+      const { demandZones: _dz, ...rest } = cur;
+      void _dz;
+      return { ...prev, ridershipConfig: rest };
+    });
+    message.success(isEn ? 'Cleared all demand zones' : '已清空全部区域热力分区');
+  }, [commitDoc, isEn]);
+
+  const handleSaveRidershipBaseline = useCallback(() => {
+    if (!ridershipResult) return;
+    const label = isEn
+      ? `Plan A (${getRidershipScenarioLabel(ridershipResult.config.scenario, language)})`
+      : `方案 A（${getRidershipScenarioLabel(ridershipResult.config.scenario, language)}）`;
+    const snap = createRidershipBaselineSnapshot(ridershipResult, label);
+    saveRidershipBaseline(baselineStorageKey, snap);
+    setRidershipBaseline(snap);
+    message.success(
+      isEn
+        ? 'Baseline A saved — edit schedule, paint demand zones, or draw new lines in Studio to compare!'
+        : '已保存基准方案 A：修改排图、涂热力区或返回绘制新线后，随时切回查看 A/B 减压对比！'
+    );
+  }, [ridershipResult, baselineStorageKey, isEn, language]);
+
+  const handleClearRidershipBaseline = useCallback(() => {
+    clearRidershipBaseline(baselineStorageKey);
+    setRidershipBaseline(null);
+    if (ridershipOverlayMode === 'ab_diff') {
+      setRidershipOverlayMode('load_factor');
+    }
+    message.info(isEn ? 'Baseline A cleared' : '已清除基准方案 A');
+  }, [baselineStorageKey, ridershipOverlayMode, isEn]);
+
+  const triggerDownloadBlob = useCallback(
+    async (blob: Blob, filename: string, okMsg: string) => {
+      if (isAndroidClient) {
+        await saveAndroidExport(blob, filename);
+        message.success(okMsg);
+        return;
+      }
+      if (hasDesktopBridge()) {
+        const saved = await saveDesktopExport(blob, filename);
+        if (saved) message.success(okMsg);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message.success(okMsg);
+    },
+    []
+  );
+
   const handleExportRidershipCsv = useCallback(async () => {
     if (!ridershipResult) return;
     const csv = buildRidershipCsv(ridershipResult, language);
     const filename = `${sanitizeProjectFilename(mapDisplayName || 'transit')}_ridership_${ridershipResult.config.scenario}.csv`;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    await triggerDownloadBlob(blob, filename, isEn ? 'Ridership CSV exported' : '客流报表 CSV 已导出');
+  }, [ridershipResult, language, mapDisplayName, isEn, triggerDownloadBlob]);
 
-    if (isAndroidClient) {
-      await saveAndroidExport(blob, filename);
-      message.success(isEn ? 'Ridership CSV saved' : '客流报表 CSV 已保存');
-      return;
+  const handleExportRidershipSvg = useCallback(async () => {
+    if (!ridershipResult) return;
+    const svg = buildRidershipReportSvg({
+      graph,
+      mapSettings,
+      title: mapDisplayName || (isEn ? 'Transit Ridership Forecast' : '轨道交通客流预测'),
+      result: ridershipResult,
+      overlayMode: ridershipOverlayMode,
+      diffResult: ridershipDiff,
+      focusStationId: ridershipFocusStationId,
+      language
+    });
+    const filename = `${sanitizeProjectFilename(mapDisplayName || 'transit')}_ridership_${ridershipOverlayMode === 'off' ? 'load_factor' : ridershipOverlayMode}.svg`;
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    await triggerDownloadBlob(blob, filename, isEn ? 'Ridership SVG exported' : '高清客流热力图 SVG 已导出');
+  }, [
+    ridershipResult,
+    graph,
+    mapSettings,
+    mapDisplayName,
+    ridershipOverlayMode,
+    ridershipDiff,
+    ridershipFocusStationId,
+    language,
+    isEn,
+    triggerDownloadBlob
+  ]);
+
+  const handleExportRidershipPng = useCallback(async () => {
+    if (!ridershipResult || isExportingRidershipImg) return;
+    setIsExportingRidershipImg(true);
+    try {
+      const svg = buildRidershipReportSvg({
+        graph,
+        mapSettings,
+        title: mapDisplayName || (isEn ? 'Transit Ridership Forecast' : '轨道交通客流预测'),
+        result: ridershipResult,
+        overlayMode: ridershipOverlayMode,
+        diffResult: ridershipDiff,
+        focusStationId: ridershipFocusStationId,
+        language,
+        width: 2400,
+        height: 1500
+      });
+      const blob = await rasterizeSvgToPngBlob(svg, 1);
+      const filename = `${sanitizeProjectFilename(mapDisplayName || 'transit')}_ridership_${ridershipOverlayMode === 'off' ? 'load_factor' : ridershipOverlayMode}.png`;
+      await triggerDownloadBlob(blob, filename, isEn ? 'HD Ridership PNG exported' : '高清客流热力图 PNG 已导出');
+    } catch {
+      message.error(isEn ? 'Failed to rasterize PNG, please try SVG export' : 'PNG 栅格化失败，可先导出矢量 SVG');
+    } finally {
+      setIsExportingRidershipImg(false);
     }
-    if (hasDesktopBridge()) {
-      const saved = await saveDesktopExport(blob, filename);
-      if (saved) message.success(isEn ? 'Ridership CSV exported' : '客流报表 CSV 已导出');
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    message.success(isEn ? 'Ridership CSV exported' : '客流报表 CSV 已导出');
-  }, [ridershipResult, language, mapDisplayName, isEn]);
+  }, [
+    ridershipResult,
+    isExportingRidershipImg,
+    graph,
+    mapSettings,
+    mapDisplayName,
+    ridershipOverlayMode,
+    ridershipDiff,
+    ridershipFocusStationId,
+    language,
+    isEn,
+    triggerDownloadBlob
+  ]);
+
+  const handleStageClickOnCanvas = useCallback(
+    (pt: { x: number; y: number; lng?: number; lat?: number }) => {
+      if (rulerMode) return;
+      if (demandBrushKind !== 'off') {
+        placeDemandZoneAt(pt);
+      }
+    },
+    [rulerMode, demandBrushKind, placeDemandZoneAt]
+  );
 
   const handleStationClickOnCanvas = useCallback(
     (station: Station) => {
@@ -684,6 +914,16 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             return [prev[0], station];
           }
           return [station];
+        });
+        return;
+      }
+      if (demandBrushKind !== 'off') {
+        placeDemandZoneAt({
+          x: station.x,
+          y: station.y,
+          ...(typeof station.lng === 'number' && typeof station.lat === 'number'
+            ? { lng: station.lng, lat: station.lat }
+            : {})
         });
         return;
       }
@@ -702,12 +942,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         setActiveTab('scale');
       }
     },
-    [rulerMode, activeTab, ridershipOverlayMode, isMobileCompact]
+    [rulerMode, demandBrushKind, placeDemandZoneAt, activeTab, ridershipOverlayMode, isMobileCompact]
   );
 
   const handleSectionClickOnCanvas = useCallback(
     (section: Section) => {
-      if (rulerMode) return;
+      if (rulerMode || demandBrushKind !== 'off') return;
       setSelectedSectionId(section.id);
       setSelectedStationId(null);
       if (activeTab === 'ridership') {
@@ -718,7 +958,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         setActiveTab('scale');
       }
     },
-    [rulerMode, activeTab, isMobileCompact]
+    [rulerMode, demandBrushKind, activeTab, isMobileCompact]
   );
 
   const renderStageOverlay = useCallback(
@@ -741,6 +981,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         ridershipResult={ridershipResult}
         ridershipOverlayMode={ridershipOverlayMode}
         ridershipFocusStationId={ridershipFocusStationId}
+        ridershipDiff={ridershipDiff}
+        showDemandZones={demandBrushKind !== 'off' || activeTab === 'ridership'}
       />
     ),
     [
@@ -759,7 +1001,10 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       mapSettings.baseMap.amap?.zoom,
       ridershipResult,
       ridershipOverlayMode,
-      ridershipFocusStationId
+      ridershipFocusStationId,
+      ridershipDiff,
+      demandBrushKind,
+      activeTab
     ]
   );
 
@@ -767,10 +1012,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     onBindCanvasBridge({
       onReadOnlyStationClick: handleStationClickOnCanvas,
       onReadOnlySectionClick: handleSectionClickOnCanvas,
+      onReadOnlyStageClick: handleStageClickOnCanvas,
       renderStageOverlay
     });
     return () => onBindCanvasBridge(null);
-  }, [onBindCanvasBridge, handleStationClickOnCanvas, handleSectionClickOnCanvas, renderStageOverlay]);
+  }, [
+    onBindCanvasBridge,
+    handleStationClickOnCanvas,
+    handleSectionClickOnCanvas,
+    handleStageClickOnCanvas,
+    renderStageOverlay
+  ]);
 
   const diagramModel = useMemo(
     () =>
@@ -3568,6 +3820,12 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   overlayMode={ridershipOverlayMode}
                   focusStationId={ridershipFocusStationId}
                   language={language}
+                  demandBrushKind={demandBrushKind}
+                  demandBrushRadius={demandBrushRadius}
+                  demandBrushStrength={demandBrushStrength}
+                  baseline={ridershipBaseline}
+                  diffResult={ridershipDiff}
+                  isExportingImage={isExportingRidershipImg}
                   onChangeOverlayMode={setRidershipOverlayMode}
                   onUpdateConfig={handleUpdateRidershipConfig}
                   onSelectFocusStation={(sid) => {
@@ -3582,7 +3840,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   }}
                   onUpdateStationDemand={handleUpdateStationDemand}
                   onResetAllStationRoles={handleResetAllStationRoles}
+                  onChangeDemandBrushKind={setDemandBrushKind}
+                  onChangeDemandBrushRadius={setDemandBrushRadius}
+                  onChangeDemandBrushStrength={setDemandBrushStrength}
+                  onUpdateDemandZone={handleUpdateDemandZone}
+                  onDeleteDemandZone={handleDeleteDemandZone}
+                  onClearDemandZones={handleClearDemandZones}
+                  onSaveBaseline={handleSaveRidershipBaseline}
+                  onClearBaseline={handleClearRidershipBaseline}
                   onExportCsv={handleExportRidershipCsv}
+                  onExportSvg={handleExportRidershipSvg}
+                  onExportPng={handleExportRidershipPng}
                 />
               )}
             </div>
@@ -3591,75 +3859,118 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         )
       : null;
 
-  // ==================== 画布内部：客流预测浮层图例条 ====================
+  // ==================== 画布内部：客流预测浮层图例条 / 区域画笔引导条 ====================
   const stageRidershipHud =
-    !rulerMode && ridershipResult && ridershipOverlayMode !== 'off' && stageHost
+    !rulerMode && stageHost && (demandBrushKind !== 'off' || (ridershipResult && ridershipOverlayMode !== 'off'))
       ? createPortal(
           <div className="pro-ridership-legend-hud">
-            <span className="pro-sider-header__badge">
-              {getRidershipScenarioLabel(ridershipResult.config.scenario, language)}
-            </span>
+            {demandBrushKind !== 'off' ? (
+              <>
+                <span className="pro-sider-header__badge">
+                  {isEn ? 'Demand Brush' : '区域热力画笔'}
+                </span>
+                <span>
+                  {isEn
+                    ? `Click anywhere on canvas to place "${getDemandZoneKindLabel(demandBrushKind, language)}" (R=${Math.round(demandBrushRadius)}, ${demandBrushStrength.toFixed(1)}×)`
+                    : `点击画布任意位置放置「${getDemandZoneKindLabel(demandBrushKind, language)}」（半径 ${Math.round(demandBrushRadius)} · ${demandBrushStrength.toFixed(1)}×）`}
+                </span>
+                <button
+                  type="button"
+                  className="pro-btn pro-btn--primary pro-btn--sm"
+                  onClick={() => setDemandBrushKind('off')}
+                >
+                  {isEn ? 'Done' : '结束画笔'}
+                </button>
+              </>
+            ) : ridershipResult ? (
+              <>
+                <span className="pro-sider-header__badge">
+                  {getRidershipScenarioLabel(ridershipResult.config.scenario, language)}
+                </span>
 
-            {ridershipOverlayMode === 'load_factor' && (
-              <div className="pro-ridership-legend-swatches">
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#0ea5e9' }} />
-                  &lt;30%
-                </span>
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#10b981' }} />
-                  30–60%
-                </span>
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#ca8a04' }} />
-                  60–85%
-                </span>
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#ea580c' }} />
-                  85–100%
-                </span>
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#e11d48' }} />
-                  &gt;100%
-                </span>
-              </div>
-            )}
+                {ridershipOverlayMode === 'load_factor' && (
+                  <div className="pro-ridership-legend-swatches">
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#0ea5e9' }} />
+                      &lt;30%
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#10b981' }} />
+                      30–60%
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#ca8a04' }} />
+                      60–85%
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#ea580c' }} />
+                      85–100%
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#e11d48' }} />
+                      &gt;100%
+                    </span>
+                  </div>
+                )}
 
-            {ridershipOverlayMode === 'flow_band' && (
-              <span className="pro-ridership-legend-item">
-                {isEn
-                  ? 'Band width proportional to directional pphpd'
-                  : '双侧带宽按上下行小时断面客流等比缩放'}
-              </span>
-            )}
+                {ridershipOverlayMode === 'ab_diff' && (
+                  <div className="pro-ridership-legend-swatches">
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#047857' }} />
+                      {isEn ? 'Relieved' : '明显减压'}
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#94a3b8' }} />
+                      {isEn ? 'Stable' : '持平'}
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#ea580c' }} />
+                      {isEn ? 'Increased' : '增压'}
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#7c3aed' }} />
+                      {isEn ? 'New' : '新增区间'}
+                    </span>
+                  </div>
+                )}
 
-            {ridershipOverlayMode === 'station_bubble' && (
-              <div className="pro-ridership-legend-swatches">
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#0284c7' }} />
-                  {isEn ? 'Outer: Total Flow' : '外圈：总集散量'}
-                </span>
-                <span className="pro-ridership-legend-item">
-                  <span className="pro-ridership-legend-dot" style={{ background: '#7c3aed' }} />
-                  {isEn ? 'Inner: Transfers' : '内圈：换乘客流'}
-                </span>
-              </div>
-            )}
+                {ridershipOverlayMode === 'flow_band' && (
+                  <span className="pro-ridership-legend-item">
+                    {isEn
+                      ? 'Band width proportional to directional pphpd'
+                      : '双侧带宽按上下行小时断面客流等比缩放'}
+                  </span>
+                )}
 
-            {ridershipFocusStationId && ridershipResult.stationFlowMap[ridershipFocusStationId] && (
-              <span className="pro-ridership-legend-item" style={{ color: '#db2777', fontWeight: 600 }}>
-                {isEn ? 'OD: ' : 'OD 飞线：'}
-                {ridershipResult.stationFlowMap[ridershipFocusStationId].stationName}
-              </span>
-            )}
+                {ridershipOverlayMode === 'station_bubble' && (
+                  <div className="pro-ridership-legend-swatches">
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#0284c7' }} />
+                      {isEn ? 'Outer: Total Flow' : '外圈：总集散量'}
+                    </span>
+                    <span className="pro-ridership-legend-item">
+                      <span className="pro-ridership-legend-dot" style={{ background: '#7c3aed' }} />
+                      {isEn ? 'Inner: Transfers' : '内圈：换乘客流'}
+                    </span>
+                  </div>
+                )}
 
-            <button
-              type="button"
-              className="pro-btn pro-btn--sm"
-              onClick={() => setRidershipOverlayMode('off')}
-            >
-              {isEn ? 'Hide' : '关闭热力'}
-            </button>
+                {ridershipFocusStationId && ridershipResult.stationFlowMap[ridershipFocusStationId] && (
+                  <span className="pro-ridership-legend-item" style={{ color: '#db2777', fontWeight: 600 }}>
+                    {isEn ? 'OD: ' : 'OD 飞线：'}
+                    {ridershipResult.stationFlowMap[ridershipFocusStationId].stationName}
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  className="pro-btn pro-btn--sm"
+                  onClick={() => setRidershipOverlayMode('off')}
+                >
+                  {isEn ? 'Hide' : '关闭热力'}
+                </button>
+              </>
+            ) : null}
           </div>,
           stageHost
         )

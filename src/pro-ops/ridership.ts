@@ -11,6 +11,8 @@ import {
   createDefaultLineSpec,
   DEFAULT_PRO_RIDERSHIP_CONFIG,
   FAST_SERVICE_CATEGORIES,
+  ProDemandZone,
+  ProDemandZoneKind,
   ProOpsDocument,
   ProRidershipConfig,
   ProServicePattern,
@@ -180,6 +182,22 @@ export function getLoadFactorColor(loadFactor: number, isDark = false): string {
   return isDark ? '#38bdf8' : '#0ea5e9';
 }
 
+export function getDemandZoneColor(kind: ProDemandZoneKind, isDark = false): string {
+  if (kind === 'employment') return isDark ? '#60a5fa' : '#2563eb';
+  if (kind === 'hub') return isDark ? '#fbbf24' : '#d97706';
+  return isDark ? '#34d399' : '#059669';
+}
+
+/** 方案 A/B 对比配色：绿色减压 / 灰色持平 / 橙红增压 / 紫蓝新增区间 */
+export function getDiffColor(deltaLoadFactor: number, isNewSection: boolean, isDark = false): string {
+  if (isNewSection) return isDark ? '#a78bfa' : '#7c3aed';
+  if (deltaLoadFactor <= -0.15) return isDark ? '#10b981' : '#047857';
+  if (deltaLoadFactor <= -0.04) return isDark ? '#34d399' : '#10b981';
+  if (deltaLoadFactor >= 0.15) return isDark ? '#f43f5e' : '#be123c';
+  if (deltaLoadFactor >= 0.04) return isDark ? '#fb923c' : '#ea580c';
+  return isDark ? '#64748b' : '#94a3b8';
+}
+
 export function resolveRidershipConfig(proOps: ProOpsDocument): ProRidershipConfig {
   const c = proOps.ridershipConfig;
   if (!c) return { ...DEFAULT_PRO_RIDERSHIP_CONFIG };
@@ -188,7 +206,10 @@ export function resolveRidershipConfig(proOps: ProOpsDocument): ProRidershipConf
     demandMultiplier: Math.max(0.2, Math.min(4.0, Number(c.demandMultiplier) || 1.0)),
     transferPenaltyMin: Math.max(2, Math.min(15, Number(c.transferPenaltyMin) || 5.5)),
     logitBeta: Math.max(0.05, Math.min(0.4, Number(c.logitBeta) || 0.14)),
-    peakHourShare: Math.max(0.06, Math.min(0.18, Number(c.peakHourShare) || 0.115))
+    peakHourShare: Math.max(0.06, Math.min(0.18, Number(c.peakHourShare) || 0.115)),
+    ...(Array.isArray(c.demandZones) && c.demandZones.length > 0
+      ? { demandZones: c.demandZones.map((z) => ({ ...z })) }
+      : {})
   };
 }
 
@@ -452,6 +473,43 @@ function inferStationWeights(
       prod = preset.prod + (deg - 1) * 10;
       attr = preset.attr + (deg - 1) * 14;
     }
+
+    // 叠合 Phase 2 区域人口 / 就业 / 枢纽热力画笔的高斯空间衰减场
+    const zones: ProDemandZone[] = config.demandZones || [];
+    if (zones.length > 0) {
+      const metersPerUnit = Math.max(1, proOps.scaleConfig?.metersPerUnit || 25);
+      for (let zIdx = 0; zIdx < zones.length; zIdx += 1) {
+        const z = zones[zIdx];
+        const radius = Math.max(40, z.radius);
+        let distWorld: number;
+        if (
+          typeof z.lng === 'number' &&
+          typeof z.lat === 'number' &&
+          typeof st.lng === 'number' &&
+          typeof st.lat === 'number'
+        ) {
+          const avgLatRad = (((z.lat + st.lat) * 0.5) * Math.PI) / 180;
+          const dxM = (st.lng - z.lng) * 111320 * Math.cos(avgLatRad);
+          const dyM = (st.lat - z.lat) * 110950;
+          distWorld = Math.hypot(dxM, dyM) / metersPerUnit;
+        } else {
+          distWorld = Math.hypot(st.x - z.x, st.y - z.y);
+        }
+        if (distWorld > radius * 2.4) continue;
+        const g = Math.exp(-0.5 * (distWorld / radius) ** 2) * z.strength;
+        if (z.kind === 'residential') {
+          prod += 145 * g;
+          attr += 18 * g;
+        } else if (z.kind === 'employment') {
+          prod += 20 * g;
+          attr += 170 * g;
+        } else {
+          prod += 120 * g;
+          attr += 135 * g;
+        }
+      }
+    }
+
     if (typeof profile?.productionWeight === 'number' && Number.isFinite(profile.productionWeight)) {
       prod = profile.productionWeight;
     }
@@ -963,13 +1021,16 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
       sectionIdxById
     });
 
-  // 3. 确定全局基线需求标尺（仅与线网里程、成熟度、时段和 demandMultiplier 有关，绝不随运能变动而反向抵消！）
-  const lineCount = Math.max(1, graph.lines.length);
-  // 真实世界城市轨交日均客运强度经验曲线：1~3线约 0.45 万人次/km，10线约 0.85，20+线成熟大网约 1.05~1.25
-  const maturityIntensityWanPerKm =
-    0.42 + 0.78 * (1 - Math.exp(-Math.pow(lineCount / 9.5, 0.78)));
+  // 3. 确定全局基线需求标尺（按「唯一车站覆盖规模」锚定城市人口池，而非重复叠加并行线里程——
+  //    确保修并行分流线时既有干线真实减压，同时新设区域热力画笔会带来合理诱增客流）
+  const uniqueStationCount = Math.max(2, realStations.length);
+  const tripsPerStationPerDay =
+    7800 + 15200 * (1 - Math.exp(-Math.pow(uniqueStationCount / 140, 0.72)));
+  const zoneBoostFactor =
+    1 + Math.min(0.45, (config.demandZones || []).reduce((acc, z) => acc + z.strength * 0.04, 0));
   const scenarioFactor = config.scenario === 'off_peak' ? 0.56 : 1.0;
-  const targetDailyTripsBase = networkLengthKm * maturityIntensityWanPerKm * 10000 * config.demandMultiplier;
+  const targetDailyTripsBase =
+    uniqueStationCount * tripsPerStationPerDay * zoneBoostFactor * config.demandMultiplier;
   const targetHourlyTrips = targetDailyTripsBase * config.peakHourShare * scenarioFactor;
 
   // 4. 运行 Dial Logit 多路径分配（先累计未归一化流量，再按全局标尺精确标定，同时保留服务提速带来的合理诱增弹性）
@@ -1518,4 +1579,278 @@ export function buildRidershipCsv(result: NetworkRidershipResult, language: ProL
     });
 
   return '\uFEFF' + rows.join('\r\n');
+}
+
+// ==================== Phase 2：线网方案 A/B 对比引擎 ====================
+
+export interface RidershipBaselineSectionEntry {
+  sectionId: string;
+  pairKey: string;
+  lineId: string;
+  forwardVolume: number;
+  reverseVolume: number;
+  maxLoadFactor: number;
+  capacityPphpd: number;
+}
+
+export interface RidershipBaselineLineEntry {
+  lineId: string;
+  lineName: string;
+  hourlyRidership: number;
+  estimatedDailyRidership: number;
+  peakLoadFactor: number;
+}
+
+export interface RidershipBaselineSnapshot {
+  label: string;
+  createdAt: number;
+  scenario: ProRidershipConfig['scenario'];
+  summary: NetworkRidershipSummary;
+  sectionCount: number;
+  lineCount: number;
+  stationCount: number;
+  sectionsById: Record<string, RidershipBaselineSectionEntry>;
+  sectionsByPair: Record<string, RidershipBaselineSectionEntry>;
+  linesById: Record<string, RidershipBaselineLineEntry>;
+}
+
+export interface SectionRidershipDiff {
+  sectionId: string;
+  lineId: string;
+  lineName: string;
+  lineColor: string;
+  fromStationId: string;
+  toStationId: string;
+  fromStationName: string;
+  toStationName: string;
+  baselineLoadFactor: number;
+  currentLoadFactor: number;
+  deltaLoadFactor: number;
+  baselinePeakVolume: number;
+  currentPeakVolume: number;
+  deltaVolume: number;
+  isNewSection: boolean;
+}
+
+export interface LineRidershipDiff {
+  lineId: string;
+  lineName: string;
+  color: string;
+  baselineDailyRidership: number;
+  currentDailyRidership: number;
+  deltaDailyRidership: number;
+  deltaDailyPct: number;
+  baselinePeakLoadFactor: number;
+  currentPeakLoadFactor: number;
+  deltaPeakLoadFactor: number;
+  isNewLine: boolean;
+}
+
+export interface RidershipDiffResult {
+  baseline: RidershipBaselineSnapshot;
+  deltaDailyTrips: number;
+  deltaDailyPct: number;
+  deltaPeakHourTrips: number;
+  deltaMaxLoadFactor: number;
+  deltaOverloadedSections: number;
+  deltaAvgTransfers: number;
+  deltaAvgTripDistanceKm: number;
+  sectionDiffs: SectionRidershipDiff[];
+  sectionDiffMap: Record<string, SectionRidershipDiff>;
+  lineDiffs: LineRidershipDiff[];
+  topRelievedSections: SectionRidershipDiff[];
+  topIncreasedSections: SectionRidershipDiff[];
+  newSectionCount: number;
+}
+
+const makeSectionPairKey = (lineId: string, a: string, b: string) =>
+  a < b ? `${lineId}::${a}::${b}` : `${lineId}::${b}::${a}`;
+
+export function createRidershipBaselineSnapshot(
+  result: NetworkRidershipResult,
+  label: string
+): RidershipBaselineSnapshot {
+  const sectionsById: Record<string, RidershipBaselineSectionEntry> = {};
+  const sectionsByPair: Record<string, RidershipBaselineSectionEntry> = {};
+  result.sectionFlows.forEach((sec) => {
+    const pk = makeSectionPairKey(sec.lineId, sec.fromStationId, sec.toStationId);
+    const entry: RidershipBaselineSectionEntry = {
+      sectionId: sec.sectionId,
+      pairKey: pk,
+      lineId: sec.lineId,
+      forwardVolume: sec.forwardVolume,
+      reverseVolume: sec.reverseVolume,
+      maxLoadFactor: sec.maxLoadFactor,
+      capacityPphpd: sec.capacityPphpd
+    };
+    sectionsById[sec.sectionId] = entry;
+    sectionsByPair[pk] = entry;
+  });
+
+  const linesById: Record<string, RidershipBaselineLineEntry> = {};
+  result.lineFlows.forEach((l) => {
+    linesById[l.lineId] = {
+      lineId: l.lineId,
+      lineName: l.lineName,
+      hourlyRidership: l.hourlyRidership,
+      estimatedDailyRidership: l.estimatedDailyRidership,
+      peakLoadFactor: l.peakLoadFactor
+    };
+  });
+
+  return {
+    label,
+    createdAt: Date.now(),
+    scenario: result.config.scenario,
+    summary: { ...result.summary },
+    sectionCount: result.sectionFlows.length,
+    lineCount: result.lineFlows.length,
+    stationCount: result.stationFlows.length,
+    sectionsById,
+    sectionsByPair,
+    linesById
+  };
+}
+
+export function computeRidershipDiff(
+  baseline: RidershipBaselineSnapshot,
+  current: NetworkRidershipResult
+): RidershipDiffResult {
+  const sectionDiffs: SectionRidershipDiff[] = [];
+  const sectionDiffMap: Record<string, SectionRidershipDiff> = {};
+  let newSectionCount = 0;
+
+  current.sectionFlows.forEach((sec) => {
+    const pk = makeSectionPairKey(sec.lineId, sec.fromStationId, sec.toStationId);
+    const prev = baseline.sectionsById[sec.sectionId] || baseline.sectionsByPair[pk];
+    const isNewSection = !prev;
+    if (isNewSection) newSectionCount += 1;
+
+    const baseLF = prev ? prev.maxLoadFactor : 0;
+    const basePeakVol = prev ? Math.max(prev.forwardVolume, prev.reverseVolume) : 0;
+    const curPeakVol = Math.max(sec.forwardVolume, sec.reverseVolume);
+    const diff: SectionRidershipDiff = {
+      sectionId: sec.sectionId,
+      lineId: sec.lineId,
+      lineName: sec.lineName,
+      lineColor: sec.lineColor,
+      fromStationId: sec.fromStationId,
+      toStationId: sec.toStationId,
+      fromStationName: sec.fromStationName,
+      toStationName: sec.toStationName,
+      baselineLoadFactor: baseLF,
+      currentLoadFactor: sec.maxLoadFactor,
+      deltaLoadFactor: Math.round((sec.maxLoadFactor - baseLF) * 1000) / 1000,
+      baselinePeakVolume: basePeakVol,
+      currentPeakVolume: curPeakVol,
+      deltaVolume: curPeakVol - basePeakVol,
+      isNewSection
+    };
+    sectionDiffs.push(diff);
+    sectionDiffMap[sec.sectionId] = diff;
+  });
+
+  const lineDiffs: LineRidershipDiff[] = current.lineFlows.map((ln) => {
+    const prev = baseline.linesById[ln.lineId];
+    const isNewLine = !prev;
+    const baseDaily = prev ? prev.estimatedDailyRidership : 0;
+    const deltaDaily = ln.estimatedDailyRidership - baseDaily;
+    const deltaDailyPct = baseDaily > 0 ? Math.round((deltaDaily / baseDaily) * 1000) / 1000 : isNewLine ? 1 : 0;
+    const basePeak = prev ? prev.peakLoadFactor : 0;
+    return {
+      lineId: ln.lineId,
+      lineName: ln.lineName,
+      color: ln.color,
+      baselineDailyRidership: baseDaily,
+      currentDailyRidership: ln.estimatedDailyRidership,
+      deltaDailyRidership: deltaDaily,
+      deltaDailyPct,
+      baselinePeakLoadFactor: basePeak,
+      currentPeakLoadFactor: ln.peakLoadFactor,
+      deltaPeakLoadFactor: Math.round((ln.peakLoadFactor - basePeak) * 1000) / 1000,
+      isNewLine
+    };
+  });
+  lineDiffs.sort((a, b) => Math.abs(b.deltaPeakLoadFactor) - Math.abs(a.deltaPeakLoadFactor));
+
+  const topRelievedSections = sectionDiffs
+    .filter((d) => !d.isNewSection && d.deltaLoadFactor < -0.01)
+    .sort((a, b) => a.deltaLoadFactor - b.deltaLoadFactor)
+    .slice(0, 12);
+  const topIncreasedSections = sectionDiffs
+    .filter((d) => d.isNewSection || d.deltaLoadFactor > 0.01)
+    .sort((a, b) => b.deltaLoadFactor - a.deltaLoadFactor)
+    .slice(0, 12);
+
+  const deltaDailyTrips = current.summary.estimatedDailyTrips - baseline.summary.estimatedDailyTrips;
+  const deltaDailyPct =
+    baseline.summary.estimatedDailyTrips > 0
+      ? Math.round((deltaDailyTrips / baseline.summary.estimatedDailyTrips) * 1000) / 1000
+      : 0;
+
+  return {
+    baseline,
+    deltaDailyTrips,
+    deltaDailyPct,
+    deltaPeakHourTrips: current.summary.peakHourTrips - baseline.summary.peakHourTrips,
+    deltaMaxLoadFactor:
+      Math.round((current.summary.maxLoadFactor - baseline.summary.maxLoadFactor) * 1000) / 1000,
+    deltaOverloadedSections:
+      current.summary.overloadedSectionCount - baseline.summary.overloadedSectionCount,
+    deltaAvgTransfers:
+      Math.round((current.summary.avgTransfers - baseline.summary.avgTransfers) * 100) / 100,
+    deltaAvgTripDistanceKm:
+      Math.round((current.summary.avgTripDistanceKm - baseline.summary.avgTripDistanceKm) * 10) / 10,
+    sectionDiffs,
+    sectionDiffMap,
+    lineDiffs,
+    topRelievedSections,
+    topIncreasedSections,
+    newSectionCount
+  };
+}
+
+// 跨「专业运营 <-> 返回绘制」会话级基准方案 A 缓存，支持画完新线再回来直接看减压效果
+const baselineMemoryStore = new Map<string, RidershipBaselineSnapshot>();
+const BASELINE_STORAGE_PREFIX = 'tc_pro_ridership_baseline_v1::';
+
+export function saveRidershipBaseline(key: string, snap: RidershipBaselineSnapshot): void {
+  baselineMemoryStore.set(key, snap);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(BASELINE_STORAGE_PREFIX + key, JSON.stringify(snap));
+    }
+  } catch {
+    // 忽略 sessionStorage 满额或受限环境
+  }
+}
+
+export function loadRidershipBaseline(key: string): RidershipBaselineSnapshot | null {
+  const mem = baselineMemoryStore.get(key);
+  if (mem) return mem;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const raw = window.sessionStorage.getItem(BASELINE_STORAGE_PREFIX + key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as RidershipBaselineSnapshot;
+      if (parsed && typeof parsed === 'object' && parsed.summary && parsed.sectionsById) {
+        baselineMemoryStore.set(key, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function clearRidershipBaseline(key: string): void {
+  baselineMemoryStore.delete(key);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(BASELINE_STORAGE_PREFIX + key);
+    }
+  } catch {
+    // ignore
+  }
 }

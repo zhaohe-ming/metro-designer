@@ -178,7 +178,26 @@ export const STATION_ROLE_ORDER: ProStationRole[] = [
 
 export type ProRidershipScenario = 'am_peak' | 'pm_peak' | 'off_peak';
 
-export type ProRidershipOverlayMode = 'load_factor' | 'flow_band' | 'station_bubble' | 'off';
+export type ProRidershipOverlayMode = 'load_factor' | 'flow_band' | 'station_bubble' | 'ab_diff' | 'off';
+
+/** 区域人口 / 就业热力画笔分区类型 */
+export type ProDemandZoneKind = 'residential' | 'employment' | 'hub';
+
+export const DEMAND_ZONE_KIND_ORDER: ProDemandZoneKind[] = ['residential', 'employment', 'hub'];
+
+export interface ProDemandZone {
+  id: string;
+  name: string;
+  kind: ProDemandZoneKind;
+  x: number;
+  y: number;
+  lng?: number;
+  lat?: number;
+  /** 影响半径（世界坐标单位，默认 220） */
+  radius: number;
+  /** 强度倍率（0.3 ~ 4.0，默认 1.5） */
+  strength: number;
+}
 
 export interface ProRidershipConfig {
   /** 预测时段：早高峰（强潮汐） / 晚高峰（反向潮汐） / 全天平峰（均衡） */
@@ -191,6 +210,8 @@ export interface ProRidershipConfig {
   logitBeta: number;
   /** 高峰小时系数（占全日客流比例，0.06 ~ 0.18，默认 0.115） */
   peakHourShare: number;
+  /** 画布区域人口 / 就业 / 枢纽热力分区（Phase 2 热力画笔） */
+  demandZones?: ProDemandZone[];
 }
 
 export const DEFAULT_PRO_RIDERSHIP_CONFIG: ProRidershipConfig = {
@@ -1037,12 +1058,44 @@ export function normalizeProOpsDocument(raw: unknown): ProOpsDocument | undefine
     const rawR = src.ridershipConfig;
     const scenario: ProRidershipScenario =
       rawR.scenario === 'pm_peak' || rawR.scenario === 'off_peak' ? rawR.scenario : 'am_peak';
+    const demandZones: ProDemandZone[] = [];
+    if (Array.isArray(rawR.demandZones)) {
+      const usedZIds = new Set<string>();
+      rawR.demandZones.slice(0, 60).forEach((z: any, idx: number) => {
+        if (!z || typeof z !== 'object') return;
+        if (typeof z.x !== 'number' || !Number.isFinite(z.x) || typeof z.y !== 'number' || !Number.isFinite(z.y)) return;
+        let id = cleanStr(z.id, 96) || `dz_${idx + 1}`;
+        while (usedZIds.has(id)) id += '_c';
+        usedZIds.add(id);
+        const kind: ProDemandZoneKind =
+          z.kind === 'employment' || z.kind === 'hub' ? z.kind : 'residential';
+        const defaultName = kind === 'employment' ? `就业区 ${idx + 1}` : kind === 'hub' ? `枢纽核 ${idx + 1}` : `居住区 ${idx + 1}`;
+        const hasGeo =
+          typeof z.lng === 'number' &&
+          Number.isFinite(z.lng) &&
+          Math.abs(z.lng) <= 180 &&
+          typeof z.lat === 'number' &&
+          Number.isFinite(z.lat) &&
+          Math.abs(z.lat) <= 85.05112878;
+        demandZones.push({
+          id,
+          name: cleanStr(z.name, 40) || defaultName,
+          kind,
+          x: Math.round(z.x * 10) / 10,
+          y: Math.round(z.y * 10) / 10,
+          ...(hasGeo ? { lng: z.lng, lat: z.lat } : {}),
+          radius: Math.round(clampNum(z.radius, 220, 40, 5000)),
+          strength: Math.round(clampNum(z.strength, 1.5, 0.3, 4.0) * 100) / 100
+        });
+      });
+    }
     ridershipConfig = {
       scenario,
       demandMultiplier: Math.round(clampNum(rawR.demandMultiplier, DEFAULT_PRO_RIDERSHIP_CONFIG.demandMultiplier, 0.2, 4.0) * 100) / 100,
       transferPenaltyMin: Math.round(clampNum(rawR.transferPenaltyMin, DEFAULT_PRO_RIDERSHIP_CONFIG.transferPenaltyMin, 2, 15) * 10) / 10,
       logitBeta: Math.round(clampNum(rawR.logitBeta, DEFAULT_PRO_RIDERSHIP_CONFIG.logitBeta, 0.05, 0.4) * 100) / 100,
-      peakHourShare: Math.round(clampNum(rawR.peakHourShare, DEFAULT_PRO_RIDERSHIP_CONFIG.peakHourShare, 0.06, 0.18) * 1000) / 1000
+      peakHourShare: Math.round(clampNum(rawR.peakHourShare, DEFAULT_PRO_RIDERSHIP_CONFIG.peakHourShare, 0.06, 0.18) * 1000) / 1000,
+      ...(demandZones.length > 0 ? { demandZones } : {})
     };
   }
 
@@ -1080,6 +1133,15 @@ export function cloneProOpsDocument(doc: ProOpsDocument): ProOpsDocument {
       ...(p.segments ? { segments: p.segments.map((seg) => ({ ...seg, stopStationIds: [...seg.stopStationIds] })) } : {})
     })),
     timetableConfig: doc.timetableConfig ? { ...doc.timetableConfig } : { ...DEFAULT_PRO_TIMETABLE_CONFIG },
-    ...(doc.ridershipConfig ? { ridershipConfig: { ...doc.ridershipConfig } } : {})
+    ...(doc.ridershipConfig
+      ? {
+          ridershipConfig: {
+            ...doc.ridershipConfig,
+            ...(doc.ridershipConfig.demandZones
+              ? { demandZones: doc.ridershipConfig.demandZones.map((z) => ({ ...z })) }
+              : {})
+          }
+        }
+      : {})
   };
 }

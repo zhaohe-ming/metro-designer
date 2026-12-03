@@ -5,9 +5,13 @@ import { createLineAllStopPattern, createLineExpressPattern, reconcileProOps } f
 import { solveNetworkTimetable } from './timetable';
 import {
   buildRidershipCsv,
+  computeRidershipDiff,
+  createRidershipBaselineSnapshot,
+  getDiffColor,
   getLoadFactorColor,
   solveNetworkRidership
 } from './ridership';
+import { buildRidershipReportSvg } from './ridershipExport';
 import {
   cloneProOpsDocument,
   createDefaultLineSpec,
@@ -259,5 +263,92 @@ describe('Pro Ops Ridership Forecast Engine (Phase 1)', () => {
     const odMs = performance.now() - tOd0;
     expect(ods.length).toBe(10);
     expect(odMs).toBeLessThan(150);
+  });
+
+  test('Phase 2 demand zones Gaussian field shifts nearby station weights and corridor flow', () => {
+    const graph = makeTwoLineGraph();
+    const base = createEmptyProOpsDocument();
+    const resBase = runForecast(graph, base);
+
+    const withZones = createEmptyProOpsDocument();
+    withZones.ridershipConfig = {
+      scenario: 'am_peak',
+      demandMultiplier: 1.0,
+      transferPenaltyMin: 5.5,
+      logitBeta: 0.14,
+      peakHourShare: 0.115,
+      demandZones: [
+        { id: 'dz1', name: '西郊新城', kind: 'residential', x: -360, y: 0, radius: 160, strength: 2.5 },
+        { id: 'dz2', name: '东翼CBD', kind: 'employment', x: 240, y: 0, radius: 160, strength: 2.5 }
+      ]
+    };
+    const resZones = runForecast(graph, withZones);
+
+    expect(resZones.stationFlowMap['s1'].productionWeight).toBeGreaterThan(
+      resBase.stationFlowMap['s1'].productionWeight + 200
+    );
+    expect(resZones.stationFlowMap['s6'].attractionWeight).toBeGreaterThan(
+      resBase.stationFlowMap['s6'].attractionWeight + 200
+    );
+    expect(resZones.sectionFlowMap['e5'].forwardVolume).toBeGreaterThan(
+      resBase.sectionFlowMap['e5'].forwardVolume
+    );
+  });
+
+  test('Phase 2 A/B scenario diff detects new relief line sections and existing trunk relief', () => {
+    const graphA = makeTwoLineGraph();
+    const doc = createEmptyProOpsDocument();
+    const resA = runForecast(graphA, doc);
+    const baselineA = createRidershipBaselineSnapshot(resA, '方案 A');
+
+    // 新增一条并行快线 l3 (s1 -> s4 -> s6) 分流 1 号线
+    const graphB: MapGraph = {
+      stations: [...graphA.stations],
+      sections: [
+        ...graphA.sections,
+        { id: 'e8', lineId: 'l3', startStationId: 's1', endStationId: 's4' },
+        { id: 'e9', lineId: 'l3', startStationId: 's4', endStationId: 's6' }
+      ],
+      lines: [
+        ...graphA.lines,
+        { id: 'l3', name: '3号线快线', color: '#7c3aed', stationIds: ['s1', 's4', 's6'], sectionIds: ['e8', 'e9'] }
+      ]
+    };
+    const resB = runForecast(graphB, doc);
+    const diff = computeRidershipDiff(baselineA, resB);
+
+    expect(diff.newSectionCount).toBe(2);
+    expect(diff.sectionDiffMap['e8'].isNewSection).toBe(true);
+    expect(diff.topRelievedSections.length).toBeGreaterThan(0);
+    expect(diff.topRelievedSections[0].deltaLoadFactor).toBeLessThan(0);
+    expect(getDiffColor(-0.2, false)).toBe('#047857');
+    expect(getDiffColor(0.2, false)).toBe('#be123c');
+    expect(getDiffColor(0, true)).toBe('#7c3aed');
+
+    // 同步验证高清 SVG 导出器在普通满载率模式与 A/B 对比模式均产出完整矢量海报
+    const svgLoad = buildRidershipReportSvg({
+      graph: graphB,
+      mapSettings: DEFAULT_MAP_SETTINGS,
+      title: '测试线网',
+      result: resB,
+      overlayMode: 'load_factor',
+      focusStationId: 's4',
+      language: 'zh-CN'
+    });
+    expect(svgLoad).toContain('<svg ');
+    expect(svgLoad).toContain('测试线网');
+    expect(svgLoad).toContain('估算日均客流');
+
+    const svgDiff = buildRidershipReportSvg({
+      graph: graphB,
+      mapSettings: DEFAULT_MAP_SETTINGS,
+      title: 'Relief Plan B',
+      result: resB,
+      overlayMode: 'ab_diff',
+      diffResult: diff,
+      language: 'en-US'
+    });
+    expect(svgDiff).toContain('A/B Diff');
+    expect(svgDiff).toContain('New Sections');
   });
 });

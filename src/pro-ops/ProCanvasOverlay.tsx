@@ -4,7 +4,13 @@ import { Line, Section, Station } from '../types';
 import { CanvasOverlayRenderContext } from '../components/Canvas';
 import { ServiceKinematicsResult } from './kinematics';
 import { LiveTrainSnapshot } from './timetable';
-import { getLoadFactorColor, NetworkRidershipResult } from './ridership';
+import {
+  getDemandZoneColor,
+  getDiffColor,
+  getLoadFactorColor,
+  NetworkRidershipResult,
+  RidershipDiffResult
+} from './ridership';
 import { localizeTrainBadgeCode, ProLanguage } from './i18n';
 import {
   ProOpsDocument,
@@ -31,6 +37,8 @@ export interface ProCanvasOverlayProps {
   ridershipResult?: NetworkRidershipResult | null;
   ridershipOverlayMode?: ProRidershipOverlayMode;
   ridershipFocusStationId?: string | null;
+  ridershipDiff?: RidershipDiffResult | null;
+  showDemandZones?: boolean;
 }
 
 /** 沿折线法向偏移（正向取右手法向，反向取负值），用于双侧平行绘制上下行客流带 */
@@ -173,7 +181,9 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
   amapZoom = 12,
   ridershipResult = null,
   ridershipOverlayMode = 'off',
-  ridershipFocusStationId = null
+  ridershipFocusStationId = null,
+  ridershipDiff = null,
+  showDemandZones = false
 }) => {
   const isEn = language === 'en-US';
   const { scale, isAmapMode, isDarkCanvas, getStationDisplayPoint, getWaypointDisplayPoint } = ctx;
@@ -216,6 +226,7 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
   const selectedSection = selectedSectionId ? sectionMap.get(selectedSectionId) : undefined;
   const selectedStation = selectedStationId ? stationMap.get(selectedStationId) : undefined;
   const isRidershipActive = Boolean(ridershipResult && ridershipOverlayMode !== 'off');
+  const demandZones = proOps.ridershipConfig?.demandZones || [];
 
   const focusOdLinks = React.useMemo(() => {
     if (!ridershipResult || !isRidershipActive || !ridershipFocusStationId) return [];
@@ -224,12 +235,74 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
 
   return (
     <Layer name="pro-ops-overlay" listening={false}>
-      {/* 0. 客流预测可视化层（满载率双侧热力图 / 断面流量带 / 车站客流气泡 + 单站 OD 飞线） */}
+      {/* 0z. Phase 2 区域人口 / 就业 / 枢纽热力画笔分区 */}
+      {(isRidershipActive || showDemandZones) && demandZones.length > 0 && (
+        <Group>
+          {demandZones.map((zone) => {
+            const center = getWaypointDisplayPoint({
+              x: zone.x,
+              y: zone.y,
+              ...(typeof zone.lng === 'number' && typeof zone.lat === 'number'
+                ? { lng: zone.lng, lat: zone.lat }
+                : {})
+            });
+            const radiusDisplay = isAmapMode
+              ? Math.max(24, (zone.radius * effectiveZoomRatio) / 1.5)
+              : Math.max(20, zone.radius);
+            const col = getDemandZoneColor(zone.kind, isDarkCanvas);
+            const pillW = Math.max(66, (zone.name.length * 10 + 34)) * invScale;
+            const pillH = 16 * invScale;
+            return (
+              <Group key={`dz_${zone.id}`} x={center.x} y={center.y}>
+                <Circle
+                  radius={radiusDisplay}
+                  fill={col}
+                  opacity={isDarkCanvas ? 0.14 : 0.11}
+                  stroke={col}
+                  strokeWidth={2 * invScale}
+                  dash={[8 * invScale, 6 * invScale]}
+                  perfectDrawEnabled={false}
+                />
+                <Circle
+                  radius={radiusDisplay * 0.44}
+                  fill={col}
+                  opacity={isDarkCanvas ? 0.2 : 0.14}
+                  perfectDrawEnabled={false}
+                />
+                <Rect
+                  x={-pillW / 2}
+                  y={-pillH / 2}
+                  width={pillW}
+                  height={pillH}
+                  cornerRadius={pillH / 2}
+                  fill={col}
+                  opacity={0.92}
+                  perfectDrawEnabled={false}
+                />
+                <KonvaText
+                  x={-pillW / 2}
+                  y={-pillH / 2 + 2.8 * invScale}
+                  width={pillW}
+                  align="center"
+                  text={`${zone.name} · ${zone.strength.toFixed(1)}×`}
+                  fontSize={9.5 * invScale}
+                  fontStyle="bold"
+                  fill="#ffffff"
+                  perfectDrawEnabled={false}
+                />
+              </Group>
+            );
+          })}
+        </Group>
+      )}
+
+      {/* 0. 客流预测可视化层（满载率双侧热力图 / 断面流量带 / 车站客流气泡 / A/B 对比 + 单站 OD 飞线） */}
       {isRidershipActive && ridershipResult && (() => {
         const peakVol = Math.max(1, ridershipResult.summary.peakSectionVolume);
         const haloColor = isDarkCanvas ? 'rgba(7, 17, 31, 0.85)' : 'rgba(255, 255, 255, 0.88)';
         const showSectionBands = ridershipOverlayMode === 'load_factor' || ridershipOverlayMode === 'flow_band';
         const showStationBubbles = ridershipOverlayMode === 'station_bubble';
+        const showAbDiff = ridershipOverlayMode === 'ab_diff' && Boolean(ridershipDiff);
 
         // 满载率文字气泡仅在高缩放下标注最拥挤的前 24 个区间，防止大图拥挤
         const hotLabels =
@@ -237,6 +310,14 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
             ? [...ridershipResult.sectionFlows]
                 .filter((s) => s.maxLoadFactor >= 0.92)
                 .sort((a, b) => b.maxLoadFactor - a.maxLoadFactor)
+                .slice(0, 24)
+            : [];
+
+        const diffLabels =
+          showAbDiff && ridershipDiff && effectiveZoomRatio >= 0.62
+            ? [...ridershipDiff.sectionDiffs]
+                .filter((d) => d.isNewSection || Math.abs(d.deltaLoadFactor) >= 0.06)
+                .sort((a, b) => (b.isNewSection ? 1 : Math.abs(b.deltaLoadFactor)) - (a.isNewSection ? 1 : Math.abs(a.deltaLoadFactor)))
                 .slice(0, 24)
             : [];
 
@@ -255,6 +336,81 @@ const ProCanvasOverlay: React.FC<ProCanvasOverlayProps> = ({
 
         return (
           <Group>
+            {/* 0ab. Phase 2 方案 A/B 对比减压/增压色带 */}
+            {showAbDiff &&
+              ridershipDiff &&
+              ridershipDiff.sectionDiffs.map((d) => {
+                const sec = sectionMap.get(d.sectionId);
+                if (!sec) return null;
+                const flat = buildSectionFlatPoints(sec, true);
+                if (flat.length < 4) return null;
+                const col = getDiffColor(d.deltaLoadFactor, d.isNewSection, isDarkCanvas);
+                const mag = d.isNewSection ? 0.8 : Math.min(1, Math.abs(d.deltaLoadFactor) / 0.35);
+                const sw = (2.8 + mag * 6.4) * invScale;
+                return (
+                  <React.Fragment key={`rid_diff_${d.sectionId}`}>
+                    <KonvaLine
+                      points={flat}
+                      stroke={haloColor}
+                      strokeWidth={sw + 2.6 * invScale}
+                      lineCap="round"
+                      lineJoin="round"
+                      opacity={0.82}
+                      perfectDrawEnabled={false}
+                    />
+                    <KonvaLine
+                      points={flat}
+                      stroke={col}
+                      strokeWidth={sw}
+                      lineCap="round"
+                      lineJoin="round"
+                      opacity={0.94}
+                      perfectDrawEnabled={false}
+                    />
+                  </React.Fragment>
+                );
+              })}
+
+            {diffLabels.map((d) => {
+              const sec = sectionMap.get(d.sectionId);
+              if (!sec) return null;
+              const orderedPts = buildSectionOrderedPoints(sec, true);
+              if (orderedPts.length < 2) return null;
+              const mid = interpolateAlongPts(orderedPts, 0.5);
+              const col = getDiffColor(d.deltaLoadFactor, d.isNewSection, isDarkCanvas);
+              const pct = Math.round(d.deltaLoadFactor * 100);
+              const txt = d.isNewSection ? (isEn ? 'NEW' : '新增') : `${pct > 0 ? '+' : ''}${pct}%`;
+              const pillW = 38 * invScale;
+              const pillH = 14 * invScale;
+              return (
+                <Group key={`rid_dtag_${d.sectionId}`} x={mid.x} y={mid.y}>
+                  <Rect
+                    x={-pillW / 2}
+                    y={-pillH / 2}
+                    width={pillW}
+                    height={pillH}
+                    cornerRadius={pillH / 2}
+                    fill={col}
+                    stroke={isDarkCanvas ? '#0f172a' : '#ffffff'}
+                    strokeWidth={1.3 * invScale}
+                    opacity={0.96}
+                    perfectDrawEnabled={false}
+                  />
+                  <KonvaText
+                    x={-pillW / 2}
+                    y={-pillH / 2 + 2.2 * invScale}
+                    width={pillW}
+                    align="center"
+                    text={txt}
+                    fontSize={9 * invScale}
+                    fontStyle="bold"
+                    fill="#ffffff"
+                    perfectDrawEnabled={false}
+                  />
+                </Group>
+              );
+            })}
+
             {/* 0a. 双侧断面热力图 / 流量带 */}
             {showSectionBands &&
               ridershipResult.sectionFlows.map((stat) => {

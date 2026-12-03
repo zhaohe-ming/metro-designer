@@ -406,12 +406,43 @@ function normalizeProOpsDocument(raw) {
   let ridershipConfig;
   if (raw.ridershipConfig && typeof raw.ridershipConfig === 'object' && !Array.isArray(raw.ridershipConfig)) {
     const rawR = raw.ridershipConfig;
+    const demandZones = [];
+    if (Array.isArray(rawR.demandZones)) {
+      const usedZIds = new Set();
+      rawR.demandZones.slice(0, 60).forEach((z, idx) => {
+        if (!z || typeof z !== 'object') return;
+        if (typeof z.x !== 'number' || !Number.isFinite(z.x) || typeof z.y !== 'number' || !Number.isFinite(z.y)) return;
+        let id = cleanStr(z.id, 96) || `dz_${idx + 1}`;
+        while (usedZIds.has(id)) id += '_c';
+        usedZIds.add(id);
+        const kind = z.kind === 'employment' || z.kind === 'hub' ? z.kind : 'residential';
+        const defaultName = kind === 'employment' ? `就业区 ${idx + 1}` : kind === 'hub' ? `枢纽核 ${idx + 1}` : `居住区 ${idx + 1}`;
+        const hasGeo =
+          typeof z.lng === 'number' &&
+          Number.isFinite(z.lng) &&
+          Math.abs(z.lng) <= 180 &&
+          typeof z.lat === 'number' &&
+          Number.isFinite(z.lat) &&
+          Math.abs(z.lat) <= 85.05112878;
+        demandZones.push({
+          id,
+          name: cleanStr(z.name, 40) || defaultName,
+          kind,
+          x: Math.round(z.x * 10) / 10,
+          y: Math.round(z.y * 10) / 10,
+          ...(hasGeo ? { lng: z.lng, lat: z.lat } : {}),
+          radius: Math.round(clampNum(z.radius, 220, 40, 5000)),
+          strength: Math.round(clampNum(z.strength, 1.5, 0.3, 4.0) * 100) / 100
+        });
+      });
+    }
     ridershipConfig = {
       scenario: rawR.scenario === 'pm_peak' || rawR.scenario === 'off_peak' ? rawR.scenario : 'am_peak',
       demandMultiplier: Math.round(clampNum(rawR.demandMultiplier, 1.0, 0.2, 4.0) * 100) / 100,
       transferPenaltyMin: Math.round(clampNum(rawR.transferPenaltyMin, 5.5, 2, 15) * 10) / 10,
       logitBeta: Math.round(clampNum(rawR.logitBeta, 0.14, 0.05, 0.4) * 100) / 100,
-      peakHourShare: Math.round(clampNum(rawR.peakHourShare, 0.115, 0.06, 0.18) * 1000) / 1000
+      peakHourShare: Math.round(clampNum(rawR.peakHourShare, 0.115, 0.06, 0.18) * 1000) / 1000,
+      ...(demandZones.length > 0 ? { demandZones } : {})
     };
   }
 
