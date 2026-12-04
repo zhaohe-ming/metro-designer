@@ -87,6 +87,10 @@ import {
 import { computeNetworkParallelLayout, moveLineInParallelOrder } from './lib/offsetPath';
 import { DocumentSession } from './lib/documentSession';
 import {
+  releaseOffscreenCanvas,
+  scheduleKonvaStageRecovery
+} from './lib/konvaRecovery';
+import {
   interpretCommand,
   ResolvedCommand,
   AppAction,
@@ -3164,6 +3168,8 @@ const App: React.FC = () => {
     const stage = stageRef.current;
     if (!stage) { message.error('无法获取画布'); return; }
     const original = { scale: stage.scaleX(), x: stage.x(), y: stage.y(), width: stage.width(), height: stage.height() };
+    const isMobileExportEnv =
+      isAndroidClient || (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
     let dataUrl = '';
     try {
       if (mapSettingsRef.current.baseMap.mode === 'amap') {
@@ -3172,48 +3178,55 @@ const App: React.FC = () => {
         const pr = Math.min(2, window.devicePixelRatio || 2);
         const stageCanvas = stage.toCanvas({ pixelRatio: pr });
         const outCanvas = document.createElement('canvas');
-        outCanvas.width = stageCanvas.width;
-        outCanvas.height = stageCanvas.height;
-        const outCtx = outCanvas.getContext('2d');
-        if (!outCtx) throw new Error('无法创建导出画布');
-        outCtx.fillStyle = mapSettingsRef.current.baseMap.amap?.style === 'dark' ? '#0f172a' : '#f1f5f9';
-        outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-        if (mapCanvas && mapCanvas.width > 0 && mapCanvas.height > 0) {
-          outCtx.drawImage(mapCanvas, 0, 0, outCanvas.width, outCanvas.height);
-        }
-        outCtx.drawImage(stageCanvas, 0, 0, outCanvas.width, outCanvas.height);
         try {
-          dataUrl = outCanvas.toDataURL('image/png', 1);
-        } catch {
-          // 若用户启用了自有高德 WebGL 底图且浏览器跨域策略限制直接读取 WebGL 帧缓冲，自动用高清免跨域底图与线网合成兜底
-          const fallbackCanvas = document.createElement('canvas');
-          fallbackCanvas.width = stageCanvas.width;
-          fallbackCanvas.height = stageCanvas.height;
-          const fCtx = fallbackCanvas.getContext('2d')!;
-          fCtx.fillStyle = mapSettingsRef.current.baseMap.amap?.style === 'dark' ? '#0f172a' : '#f1f5f9';
-          fCtx.fillRect(0, 0, fallbackCanvas.width, fallbackCanvas.height);
-          try {
-            const amapCfg = mapSettingsRef.current.baseMap.amap || DEFAULT_MAP_SETTINGS.baseMap.amap!;
-            const tileBlob = await api.getAmapStaticMap({
-              center: amapCfg.center,
-              zoom: amapCfg.zoom,
-              width: Math.round(stage.width()),
-              height: Math.round(stage.height()),
-              style: amapCfg.style,
-              scale: pr > 1 ? 2 : 1
-            });
-            const bmp = await createImageBitmap(tileBlob);
-            fCtx.drawImage(bmp, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
-            bmp.close?.();
-          } catch {
-            /* 断网时仍保留纯色底与完整高清线网导出 */
+          outCanvas.width = stageCanvas.width;
+          outCanvas.height = stageCanvas.height;
+          const outCtx = outCanvas.getContext('2d');
+          if (!outCtx) throw new Error('无法创建导出画布');
+          outCtx.fillStyle = mapSettingsRef.current.baseMap.amap?.style === 'dark' ? '#0f172a' : '#f1f5f9';
+          outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+          if (mapCanvas && mapCanvas.width > 0 && mapCanvas.height > 0) {
+            outCtx.drawImage(mapCanvas, 0, 0, outCanvas.width, outCanvas.height);
           }
-          fCtx.drawImage(stageCanvas, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
-          dataUrl = fallbackCanvas.toDataURL('image/png', 1);
+          outCtx.drawImage(stageCanvas, 0, 0, outCanvas.width, outCanvas.height);
+          try {
+            dataUrl = outCanvas.toDataURL('image/png', 1);
+          } catch {
+            // 若用户启用了自有高德 WebGL 底图且浏览器跨域策略限制直接读取 WebGL 帧缓冲，自动用高清免跨域底图与线网合成兜底
+            const fallbackCanvas = document.createElement('canvas');
+            try {
+              fallbackCanvas.width = stageCanvas.width;
+              fallbackCanvas.height = stageCanvas.height;
+              const fCtx = fallbackCanvas.getContext('2d')!;
+              fCtx.fillStyle = mapSettingsRef.current.baseMap.amap?.style === 'dark' ? '#0f172a' : '#f1f5f9';
+              fCtx.fillRect(0, 0, fallbackCanvas.width, fallbackCanvas.height);
+              try {
+                const amapCfg = mapSettingsRef.current.baseMap.amap || DEFAULT_MAP_SETTINGS.baseMap.amap!;
+                const tileBlob = await api.getAmapStaticMap({
+                  center: amapCfg.center,
+                  zoom: amapCfg.zoom,
+                  width: Math.round(stage.width()),
+                  height: Math.round(stage.height()),
+                  style: amapCfg.style,
+                  scale: pr > 1 ? 2 : 1
+                });
+                const bmp = await createImageBitmap(tileBlob);
+                fCtx.drawImage(bmp, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
+                bmp.close?.();
+              } catch {
+                /* 断网时仍保留纯色底与完整高清线网导出 */
+              }
+              fCtx.drawImage(stageCanvas, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
+              dataUrl = fallbackCanvas.toDataURL('image/png', 1);
+            } finally {
+              releaseOffscreenCanvas(fallbackCanvas);
+            }
+          }
+        } finally {
+          releaseOffscreenCanvas(outCanvas);
+          releaseOffscreenCanvas(stageCanvas);
         }
       } else {
-        stage.scale({ x: 1, y: 1 });
-        stage.position({ x: 0, y: 0 });
         let minX = 0;
         let minY = 0;
         let maxX = original.width;
@@ -3234,28 +3247,40 @@ const App: React.FC = () => {
         }
         const width = Math.max(maxX - minX + 200, 800);
         const height = Math.max(maxY - minY + 200, 600);
-        // 大尺寸线网下限制导出纹理边长与总像素预算，防止浏览器/移动端 WebView 超出 Canvas 上限导致空白或崩溃
-        const maxSide = isAndroidClient ? 8192 : 12288;
-        const maxArea = isAndroidClient ? 16_777_216 : 36_000_000;
+        // 大尺寸线网下限制导出纹理边长与总像素预算，防止浏览器/移动端 WebView 超出 Canvas 上限导致空白或崩溃；
+        // 直接把 { x: 0, y: 0, width, height } 传给 stage.toCanvas 走离屏渲染，绝不调用 stage.width/height 撑爆实时 DOM 画布。
+        const maxSide = isMobileExportEnv ? 6144 : 12288;
+        const maxArea = isMobileExportEnv ? 16_777_216 : 36_000_000;
         const targetPngScale = membership.enforced ? membership.limits.pngMaxScale : 2;
         const safePixelRatio = Math.max(
           0.25,
           Math.min(targetPngScale, maxSide / Math.max(1, width, height), Math.sqrt(maxArea / Math.max(1, width * height)))
         );
-        stage.width(width); stage.height(height);
+        stage.scale({ x: 1, y: 1 });
         stage.position({ x: (width - maxX + minX) / 2 - minX, y: (height - maxY + minY) / 2 - minY });
-        dataUrl = stage.toDataURL({ pixelRatio: safePixelRatio, mimeType: 'image/png', quality: 1 });
+        const exportCanvas = stage.toCanvas({
+          x: 0,
+          y: 0,
+          width,
+          height,
+          pixelRatio: safePixelRatio
+        });
+        try {
+          dataUrl = exportCanvas.toDataURL('image/png', 1);
+        } finally {
+          releaseOffscreenCanvas(exportCanvas);
+        }
       }
     } catch (error) {
       console.error('导出图片失败:', error);
       message.error('导出图片失败，请重试');
       return;
     } finally {
-      // Restore the interactive canvas before opening Android's system picker.
+      // 同步恢复交互画布状态并立即重绘，避免系统保存面板打断异步 batchDraw
       stage.scale({ x: original.scale, y: original.scale });
       stage.position({ x: original.x, y: original.y });
-      stage.width(original.width); stage.height(original.height);
-      stage.batchDraw();
+      if (typeof stage.draw === 'function') stage.draw();
+      else stage.batchDraw();
     }
     try {
       if (membership.enforced && membership.limits.exportWatermark) {
@@ -3264,9 +3289,14 @@ const App: React.FC = () => {
       const filename = `metro-line-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.png`;
       if (isAndroidClient) {
         const blob = await (await fetch(dataUrl)).blob();
-        const saved = await saveAndroidExport(blob, filename);
-        if (saved) message.success('图片已保存');
-        else message.info('已取消保存');
+        try {
+          const saved = await saveAndroidExport(blob, filename);
+          if (saved) message.success('图片已保存');
+          else message.info('已取消保存');
+        } finally {
+          // 从 Android 系统保存选择器返回（含取消返回）后复位各 Konva Layer 画布上下文，杜绝拖动重影
+          scheduleKonvaStageRecovery(stageRef.current);
+        }
       } else if (hasDesktopBridge()) {
         const blob = await (await fetch(dataUrl)).blob();
         const saved = await saveDesktopExport(blob, filename);
@@ -3277,6 +3307,9 @@ const App: React.FC = () => {
         link.download = filename; link.href = dataUrl;
         document.body.appendChild(link); link.click(); link.remove();
         message.success('图片导出成功');
+        if (isMobileExportEnv) {
+          scheduleKonvaStageRecovery(stageRef.current);
+        }
       }
     } catch (error: any) { message.error(error?.message || '图片保存失败，请重试'); }
   };

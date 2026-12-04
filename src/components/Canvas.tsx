@@ -61,6 +61,7 @@ import {
 import { LightCitySculptBar, TerrainTool } from './LightCitySculptBar';
 import { getCityStylePreset, resolveLineBadgeVisual } from '../stylePresets';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from '../lib/canvasTheme';
+import { scheduleKonvaStageRecovery } from '../lib/konvaRecovery';
 import {
   planInterchange,
   buildCurvedArrowPath,
@@ -1703,6 +1704,47 @@ const Canvas: React.FC<CanvasProps> = ({
     stageSize.height,
     canvasSceneReady
   ]);
+
+  // 移动端弹出系统文件保存器、下载面板或切后台再返回前台时，主动清理可能被中断的触控态
+  // 并复位各 Konva Layer 画布上下文（重建 DPR scale 矩阵 + 同步重绘），防止拖动线网出现重影/拖尾。
+  useEffect(() => {
+    let cancelPendingRecovery: (() => void) | null = null;
+    const recoverSurface = () => {
+      touchGestureRef.current.cancel();
+      setIsDragging(false);
+      setIsMapInteracting(false);
+      releaseInteractionSnapshot();
+      cancelPendingRecovery?.();
+      cancelPendingRecovery = scheduleKonvaStageRecovery(stageRef.current);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        recoverSurface();
+      } else {
+        touchGestureRef.current.cancel();
+        setIsDragging(false);
+        setIsMapInteracting(false);
+        releaseInteractionSnapshot();
+      }
+    };
+    const handlePageShow = () => {
+      recoverSurface();
+    };
+    const handleFocusRecovery = () => {
+      if (isCompact) {
+        recoverSurface();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('focus', handleFocusRecovery);
+    return () => {
+      cancelPendingRecovery?.();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('focus', handleFocusRecovery);
+    };
+  }, [isCompact, releaseInteractionSnapshot]);
 
   const startCanvasInteraction = () => {
     if (canvasInteractionEndTimerRef.current !== null) {
