@@ -57,18 +57,18 @@ test('local-first protocol serves bundled SPA offline and forwards API & externa
     attachLocalFirstProtocol({
       session: mockSession,
       webRoot: root,
-      apiOrigin: 'https://metro-designer-api.onrender.com'
+      apiOrigin: 'https://api.transitcanvas.com'
     });
 
-    const homeRes = await handler(new Request('https://www.metro-designer.com/?workbench=1'));
+    const homeRes = await handler(new Request('https://www.transitcanvas.com/?workbench=1'));
     assert.equal(homeRes.status, 200);
     assert.match(await homeRes.text(), /id="root"/);
     assert.equal(forwarded.length, 0);
 
-    const apiRes = await handler(new Request('https://www.metro-designer.com/api/health?x=1'));
+    const apiRes = await handler(new Request('https://www.transitcanvas.com/api/health?x=1'));
     assert.equal(apiRes.status, 200);
     assert.equal(forwarded.length, 1);
-    assert.equal(forwarded[0].url, 'https://metro-designer-api.onrender.com/api/health?x=1');
+    assert.equal(forwarded[0].url, 'https://api.transitcanvas.com/api/health?x=1');
     assert.equal(forwarded[0].opts.bypassCustomProtocolHandlers, true);
 
     await handler(new Request('https://webapi.amap.com/maps?v=2.0'));

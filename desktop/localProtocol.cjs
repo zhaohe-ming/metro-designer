@@ -36,7 +36,7 @@ function hasBundledWeb(webRoot) {
 }
 
 /**
- * 将 https://www.metro-designer.com/<pathname> 安全映射到内置 web 目录下的静态文件：
+ * 将 https://www.transitcanvas.com/<pathname> 安全映射到内置 web 目录下的静态文件：
  * - 严格拦截任何 .. 路径穿越；
  * - 命中真实静态文件则直接返回该文件路径；
  * - 无扩展名的前端路由（如 /、/gallery、/works/123）统一回退到 index.html；

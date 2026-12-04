@@ -1,6 +1,6 @@
-const SITE_URL = 'https://www.metro-designer.com/';
-const START_URL = 'https://www.metro-designer.com/?workbench=1';
-const API_ORIGIN = 'https://metro-designer-api.onrender.com';
+const SITE_URL = 'https://www.transitcanvas.com/';
+const START_URL = 'https://www.transitcanvas.com/?workbench=1';
+const API_ORIGIN = 'https://api.transitcanvas.com';
 const SITE_ORIGINS = new Set([
   'https://www.transitcanvas.com',
   'https://transitcanvas.com',

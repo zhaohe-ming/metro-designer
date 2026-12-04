@@ -202,7 +202,7 @@ function rebuildApplicationMenu() {
         label: '帮助',
         submenu: [
           { label: '检查客户端更新…', click: () => { void updatesController?.check(true); } },
-          { label: '前往客户端下载页', click: () => openExternal('https://www.metro-designer.com/downloads.html') },
+          { label: '前往客户端下载页', click: () => openExternal('https://www.transitcanvas.com/downloads.html') },
           {
             label: '关于 TransitCanvas',
             click: () => {

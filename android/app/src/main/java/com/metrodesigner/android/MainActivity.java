@@ -47,7 +47,7 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final String SITE = "https://www.metro-designer.com/";
+    private static final String SITE = "https://www.transitcanvas.com/";
     private static final int SAVE_DOCUMENT = 1001, PICK_DOCUMENT = 1002;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private WebView web;
