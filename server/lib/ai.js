@@ -7,6 +7,7 @@
 // - 自动归一化常见第三方兼容地址（如漏写 /v1 或误粘完整 /chat/completions 后缀）。
 
 const net = require('node:net');
+const dns = require('node:dns').promises;
 
 const DEEPSEEK_API_KEY = (process.env.DEEPSEEK_API_KEY || '').trim();
 const DEEPSEEK_BASE_URL = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '');
@@ -45,16 +46,57 @@ function isPrivateOrLoopbackHost(hostname) {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true; // multicast / reserved
     return false;
   }
   if (ipVersion === 6) {
     if (lower === '::1' || lower === '::') return true;
-    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80') || lower.startsWith('ff')) return true;
     if (lower.startsWith('::ffff:')) {
       return isPrivateOrLoopbackHost(lower.slice(7));
     }
   }
   return false;
+}
+
+/**
+ * 发起实际出站连接前对域名执行 DNS 解析校验，防止恶意公网域名指向内网/环回/云元数据 IP（DNS Rebinding / SSRF）。
+ */
+async function assertSafeResolvedHost(rawUrl, { lookupImpl = dns.lookup } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, reason: 'invalid_base_url', message: '自定义接口地址格式无效' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'insecure_base_url', message: '出于安全保护，自定义接口地址必须使用 https:// 协议' };
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (isPrivateOrLoopbackHost(hostname)) {
+    return { ok: false, reason: 'forbidden_base_url', message: '不允许使用内网或本地环回地址作为自定义接口地址' };
+  }
+  if (net.isIP(hostname) === 0) {
+    let records;
+    try {
+      records = await lookupImpl(hostname, { all: true, verbatim: true });
+    } catch {
+      return { ok: false, reason: 'dns_lookup_failed', message: '无法解析自定义接口域名，请检查 Base URL 是否正确' };
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      return { ok: false, reason: 'dns_lookup_failed', message: '无法解析自定义接口域名，请检查 Base URL 是否正确' };
+    }
+    for (const rec of records) {
+      if (!rec?.address || isPrivateOrLoopbackHost(rec.address)) {
+        return {
+          ok: false,
+          reason: 'forbidden_resolved_ip',
+          message: '自定义接口域名解析到内网或受保护地址，已拒绝连接'
+        };
+      }
+    }
+  }
+  return { ok: true };
 }
 
 /**
@@ -187,18 +229,28 @@ async function chatCompletion({
   maxTokens,
   timeoutMs = 30_000,
   customConfig,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  lookupImpl = dns.lookup
 }) {
   const endpoint = resolveAiEndpointConfig(customConfig);
   if (!endpoint.ok) {
     return { ok: false, reason: endpoint.reason, message: endpoint.message };
   }
 
+  const targetUrl = `${endpoint.baseUrl}/chat/completions`;
+  if (endpoint.isCustom) {
+    const dnsCheck = await assertSafeResolvedHost(targetUrl, { lookupImpl });
+    if (!dnsCheck.ok) {
+      return { ok: false, reason: dnsCheck.reason, message: dnsCheck.message };
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${endpoint.baseUrl}/chat/completions`, {
+    const response = await fetchImpl(targetUrl, {
       method: 'POST',
+      redirect: endpoint.isCustom ? 'manual' : 'follow',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${endpoint.apiKey}`
@@ -213,6 +265,14 @@ async function chatCompletion({
       }),
       signal: controller.signal
     });
+    if (endpoint.isCustom && response.status >= 300 && response.status < 400) {
+      return {
+        ok: false,
+        status: response.status,
+        reason: 'redirect_blocked',
+        message: '出于安全限制，自定义接口地址不允许跳转重定向，请直接填写最终的 HTTPS 接口地址'
+      };
+    }
     if (!response.ok) {
       const body = await response.text().catch(() => '');
       if (!endpoint.isCustom) {
@@ -255,18 +315,28 @@ async function chatCompletionStream({
   onDelta,
   timeoutMs = 60_000,
   customConfig,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  lookupImpl = dns.lookup
 }) {
   const endpoint = resolveAiEndpointConfig(customConfig);
   if (!endpoint.ok) {
     return { ok: false, reason: endpoint.reason, message: endpoint.message };
   }
 
+  const targetUrl = `${endpoint.baseUrl}/chat/completions`;
+  if (endpoint.isCustom) {
+    const dnsCheck = await assertSafeResolvedHost(targetUrl, { lookupImpl });
+    if (!dnsCheck.ok) {
+      return { ok: false, reason: dnsCheck.reason, message: dnsCheck.message };
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${endpoint.baseUrl}/chat/completions`, {
+    const response = await fetchImpl(targetUrl, {
       method: 'POST',
+      redirect: endpoint.isCustom ? 'manual' : 'follow',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${endpoint.apiKey}`
@@ -282,6 +352,14 @@ async function chatCompletionStream({
       }),
       signal: controller.signal
     });
+    if (endpoint.isCustom && response.status >= 300 && response.status < 400) {
+      return {
+        ok: false,
+        status: response.status,
+        reason: 'redirect_blocked',
+        message: '出于安全限制，自定义接口地址不允许跳转重定向，请直接填写最终的 HTTPS 接口地址'
+      };
+    }
     if (!response.ok || !response.body) {
       const body = await response.text().catch(() => '');
       if (!endpoint.isCustom) {
@@ -358,6 +436,8 @@ async function chatCompletionStream({
 
 module.exports = {
   hasKey,
+  isPrivateOrLoopbackHost,
+  assertSafeResolvedHost,
   resolveAiEndpointConfig,
   chatCompletion,
   chatCompletionStream,

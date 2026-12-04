@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 
 module.exports = function registerAiRoutes(app, ctx) {
-  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership, aiUsageStore } = ctx;
+  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership, aiUsageStore, verifyLoginPayload } = ctx;
 
   // ── AI 接入（支持官方每日免费额度 + 持久化 + 单 IP 硬顶 + 用户本地自填 API Key 安全透传）──
   const AI_DAILY_EDIT_LIMIT = Math.max(1, Number(process.env.AI_DAILY_EDIT_LIMIT) || 20);
@@ -112,18 +112,21 @@ module.exports = function registerAiRoutes(app, ctx) {
   }
 
   // 允许已登录用户使用官方额度或自有 Key；未登录访客/离线桌面用户若配置了自有 Key 也直接放行
-  function authOrCustomKey(req, res, next) {
+  async function authOrCustomKey(req, res, next) {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
     if (token) {
       try {
         const payload = jwt.verify(token, JWT_SECRET);
         if (!payload.purpose || payload.purpose === 'login') {
-          req.userId = payload.userId;
-          return next();
+          const valid = verifyLoginPayload ? await verifyLoginPayload(payload) : true;
+          if (valid) {
+            req.userId = payload.userId;
+            return next();
+          }
         }
       } catch {
-        // 若携带了自有 Key，即使登录 token 过期也不阻断 AI 调用
+        // 若携带了自有 Key，即使登录 token 过期/失效也不阻断 AI 调用
       }
     }
     const custom = readCustomAiHeaders(req);
@@ -137,20 +140,22 @@ module.exports = function registerAiRoutes(app, ctx) {
     });
   }
 
-  function tryReadOptionalUserId(req) {
+  async function tryReadOptionalUserId(req) {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
     if (!token) return null;
     try {
       const payload = jwt.verify(token, JWT_SECRET);
-      return (!payload.purpose || payload.purpose === 'login') ? payload.userId : null;
+      if (payload.purpose && payload.purpose !== 'login') return null;
+      const valid = verifyLoginPayload ? await verifyLoginPayload(payload) : true;
+      return valid ? payload.userId : null;
     } catch {
       return null;
     }
   }
 
   app.get('/api/ai/status', asyncHandler(async (req, res) => {
-    const authUid = tryReadOptionalUserId(req);
+    const authUid = await tryReadOptionalUserId(req);
     const uid = authUid || `ip:${clientKey(req)}`;
     const policy = await resolveUserAiPolicy(authUid);
     const [editQ, transQ] = await Promise.all([
@@ -168,9 +173,10 @@ module.exports = function registerAiRoutes(app, ctx) {
   }));
 
   app.post('/api/ai/test-key', aiLimiter, asyncHandler(async (req, res) => {
-    const apiKey = String(req.body?.apiKey || req.headers['x-custom-ai-key'] || '').trim();
-    const baseUrl = String(req.body?.baseUrl || req.headers['x-custom-ai-base-url'] || '').trim();
-    const model = String(req.body?.model || req.headers['x-custom-ai-model'] || '').trim();
+    // 优先读取请求头中的自定义 Key，保留 body 字段兼容旧客户端过渡
+    const apiKey = String(req.headers['x-custom-ai-key'] || req.body?.apiKey || '').trim();
+    const baseUrl = String(req.headers['x-custom-ai-base-url'] || req.body?.baseUrl || '').trim();
+    const model = String(req.headers['x-custom-ai-model'] || req.body?.model || '').trim();
     if (!apiKey) {
       return res.status(400).json({ message: '请先填写 API Key' });
     }

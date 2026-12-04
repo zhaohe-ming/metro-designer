@@ -7,12 +7,16 @@ module.exports = function createGalleryStore(ctx) {
   let ready;
   const compact = value => { const copy = JSON.parse(JSON.stringify(value)); ['published','pending'].forEach(k => { if(copy[k]) {delete copy[k].snapshot;delete copy[k].cover;} }); return copy; };
   function json() {const db=read();db.gallery ||= { works: [], reactions: [], reports: [], origins: [] };return db;}
-  function initialize() {
-    if (!ready) ready = (async () => {
-      if(pool) await pool.query(`CREATE TABLE IF NOT EXISTS gallery_works(id TEXT PRIMARY KEY, owner_id TEXT, source_map_id TEXT, version INTEGER NOT NULL DEFAULT 1, payload JSONB NOT NULL, UNIQUE(owner_id,source_map_id));
+  function ensureSchema() {
+    if (!pool) return Promise.resolve();
+    return pool.query(`CREATE TABLE IF NOT EXISTS gallery_works(id TEXT PRIMARY KEY, owner_id TEXT, source_map_id TEXT, version INTEGER NOT NULL DEFAULT 1, payload JSONB NOT NULL, UNIQUE(owner_id,source_map_id));
         CREATE TABLE IF NOT EXISTS gallery_reactions(work_id TEXT REFERENCES gallery_works(id) ON DELETE CASCADE, user_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('like','save')), PRIMARY KEY(work_id,user_id,kind));
         CREATE TABLE IF NOT EXISTS gallery_reports(id TEXT PRIMARY KEY, work_id TEXT REFERENCES gallery_works(id) ON DELETE CASCADE, user_id TEXT NOT NULL, payload JSONB NOT NULL, UNIQUE(work_id,user_id));
         CREATE TABLE IF NOT EXISTS gallery_origins(map_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, origin JSONB NOT NULL);`);
+  }
+  function initialize() {
+    if (!ready) ready = (async () => {
+      if(pool) await ensureSchema();
       for (const seed of seeds) {
         const now=new Date(Date.now()-seeds.indexOf(seed)*1000).toISOString();
         const published=publication(seed,seed.snapshot,seed.author);published.cover=require('./galleryDomain').artwork(published).svg;
@@ -24,6 +28,7 @@ module.exports = function createGalleryStore(ctx) {
     return ready;
   }
   return {
+    ensureSchema,
     async get(id) { await initialize();return pool ? (await pool.query('SELECT payload || jsonb_build_object(\'version\',version) AS work FROM gallery_works WHERE id=$1',[id])).rows[0]?.work : json().gallery.works.find(w=>w.id===id); },
     async list(ownerId) {await initialize();if(pool){const args=ownerId?[ownerId]:[];return (await pool.query(`SELECT (payload #- '{published,snapshot}' #- '{published,cover}' #- '{pending,snapshot}' #- '{pending,cover}') || jsonb_build_object('version',version) AS work FROM gallery_works ${ownerId?'WHERE owner_id=$1':"WHERE payload->>'visibility'='public' AND payload->'published' IS NOT NULL"}`,args)).rows.map(r=>r.work);}return json().gallery.works.filter(w=>ownerId?w.ownerId===ownerId:w.visibility==='public'&&w.published).map(compact);},
     async all() {await initialize();return pool?(await pool.query("SELECT (payload #- '{published,snapshot}' #- '{published,cover}' #- '{pending,snapshot}' #- '{pending,cover}') || jsonb_build_object('version',version) AS work FROM gallery_works")).rows.map(r=>r.work):json().gallery.works.map(compact);},

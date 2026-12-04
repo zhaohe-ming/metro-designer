@@ -119,6 +119,7 @@ export interface MembershipSnapshot {
   foundingNumber: number | null;
   adminOverrideTier: MembershipTier | null;
   adminOverridePhase: LaunchPhase | null;
+  pendingInviteCode?: string | null;
   limits: MembershipLimits;
   usage: MembershipUsage | null;
   myReferralCode: InviteCodeRecord | null;
@@ -143,6 +144,7 @@ export const DEFAULT_UNRESTRICTED_MEMBERSHIP: MembershipSnapshot = {
   foundingNumber: null,
   adminOverrideTier: null,
   adminOverridePhase: null,
+  pendingInviteCode: null,
   limits: {
     maxCloudMaps: null,
     maxPublicGallery: null,

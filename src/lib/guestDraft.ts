@@ -1,5 +1,5 @@
 import { DEFAULT_MAP_SETTINGS, Line, MapSettings, Section, Station, normalizeMapSettings, normalizeSections } from '../types';
-import type { ProOpsDocument } from '../pro-ops/types';
+import { hasMeaningfulProOps, normalizeProOpsDocument, type ProOpsDocument } from '../pro-ops/types';
 import { createId } from '../utils/id';
 
 export interface GuestDraft {
@@ -53,7 +53,14 @@ export async function readGuestDraft(): Promise<GuestDraft | null> {
   if (value.version !== 1 || typeof value.id !== 'string' || !Array.isArray(value.lines) || !Array.isArray(value.stations)) {
     throw new Error('本机草稿格式需要检查，请先保留备份');
   }
-  return { ...value, sections: normalizeSections(value.sections), mapSettings: normalizeMapSettings(value.mapSettings) };
+  const normalizedProOps = normalizeProOpsDocument(value.proOps);
+  const { proOps: _ignoredProOps, ...rest } = value;
+  return {
+    ...rest,
+    sections: normalizeSections(value.sections),
+    mapSettings: normalizeMapSettings(value.mapSettings),
+    ...(hasMeaningfulProOps(normalizedProOps) ? { proOps: normalizedProOps } : {})
+  };
 }
 let pendingWrite: Promise<unknown> = Promise.resolve();
 function orderedWrite<T>(operation: () => Promise<T>): Promise<T> {

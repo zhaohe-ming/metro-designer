@@ -529,6 +529,7 @@ function createMembershipService({
       foundingNumber: real.foundingNumber,
       adminOverrideTier,
       adminOverridePhase,
+      pendingInviteCode: ent?.pendingInviteCode || null,
       phase: effectivePhase.phase,
       earlyBirdActive: effectivePhase.earlyBirdActive,
       earlyBirdEndAt: effectivePhase.earlyBirdEndAt,
@@ -630,16 +631,40 @@ function createMembershipService({
     writeJsonDb(db);
   }
 
-  async function consumePendingInviteOnVerify(userId) {
+  async function consumePendingInviteOnVerify(userId, opts = {}) {
     const ent = await readEntitlement(userId);
     const pending = ent?.pendingInviteCode;
-    if (!pending) return null;
-    await setPendingInviteCode(userId, null);
+    if (!pending) return { status: 'none' };
     try {
-      return await redeemInviteCode(userId, pending);
-    } catch {
-      return null;
+      const redeemed = await redeemInviteCode(userId, pending, opts);
+      await setPendingInviteCode(userId, null);
+      return {
+        status: 'redeemed',
+        code: redeemed.code || pending,
+        grantedTier: redeemed.grantedTier,
+        grantedDays: redeemed.grantedDays ?? null,
+        newExpiresAt: redeemed.newExpiresAt || null,
+        description: redeemed.description || ''
+      };
+    } catch (err) {
+      // 核销失败时保留 pendingInviteCode，避免付费码或内测码被静默清空，前端可展示明确提示并支持重试
+      return {
+        status: 'failed',
+        code: pending,
+        message: err?.message || '邀请码/付费码自动核销失败，请在会员与兑换码中点击重试'
+      };
     }
+  }
+
+  async function peekPendingInviteStatus(userId) {
+    const ent = await readEntitlement(userId);
+    const pending = ent?.pendingInviteCode;
+    if (!pending) return { status: 'none' };
+    return {
+      status: 'failed',
+      code: pending,
+      message: '邮箱已验证，但待兑换码未能自动核销，请在「会员与兑换码」中重试核销'
+    };
   }
 
   async function ensurePersonalReferralCode(userId) {
@@ -808,12 +833,14 @@ function createMembershipService({
         }
 
         await client.query(
-          `INSERT INTO user_entitlements (user_id, tier, source, founding_number, expires_at, updated_at)
-           VALUES ($1, $2, 'invite', $3, $4, $5)
+          `INSERT INTO user_entitlements (user_id, tier, source, founding_number, expires_at, pending_invite_code, updated_at)
+           VALUES ($1, $2, 'invite', $3, $4, NULL, $5)
            ON CONFLICT (user_id) DO UPDATE
              SET tier = $2, source = 'invite', founding_number = COALESCE(user_entitlements.founding_number, $3),
-                 expires_at = $4, updated_at = $5`,
-          [String(userId), nextTier, nextFounding, nextExpiresAt, nowIso]
+                 expires_at = $4,
+                 pending_invite_code = CASE WHEN user_entitlements.pending_invite_code = $6 THEN NULL ELSE user_entitlements.pending_invite_code END,
+                 updated_at = $5`,
+          [String(userId), nextTier, nextFounding, nextExpiresAt, nowIso, code]
         );
 
         const redemptionId = `red_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -916,7 +943,7 @@ function createMembershipService({
       expiresAt: nextExpiresAt,
       adminOverrideTier: curEnt?.adminOverrideTier || null,
       adminOverridePhase: curEnt?.adminOverridePhase || null,
-      pendingInviteCode: curEnt?.pendingInviteCode || null,
+      pendingInviteCode: curEnt?.pendingInviteCode === code ? null : (curEnt?.pendingInviteCode || null),
       referralBonusDays: curEnt?.referralBonusDays || 0,
       updatedAt: nowIso
     };
@@ -1105,6 +1132,7 @@ function createMembershipService({
   }
 
   return {
+    ensureSchema,
     getMode,
     getInviteGateMode,
     getEarlyBirdEndAt,
@@ -1115,6 +1143,7 @@ function createMembershipService({
     setAdminOverride,
     setPendingInviteCode,
     consumePendingInviteOnVerify,
+    peekPendingInviteStatus,
     ensurePersonalReferralCode,
     previewInviteCode,
     redeemInviteCode,

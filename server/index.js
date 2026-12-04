@@ -12,6 +12,7 @@ const { createTileProxyHandler } = require('./lib/tileProxy');
 const { hasResendKey, APP_BASE_URL } = require('./lib/email');
 const { DEFAULT_MAP_SETTINGS } = require('./lib/mapSettings');
 const { createStorage } = require('./lib/storage');
+const { buildPgSslConfig } = require('./lib/pgSsl');
 const { resolveGalleryAdmins } = require('./lib/galleryAccess');
 const { createMembershipService } = require('./lib/membership');
 const { createEmailSendGuard, createAiUsageStore } = require('./lib/abuseGuard');
@@ -70,7 +71,7 @@ const pgPool = DATABASE_URL
       max: Number(process.env.PG_POOL_MAX) || 15,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: false }
+      ssl: buildPgSslConfig()
     })
   : null;
 if (pgPool) {
@@ -174,7 +175,45 @@ const {
   violationKeepMs: VIOLATION_KEEP_MS
 });
 
-function auth(req, res, next) {
+// 会话版本短缓存（TTL 15s）：每次鉴权校验 payload.tv === user.tokenVersion，改密/重置密码立即失效缓存。
+const TOKEN_VERSION_CACHE_TTL_MS = 15_000;
+const tokenVersionCache = new Map();
+
+function invalidateTokenVersionCache(userId) {
+  if (userId !== undefined && userId !== null) {
+    tokenVersionCache.delete(String(userId));
+  }
+}
+
+async function getCurrentUserTokenVersion(userId) {
+  const key = String(userId || '');
+  if (!key) return null;
+  const now = Date.now();
+  const cached = tokenVersionCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.tv;
+  const user = await storage.findUserById(key);
+  if (!user) {
+    tokenVersionCache.delete(key);
+    return null;
+  }
+  const tv = Number.isInteger(Number(user.tokenVersion)) && Number(user.tokenVersion) >= 1 ? Number(user.tokenVersion) : 1;
+  if (tokenVersionCache.size > 5000) {
+    tokenVersionCache.delete(tokenVersionCache.keys().next().value);
+  }
+  tokenVersionCache.set(key, { tv, expiresAt: now + TOKEN_VERSION_CACHE_TTL_MS });
+  return tv;
+}
+
+async function verifyLoginPayload(payload) {
+  if (!payload || !payload.userId) return false;
+  if (payload.purpose && payload.purpose !== 'login') return false;
+  const currentTv = await getCurrentUserTokenVersion(payload.userId);
+  if (currentTv === null) return false;
+  const tokenTv = Number.isInteger(Number(payload.tv)) && Number(payload.tv) >= 1 ? Number(payload.tv) : 1;
+  return tokenTv === currentTv;
+}
+
+async function auth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
   if (!token) return res.status(401).json({ message: '未登录' });
@@ -184,6 +223,10 @@ function auth(req, res, next) {
     // 升级专用 token（purpose='upgrade'）禁止访问业务接口。
     if (payload.purpose && payload.purpose !== 'login') {
       return res.status(401).json({ message: '当前会话不允许访问该资源' });
+    }
+    const valid = await verifyLoginPayload(payload);
+    if (!valid) {
+      return res.status(401).json({ code: 'SESSION_REVOKED', message: '登录会话已失效（可能已修改或重置密码），请重新登录' });
     }
     req.userId = payload.userId;
     next();
@@ -241,8 +284,9 @@ const validateEmail = (raw) => {
 
 // 发主登录 token（30d）和"升级专用"短期 token（15m）分开签：
 // 升级 token 只能调 /api/auth/upgrade-email，不能拿来访问 /api/maps 等业务接口。
-function signLoginToken(userId) {
-  return jwt.sign({ userId, purpose: 'login' }, JWT_SECRET, { expiresIn: '30d' });
+function signLoginToken(userId, tokenVersion = 1) {
+  const tv = Number.isInteger(Number(tokenVersion)) && Number(tokenVersion) >= 1 ? Number(tokenVersion) : 1;
+  return jwt.sign({ userId, purpose: 'login', tv }, JWT_SECRET, { expiresIn: '30d' });
 }
 function signUpgradeToken(userId) {
   return jwt.sign({ userId, purpose: 'upgrade' }, JWT_SECRET, { expiresIn: UPGRADE_TOKEN_TTL });
@@ -515,6 +559,7 @@ registerAuthRoutes(app, {
   validateUsername,
   signLoginToken,
   signUpgradeToken,
+  invalidateTokenVersionCache,
   EMAIL_TOKEN_TTL_MS,
   MAX_AVATAR_LENGTH,
   emailSendGuard,
@@ -527,6 +572,7 @@ const aiService = registerAiRoutes(app, {
   asyncHandler,
   clientKey,
   JWT_SECRET,
+  verifyLoginPayload,
   membership,
   aiUsageStore
 });
@@ -538,6 +584,7 @@ const galleryService = require('./lib/galleryRoutes')(app, {
   readJsonDb,
   writeJsonDb,
   JWT_SECRET,
+  verifyLoginPayload,
   AMAP_WEB_SERVICE_KEY,
   membership
 });

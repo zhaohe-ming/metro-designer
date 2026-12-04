@@ -56,19 +56,23 @@ module.exports = function registerMapRoutes(app, ctx) {
       }
     }
     const origin = galleryService.readOrigin(req.body.gallerySourceToken);
-    const map = await storage.createMap(req.userId, { name, lines, stations, sections, mapSettings, clientDraftId });
+    const copyProOpsFromMapId =
+      typeof req.body.sourcePrivateMapId === 'string' && proOps === undefined
+        ? req.body.sourcePrivateMapId
+        : undefined;
+    const map = await storage.createMap(req.userId, {
+      name,
+      lines,
+      stations,
+      sections,
+      mapSettings,
+      clientDraftId,
+      proOps,
+      copyProOpsFromMapId
+    });
     await galleryService.recordOrigin(map.id, req.userId, origin);
     if (typeof req.body.sourcePrivateMapId === 'string') {
       await galleryService.copyOrigin(req.body.sourcePrivateMapId, map.id, req.userId);
-      if (proOps === undefined) {
-        const sourcePro = await storage.getMapProOps(req.userId, req.body.sourcePrivateMapId);
-        if (sourcePro?.proOps) {
-          await storage.saveMapProOps(req.userId, map.id, sourcePro.proOps);
-        }
-      }
-    }
-    if (proOps && typeof proOps === 'object') {
-      await storage.saveMapProOps(req.userId, map.id, proOps);
     }
     res.json({ map });
   }));
@@ -101,6 +105,7 @@ module.exports = function registerMapRoutes(app, ctx) {
       stations,
       sections,
       mapSettings,
+      proOps,
       expectedRevision,
       expectedUpdatedAt,
       forceOverwrite: Boolean(forceOverwrite)
@@ -114,9 +119,6 @@ module.exports = function registerMapRoutes(app, ctx) {
         message: '云端地图已被另一台设备更新，为避免覆盖另一端编辑，已暂停保存',
         serverMap: result.serverMap
       });
-    }
-    if (proOps && typeof proOps === 'object') {
-      await storage.saveMapProOps(req.userId, result.id, proOps);
     }
     res.json({ map: result });
   }));
@@ -134,8 +136,25 @@ module.exports = function registerMapRoutes(app, ctx) {
   }));
 
   app.put('/api/maps/:id/pro-ops', auth, useWriteLimiter, asyncHandler(async (req, res) => {
-    const saved = await storage.saveMapProOps(req.userId, req.params.id, req.body?.proOps);
-    if (!saved) return res.status(404).json({ message: '地图不存在' });
-    res.json({ ok: true, proOps: saved.proOps, updatedAt: saved.updatedAt });
+    const { proOps, expectedRevision, forceOverwrite } = req.body || {};
+    if (expectedRevision !== undefined && expectedRevision !== null) {
+      const parsed = Number(expectedRevision);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        return res.status(400).json({ message: '版本号格式无效' });
+      }
+    }
+    const saved = await storage.saveMapProOps(req.userId, req.params.id, proOps, {
+      expectedRevision,
+      forceOverwrite: Boolean(forceOverwrite)
+    });
+    if (!saved) return res.status(404).json({ code: 'MAP_NOT_FOUND', message: '地图不存在或已在其他设备被删除' });
+    if (saved.conflict) {
+      return res.status(409).json({
+        code: 'MAP_VERSION_CONFLICT',
+        message: '云端地图已被另一台设备更新，为避免覆盖另一端编辑，已暂停保存',
+        serverMap: saved.serverMap
+      });
+    }
+    res.json({ ok: true, proOps: saved.proOps, updatedAt: saved.updatedAt, revision: saved.revision });
   }));
 };

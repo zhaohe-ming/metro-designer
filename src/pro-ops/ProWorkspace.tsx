@@ -29,6 +29,11 @@ import {
   saveRidershipBaseline,
   solveNetworkRidership
 } from './ridership';
+import {
+  createRidershipWorkerClient,
+  isRidershipWorkerSupported,
+  RidershipWorkerHandle
+} from './ridershipWorkerClient';
 import { buildRidershipReportSvg } from './ridershipExport';
 import {
   getDemandZoneKindLabel,
@@ -522,8 +527,17 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   );
 
   const lastRidershipResultRef = useRef<NetworkRidershipResult | null>(null);
+  const ridershipWorkerRef = useRef<RidershipWorkerHandle | null>(null);
   const [, setRidershipSolveTick] = useState(0);
 
+  useEffect(() => {
+    return () => {
+      ridershipWorkerRef.current?.dispose();
+      ridershipWorkerRef.current = null;
+    };
+  }, []);
+
+  const canUseRidershipWorker = isRidershipWorkerSupported();
   const isLargeRidershipGraph = stations.length >= 120;
   let ridershipResult: NetworkRidershipResult | null = null;
   let isRidershipComputing = false;
@@ -533,32 +547,89 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     if (hit) {
       ridershipResult = hit;
       lastRidershipResultRef.current = hit;
-    } else if (!isLargeRidershipGraph || !lastRidershipResultRef.current) {
-      // 小线网或首次打开尚无旧结果时同步求解并立即入缓存，零二次渲染
+    } else if (!isLargeRidershipGraph || (!canUseRidershipWorker && !lastRidershipResultRef.current)) {
+      // 小线网（<120 站）或无 Worker 环境首次打开时同步求解并立即入缓存
       const solved = solveNetworkRidership(ridershipSolveInputs);
       storeCachedRidership(ridershipSolveInputs, ridershipConfigKey, solved);
       ridershipResult = solved;
       lastRidershipResultRef.current = solved;
     } else {
-      // 大线网切时段 / 拖滑块首次未命中缓存：先保留上帧结果让弹性胶囊 60fps 滑完，再异步求解并入缓存
+      // 大线网（>=120 站，含首次打开无缓存与切时段/调参）：交由 Web Worker 后台求解，保持画布平移缩放与取消操作流畅
       ridershipResult = lastRidershipResultRef.current;
       isRidershipComputing = true;
     }
   }
 
+  const handleCancelRidershipCompute = useCallback(() => {
+    ridershipWorkerRef.current?.cancel();
+    setRidershipOverlayMode('off');
+    setActiveTab('services');
+  }, []);
+
   useEffect(() => {
-    if (!shouldComputeRidership || !isRidershipComputing) return;
-    const timer = window.setTimeout(() => {
-      const hit = lookupCachedRidership(ridershipSolveInputs, ridershipConfigKey);
-      const solved = hit || solveNetworkRidership(ridershipSolveInputs);
-      if (!hit) storeCachedRidership(ridershipSolveInputs, ridershipConfigKey, solved);
+    if (!shouldComputeRidership) {
+      ridershipWorkerRef.current?.cancel();
+      return;
+    }
+    if (!isRidershipComputing) return;
+
+    let cancelled = false;
+    const isInitialSolve = !lastRidershipResultRef.current;
+    const debounceMs = canUseRidershipWorker ? (isInitialSolve ? 0 : 160) : 190;
+
+    const finishWithResult = (solved: NetworkRidershipResult, fromCache: boolean) => {
+      if (cancelled) return;
+      if (!fromCache) storeCachedRidership(ridershipSolveInputs, ridershipConfigKey, solved);
       lastRidershipResultRef.current = solved;
       setRidershipSolveTick((t) => t + 1);
-    }, 190);
-    return () => window.clearTimeout(timer);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const hit = lookupCachedRidership(ridershipSolveInputs, ridershipConfigKey);
+      if (hit) {
+        finishWithResult(hit, true);
+        return;
+      }
+
+      if (canUseRidershipWorker) {
+        try {
+          if (!ridershipWorkerRef.current) {
+            ridershipWorkerRef.current = createRidershipWorkerClient();
+          }
+          const client = ridershipWorkerRef.current;
+          if (client) {
+            client
+              .solve(ridershipSolveInputs)
+              .then((solved) => finishWithResult(solved, false))
+              .catch((err: Error) => {
+                if (cancelled) return;
+                if (err.message === 'RIDERSHIP_CANCELLED' || err.message === 'RIDERSHIP_SUPERSEDED') {
+                  return;
+                }
+                // Worker 异常（如受限环境 CSP 拦截）时优雅降级回主线程求解
+                const fallback = solveNetworkRidership(ridershipSolveInputs);
+                finishWithResult(fallback, false);
+              });
+            return;
+          }
+        } catch {
+          // 降级到主线程兜底求解
+        }
+      }
+
+      const solved = solveNetworkRidership(ridershipSolveInputs);
+      finishWithResult(solved, false);
+    }, debounceMs);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     shouldComputeRidership,
     isRidershipComputing,
+    canUseRidershipWorker,
     ridershipSolveInputs,
     ridershipConfigKey,
     lookupCachedRidership,
@@ -1706,6 +1777,33 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   language={language}
                   onCommitDoc={commitDoc}
                 />
+              )}
+
+              {activeTab === 'ridership' && !ridershipResult && isRidershipComputing && (
+                <div className="pro-card" style={{ padding: '20px 16px', textAlign: 'center' }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>
+                    {isEn ? 'Estimating network ridership in background…' : '正在后台推演全网客流…'}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--color-text-muted, #64748b)',
+                      lineHeight: 1.6,
+                      marginBottom: 14
+                    }}
+                  >
+                    {isEn
+                      ? `Computing passenger assignment for ${stations.length} stations off the main thread. You can keep panning and zooming.`
+                      : `正在后台线程计算 ${stations.length} 座车站的客流分配，期间可继续平移、缩放画布。`}
+                  </div>
+                  <button
+                    type="button"
+                    className="pro-btn pro-btn--sm"
+                    onClick={handleCancelRidershipCompute}
+                  >
+                    {isEn ? 'Cancel' : '取消计算'}
+                  </button>
+                </div>
               )}
 
               {activeTab === 'ridership' && ridershipResult && (

@@ -35,6 +35,7 @@ module.exports = function registerMembershipRoutes(app, ctx) {
         foundingNumber: null,
         adminOverrideTier: null,
         adminOverridePhase: null,
+        pendingInviteCode: m.pendingInviteCode || null,
         limits: m.limits,
         usage: null,
         myReferralCode: null,
@@ -75,6 +76,7 @@ module.exports = function registerMembershipRoutes(app, ctx) {
       foundingNumber: m.foundingNumber,
       adminOverrideTier: m.adminOverrideTier,
       adminOverridePhase: m.adminOverridePhase,
+      pendingInviteCode: m.pendingInviteCode || null,
       limits: m.limits,
       usage: {
         cloudMaps: Array.isArray(maps) ? maps.length : 0,

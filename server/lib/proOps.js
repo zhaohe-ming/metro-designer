@@ -387,7 +387,9 @@ function normalizeProOpsDocument(raw) {
   if (Array.isArray(raw.sharedTrackLinePairs)) {
     raw.sharedTrackLinePairs.slice(0, 300).forEach((rawPair) => {
       if (typeof rawPair !== 'string') return;
-      const parts = rawPair.split('::').map((s) => cleanStr(s, 96));
+      const sep = rawPair.includes('::') ? '::' : rawPair.includes('|') ? '|' : null;
+      if (!sep) return;
+      const parts = rawPair.split(sep).map((s) => cleanStr(s, 96));
       if (parts.length === 2 && parts[0] && parts[1] && parts[0] !== parts[1]) {
         const key = parts[0] < parts[1] ? `${parts[0]}::${parts[1]}` : `${parts[1]}::${parts[0]}`;
         sharedTrackSet.add(key);

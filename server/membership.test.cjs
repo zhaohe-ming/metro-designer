@@ -236,3 +236,37 @@ test('strict beta_free vs beta_founding rules, expired-Pro upgrade, and EARLY_BI
   assert.equal(simEarly.phase, 'early_bird');
   assert.equal(simEarly.earlyBirdActive, true);
 });
+
+test('consumePendingInviteOnVerify retains pendingInviteCode on failure and allows clean retry without losing paid code', async () => {
+  const { service } = createMockEnv('live');
+  const [paid] = await service.generateAdminInvites('u_admin', {
+    kind: 'beta_founding',
+    count: 1,
+    maxUses: 1
+  });
+  await service.setPendingInviteCode('u_user1', paid.code);
+
+  // Temporarily disable code so auto-redemption during email verify fails
+  await service.toggleAdminInvite(paid.code, true);
+  const failedOutcome = await service.consumePendingInviteOnVerify('u_user1');
+  assert.equal(failedOutcome.status, 'failed');
+  assert.equal(failedOutcome.code, paid.code);
+  assert.match(failedOutcome.message, /停用/);
+
+  // pendingInviteCode MUST still be preserved in entitlement & peekPendingInviteStatus
+  const ctxAfterFail = await service.resolveUserContext('u_user1');
+  assert.equal(ctxAfterFail.pendingInviteCode, paid.code);
+  assert.equal(ctxAfterFail.realTier, 'free');
+  const peeked = await service.peekPendingInviteStatus('u_user1');
+  assert.equal(peeked.status, 'failed');
+  assert.equal(peeked.code, paid.code);
+
+  // Re-enable code and retry -> succeeds and clears pendingInviteCode
+  await service.toggleAdminInvite(paid.code, false);
+  const retryOutcome = await service.consumePendingInviteOnVerify('u_user1');
+  assert.equal(retryOutcome.status, 'redeemed');
+  assert.equal(retryOutcome.grantedTier, 'founding');
+  const ctxAfterRetry = await service.resolveUserContext('u_user1');
+  assert.equal(ctxAfterRetry.realTier, 'founding');
+  assert.equal(ctxAfterRetry.pendingInviteCode, null);
+});

@@ -6,11 +6,11 @@ const createStore = require('./galleryStore');
 const { resolveGalleryAdmins } = require('./galleryAccess');
 
 module.exports = function registerGallery(app, ctx) {
-  const { auth, storage, JWT_SECRET, AMAP_WEB_SERVICE_KEY, membership } = ctx;
+  const { auth, storage, JWT_SECRET, AMAP_WEB_SERVICE_KEY, membership, verifyLoginPayload } = ctx;
   const store=createStore(ctx), wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(e=>e.status?res.status(e.status).json({message:e.message,...(e.code?{code:e.code}:{})}):next(e));
-  const optional=(req,res,next)=>{
+  const optional=async (req,res,next)=>{
     const token=(req.headers.authorization||'').replace(/^Bearer /,'');
-    if(token)try{const payload=jwt.verify(token,JWT_SECRET);if(!payload.purpose||payload.purpose==='login')req.userId=payload.userId;}catch{ /* Public browsing remains available after a session expires. */ }
+    if(token){try{const payload=jwt.verify(token,JWT_SECRET);if(!payload.purpose||payload.purpose==='login'){const valid=verifyLoginPayload?await verifyLoginPayload(payload):true;if(valid)req.userId=payload.userId;}}catch{ /* Public browsing remains available after a session expires. */ }}
     next();
   };
   const writeLimit=rateLimit({windowMs:60000,max:40,standardHeaders:true,legacyHeaders:false,message:{message:'操作较频繁，请稍后再试'}});

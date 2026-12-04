@@ -1,14 +1,14 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Avatar,Button,Input,Select,Modal,Alert,Empty,Pagination,Dropdown,Spin,message} from 'antd';
 import {PlusOutlined,SearchOutlined,HeartOutlined,HeartFilled,StarOutlined,StarFilled,ShareAltOutlined,ArrowLeftOutlined,ArrowRightOutlined,MoreOutlined,CheckCircleOutlined,FlagOutlined} from '@ant-design/icons';
-import {api,UserDto} from '../api';
+import {api,InviteRedemptionOutcome,UserDto} from '../api';
 import AuthPanel from '../components/AuthPanel';
 import ElasticCapsuleTabs from '../components/ElasticCapsuleTabs';
 import GalleryMap from './GalleryMap';
 import PublishDialog from './PublishDialog';
 import {gallery,Work,GalleryUser,Report,PrivateMap,getCategoryNames} from './api';
 import './gallery.css';
-type Props={path:string;user:GalleryUser|null;onNavigate:(path:string)=>void;onEditor:()=>void;onAuthenticated:(value:{token:string;user:UserDto})=>void|Promise<void>;onCopy:(data:Awaited<ReturnType<typeof gallery.fork>>)=>Promise<void>;language?:'zh-CN'|'en-US'};
+type Props={path:string;user:GalleryUser|null;onNavigate:(path:string)=>void;onEditor:()=>void;onAuthenticated:(value:{token:string;user:UserDto;inviteRedemption?:InviteRedemptionOutcome})=>void|Promise<void>;onCopy:(data:Awaited<ReturnType<typeof gallery.fork>>)=>Promise<void>;language?:'zh-CN'|'en-US'};
 const status=(work:Work,isEn:boolean)=>work.reviewStatus==='pending'?(isEn?'In review':'审核中'):work.reviewStatus==='returned'?(isEn?'Needs edits':'待修改'):work.visibility==='hidden'?(isEn?'Hidden':'已隐藏'):work.visibility==='public'?(isEn?'Published':'已发布'):(isEn?'Withdrawn':'已撤回');
 // 示例角标：只有架空城市示例标「架空示例」，现实城市 / 规划设想示例统一标「示例作品」
 const exampleBadge=(work:Work,isEn:boolean)=>work.example?(work.category==='fictional'?(isEn?'Fictional example':'架空示例'):(isEn?'Example':'示例作品')):null;

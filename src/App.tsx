@@ -109,7 +109,7 @@ import {
 } from './lib/projectFile';
 import { compressImageDataUrl } from './utils/imageCompress';
 import type { ProOpsDocument } from './pro-ops/types';
-import { createEmptyProOpsDocument } from './pro-ops/types';
+import { createEmptyProOpsDocument, normalizeProOpsDocument } from './pro-ops/types';
 import { getSectionDistanceTable } from './pro-ops/distance';
 import type { ProCanvasBridge, ProUndoBridge } from './pro-ops/ProWorkspace';
 import type { MembershipModalTab } from './components/MembershipModal';
@@ -745,6 +745,7 @@ const App: React.FC = () => {
   const proOpsRef = useRef<ProOpsDocument | null>(null);
   proOpsRef.current = proOps;
   const proOpsDirtyRef = useRef(false);
+  const proOpsVersionRef = useRef(0);
   const proOpsLoadedMapIdRef = useRef<string | null>(null);
   const [proSiderHost, setProSiderHost] = useState<HTMLDivElement | null>(null);
   const [proStageHost, setProStageHost] = useState<HTMLDivElement | null>(null);
@@ -1404,8 +1405,10 @@ const App: React.FC = () => {
     setGuestInitialViewport(draft.viewport);
     setGuestViewport(draft.viewport);
     setCurrentMap(null);
-    setProOps(draft.proOps || null);
-    proOpsRef.current = draft.proOps || null;
+    const normalizedDraftProOps = normalizeProOpsDocument(draft.proOps) || null;
+    setProOps(normalizedDraftProOps);
+    proOpsRef.current = normalizedDraftProOps;
+    proOpsVersionRef.current += 1;
     proOpsDirtyRef.current = false;
     proOpsLoadedMapIdRef.current = null;
     resetHistory();
@@ -1515,8 +1518,22 @@ const App: React.FC = () => {
   };
 
   // AuthPanel 走完整的登录 / 注册 / 验证 / 重置流程后，统一通过 onAuthenticated 回调
-  // 交付 { token, user } —— 我们只关心持久化和切到工作台。
-  const handleAuthenticated = async ({ token, user }: { token: string; user: UserProfile }) => {
+  // 交付 { token, user, inviteRedemption? } —— 分别确认邮箱验证与会员权益到账状态。
+  const handleAuthenticated = async ({
+    token,
+    user,
+    inviteRedemption
+  }: {
+    token: string;
+    user: UserProfile;
+    inviteRedemption?: {
+      status: 'none' | 'redeemed' | 'failed';
+      code?: string;
+      grantedTier?: string;
+      description?: string;
+      message?: string;
+    };
+  }) => {
     await guestRestorePromiseRef.current;
     saveAuthSession(token, user);
     setAuthBooting(false);
@@ -1550,7 +1567,21 @@ const App: React.FC = () => {
           if (mapOpeningRequestRef.current === openingRequest) setIsMapOpening(false);
         });
     }
-    message.success('登录成功');
+    if (inviteRedemption?.status === 'redeemed') {
+      message.success({
+        duration: 6,
+        content: `邮箱已验证，会员权益已到账（${inviteRedemption.description || (inviteRedemption.grantedTier === 'founding' ? 'Founding 创始买断版' : 'Pro 会员')}）`
+      });
+    } else if (inviteRedemption?.status === 'failed') {
+      message.warning({
+        duration: 9,
+        content: `邮箱已验证并登录，但兑换码 ${inviteRedemption.code || ''} 尚未核销到账：${inviteRedemption.message || '请点击重试'}`
+      });
+      setMembershipModalTab('invite');
+      setMembershipModalOpen(true);
+    } else {
+      message.success('登录成功');
+    }
   };
 
   const handleLogout = () => {
@@ -1601,7 +1632,7 @@ const App: React.FC = () => {
       // (跨 session 也用 localStorage 兜底，所以 readLabelDensity 也能 fallback)
       const stickyLabelDensity = mapSettingsRef.current.labelDensity || readLabelDensity();
       const stickyHideWaypoints = Boolean(mapSettingsRef.current.hideWaypoints ?? readHideWaypoints());
-      if (guestDraftIdRef.current) {
+      if (guestDraftIdRef.current || !userProfile) {
         guestReadFailedRef.current = false;
         const draft = createGuestDraft(true);
         draft.mapSettings.labelDensity = stickyLabelDensity;
@@ -1617,6 +1648,7 @@ const App: React.FC = () => {
       setMapName('');
       setProOps(null);
       proOpsRef.current = null;
+      proOpsVersionRef.current += 1;
       proOpsDirtyRef.current = false;
       proOpsLoadedMapIdRef.current = null;
       setWorkspaceMode('studio');
@@ -1721,6 +1753,7 @@ const App: React.FC = () => {
   // 不再让用户粘 URL（那个字段对普通用户难以理解，且已通过 handleProfileAvatarUpload 自带压缩上传链路）。
   const handleUpdateProfile = async (values: {
     username: string;
+    currentPassword?: string;
     password?: string;
     confirm?: string;
   }) => {
@@ -1729,16 +1762,32 @@ const App: React.FC = () => {
     try {
       const nextPassword =
         values.password && values.confirm && values.password === values.confirm ? values.password : undefined;
+      if (nextPassword && !values.currentPassword) {
+        message.warning(language === 'en-US' ? 'Please enter your current password first' : '修改密码前请输入当前密码验证身份');
+        return;
+      }
       const payload = {
         username: values.username || userProfile?.username,
-        password: nextPassword
+        ...(nextPassword ? { password: nextPassword, currentPassword: values.currentPassword } : {})
       };
 
-      const { user } = await api.updateMe(payload);
-      touchAuthSessionUser(user);
+      const { user, token } = await api.updateMe(payload);
+      if (token) {
+        saveAuthSession(token, user);
+      } else {
+        touchAuthSessionUser(user);
+      }
       setUserProfile({ ...user, avatar: user.avatar || undefined, password: '' });
       setProfileVisible(false);
-      message.success('个人信息已更新');
+      message.success(
+        nextPassword
+          ? language === 'en-US'
+            ? 'Password updated. Other signed-in devices have been signed out.'
+            : '密码已更新，其他设备上的旧登录会话已自动失效'
+          : language === 'en-US'
+            ? 'Profile updated'
+            : '个人信息已更新'
+      );
     } catch (error: any) {
       message.error(error.message || '更新失败');
     }
@@ -1825,8 +1874,10 @@ const App: React.FC = () => {
     setMapName(project.name);
     setGuestInitialViewport(project.viewport);
     setGuestViewport(project.viewport);
-    setProOps(project.proOps || null);
-    proOpsRef.current = project.proOps || null;
+    const normalizedProOps = normalizeProOpsDocument(project.proOps) || null;
+    setProOps(normalizedProOps);
+    proOpsRef.current = normalizedProOps;
+    proOpsVersionRef.current += 1;
     proOpsDirtyRef.current = false;
     proOpsLoadedMapIdRef.current = null;
     resetHistory();
@@ -2072,6 +2123,7 @@ const App: React.FC = () => {
       sectionCount: sections.length
     };
     try {
+      const submittedProOpsVersion = proOpsVersionRef.current;
       const atomicProOps =
         (proOpsDirtyRef.current || !shouldUpdateExisting) && proOpsRef.current ? proOpsRef.current : undefined;
       const { map } = shouldUpdateExisting && targetMapId
@@ -2095,7 +2147,9 @@ const App: React.FC = () => {
             ...(atomicProOps ? { proOps: atomicProOps } : {})
           });
       if (atomicProOps) {
-        proOpsDirtyRef.current = false;
+        if (proOpsVersionRef.current === submittedProOpsVersion) {
+          proOpsDirtyRef.current = false;
+        }
         proOpsLoadedMapIdRef.current = map.id;
       }
       if (getToken() !== requestToken) {
@@ -2340,9 +2394,10 @@ const App: React.FC = () => {
     setRemoteUpdateNotice(null);
     lastRemoteCheckRef.current = Date.now();
     setMapName(map.name);
-    const initialProOps = map.proOps && typeof map.proOps === 'object' ? (map.proOps as ProOpsDocument) : null;
+    const initialProOps = normalizeProOpsDocument(map.proOps) || null;
     setProOps(initialProOps);
     proOpsRef.current = initialProOps;
+    proOpsVersionRef.current += 1;
     proOpsDirtyRef.current = false;
     proOpsLoadedMapIdRef.current = initialProOps && map.id ? map.id : null;
     resetHistory();
@@ -2990,8 +3045,10 @@ const App: React.FC = () => {
         if (cancelled || currentMapRef.current?.id !== mapId) return;
         proOpsLoadedMapIdRef.current = mapId;
         if (res.proOps && !proOpsDirtyRef.current) {
-          proOpsRef.current = res.proOps;
-          setProOps(res.proOps);
+          const normalized = normalizeProOpsDocument(res.proOps) || null;
+          proOpsRef.current = normalized;
+          proOpsVersionRef.current += 1;
+          setProOps(normalized);
         }
       })
       .catch(() => {
@@ -3006,6 +3063,7 @@ const App: React.FC = () => {
     (nextProOps: ProOpsDocument) => {
       documentSessionRef.current.edit();
       proOpsRef.current = nextProOps;
+      proOpsVersionRef.current += 1;
       proOpsDirtyRef.current = true;
       setProOps(nextProOps);
       markDirty();
@@ -3501,7 +3559,7 @@ const App: React.FC = () => {
     ...guestBackupMenuItems,
     { type: 'divider' as const },
     { key: 'return-login', icon: <LogoutOutlined />, label: language === 'en-US' ? 'Welcome page' : '返回欢迎页', onClick: () => {
-      void persistGuestDraft(); guestPreviewRequestedRef.current = false; setGuestSession(false); setPreviewMode(false); if (!/^\/(gallery|works)(\/|$)/.test(window.location.pathname)) window.history.replaceState({}, '', '/');
+      void persistGuestDraft(); guestPreviewRequestedRef.current = false; localProjectRef.current = null; setLocalProject(null); setGuestSession(false); setPreviewMode(false); if (!/^\/(gallery|works)(\/|$)/.test(window.location.pathname)) window.history.replaceState({}, '', '/');
     } }
   ];
 
@@ -3598,7 +3656,7 @@ const App: React.FC = () => {
     [resolvedInterfaceTheme]
   );
 
-  const returnToEditor = () => {navigatePublic('/');if (!isSignedInView && !previewMode) guestRestorePromiseRef.current = startGuestPreview();};
+  const returnToEditor = () => {navigatePublic('/');if (!isSignedInView && !previewMode && !localProject) guestRestorePromiseRef.current = startGuestPreview();};
   const copyPublicWork = async (data: Awaited<ReturnType<typeof gallery.fork>>) => {
     if (dirty || (!userProfile && stations.length > 0)) {
       const confirmed = await new Promise<boolean>(resolve => Modal.confirm({title:'在工作台打开副本？',content:userProfile?'当前未保存的修改将被替换，请先确认已保存。':'副本将替换当前本机草稿。',okText:'打开副本',cancelText:'取消',onOk:()=>resolve(true),onCancel:()=>resolve(false)}));
@@ -3649,7 +3707,7 @@ const App: React.FC = () => {
     </React.Suspense>
   </AntdApp></ConfigProvider>;
 
-  if (!isSignedInView && !previewMode) {
+  if (!isSignedInView && !previewMode && !localProject) {
     return (
       <ConfigProvider theme={antdThemeConfig}>
         <AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
@@ -3706,7 +3764,7 @@ const App: React.FC = () => {
               ? '登录后即可使用自然语言驱动 AI 规划与修改线网。'
               : authAction === 'video'
                 ? '预览与配置已保留，登录后即可导出 MP4 视频。'
-                : '登录后自动同步云端地图并解锁全部专业能力。'
+                : '登录后可将作品保存到云端，并在其他设备打开。专业功能以当前账号方案为准。'
         }
         onAuthenticated={handleAuthenticated}
       />
@@ -3790,7 +3848,7 @@ const App: React.FC = () => {
                       label: (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                           <span>{language === 'en-US' ? 'Pro Ops' : '专业运营'}</span>
-                          {proOps && proOps.servicePatterns.length > 0 ? (
+                          {proOps && Array.isArray(proOps.servicePatterns) && proOps.servicePatterns.length > 0 ? (
                             <span
                               className="metro-header-mode-switch__dot"
                               title={
@@ -5214,6 +5272,33 @@ const App: React.FC = () => {
             {/* 修改密码分组 */}
             <div className="metro-profile-section">
               <div className="metro-profile-section__title">{text.profilePasswordSection}</div>
+              <Form.Item
+                label={language === 'en-US' ? 'Current password' : '当前密码'}
+                name="currentPassword"
+                dependencies={['password']}
+                rules={[
+                  ({ getFieldValue }) => ({
+                    validator(_, value) {
+                      const nextPwd = getFieldValue('password');
+                      if (!nextPwd || (typeof value === 'string' && value.length > 0)) {
+                        return Promise.resolve();
+                      }
+                      return Promise.reject(
+                        new Error(
+                          language === 'en-US'
+                            ? 'Please enter your current password to set a new password'
+                            : '修改密码前请输入当前密码验证身份'
+                        )
+                      );
+                    }
+                  })
+                ]}
+              >
+                <Input.Password
+                  placeholder={language === 'en-US' ? 'Required when changing password' : '仅修改密码时必填'}
+                  autoComplete="current-password"
+                />
+              </Form.Item>
               <Form.Item
                 label={text.profileNewPassword}
                 name="password"

@@ -8,7 +8,11 @@ import {
   normalizeMapSettings,
   normalizeSections
 } from '../types';
-import type { ProOpsDocument } from '../pro-ops/types';
+import {
+  hasMeaningfulProOps,
+  normalizeProOpsDocument,
+  type ProOpsDocument
+} from '../pro-ops/types';
 
 export const METRO_PROJECT_FORMAT = 'transitcanvas-project';
 export const METRO_PROJECT_EXT = '.metro';
@@ -57,18 +61,9 @@ export function sanitizeProjectFilename(name: string): string {
   return safe.length > 80 ? safe.slice(0, 80).trim() : safe;
 }
 
-function isNonEmptyProOpsPayload(raw?: ProOpsDocument | null): raw is ProOpsDocument {
-  if (!raw || typeof raw !== 'object') return false;
-  return (
-    (Array.isArray(raw.servicePatterns) && raw.servicePatterns.length > 0) ||
-    (Array.isArray(raw.trackConnections) && raw.trackConnections.length > 0) ||
-    (Array.isArray(raw.sharedTrackLinePairs) && raw.sharedTrackLinePairs.length > 0) ||
-    (Boolean(raw.lineSpecs) && Object.keys(raw.lineSpecs).length > 0) ||
-    (Boolean(raw.stationProfiles) && Object.keys(raw.stationProfiles).length > 0) ||
-    (Boolean(raw.sectionOverrides) && Object.keys(raw.sectionOverrides).length > 0) ||
-    (typeof raw.scaleConfig?.metersPerUnit === 'number' && Math.abs(raw.scaleConfig.metersPerUnit - 25) > 1e-3) ||
-    raw.scaleConfig?.useGeoDistanceWhenAvailable === false
-  );
+function normalizeMeaningfulProOps(raw?: unknown): ProOpsDocument | undefined {
+  const normalized = normalizeProOpsDocument(raw);
+  return hasMeaningfulProOps(normalized) ? normalized : undefined;
 }
 
 export function serializeMetroProject(input: {
@@ -81,6 +76,7 @@ export function serializeMetroProject(input: {
   viewport?: MetroProjectViewport;
   proOps?: ProOpsDocument | null;
 }): string {
+  const normalizedProOps = normalizeMeaningfulProOps(input.proOps);
   const payload: MetroProjectData = {
     format: METRO_PROJECT_FORMAT,
     version: 1,
@@ -107,7 +103,7 @@ export function serializeMetroProject(input: {
           }
         }
       : {}),
-    ...(isNonEmptyProOpsPayload(input.proOps) ? { proOps: input.proOps } : {})
+    ...(normalizedProOps ? { proOps: normalizedProOps } : {})
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -236,10 +232,7 @@ export function parseMetroProjectJson(rawText: string, fallbackFilename = ''): M
       ? source.currentLineId
       : lines[0]?.id || null;
 
-  const rawProOps =
-    source.proOps && typeof source.proOps === 'object' && !Array.isArray(source.proOps)
-      ? (source.proOps as ProOpsDocument)
-      : undefined;
+  const normalizedProOps = normalizeMeaningfulProOps(source.proOps);
 
   return {
     format: METRO_PROJECT_FORMAT,
@@ -252,6 +245,6 @@ export function parseMetroProjectJson(rawText: string, fallbackFilename = ''): M
     mapSettings,
     currentLineId,
     ...(viewport ? { viewport } : {}),
-    ...(isNonEmptyProOpsPayload(rawProOps) ? { proOps: rawProOps } : {})
+    ...(normalizedProOps ? { proOps: normalizedProOps } : {})
   };
 }

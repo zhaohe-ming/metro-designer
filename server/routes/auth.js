@@ -25,6 +25,7 @@ module.exports = function registerAuthRoutes(app, ctx) {
     validateUsername,
     signLoginToken,
     signUpgradeToken,
+    invalidateTokenVersionCache,
     EMAIL_TOKEN_TTL_MS,
     MAX_AVATAR_LENGTH,
     emailSendGuard,
@@ -162,7 +163,7 @@ module.exports = function registerAuthRoutes(app, ctx) {
       });
     }
     // 正常登录
-    res.json({ status: 'ok', token: signLoginToken(user.id), user: sanitizeUser(user) });
+    res.json({ status: 'ok', token: signLoginToken(user.id, user.tokenVersion), user: sanitizeUser(user) });
   }));
 
   // 升级邮箱：用 login 返回的 upgradeToken 来调，绑定 + 发验证邮件
@@ -213,11 +214,17 @@ module.exports = function registerAuthRoutes(app, ctx) {
     const user = await storage.findUserById(consumed.userId);
     if (!user) return res.status(404).json({ message: '用户不存在' });
     await storage.updateUser(user.id, { emailVerified: true });
+    let inviteRedemption = { status: 'none' };
     if (membership) {
-      await membership.consumePendingInviteOnVerify(user.id);
+      inviteRedemption = (await membership.consumePendingInviteOnVerify(user.id)) || { status: 'none' };
     }
     const updated = await storage.findUserById(user.id);
-    res.json({ status: 'ok', token: signLoginToken(user.id), user: sanitizeUser(updated) });
+    res.json({
+      status: 'ok',
+      token: signLoginToken(user.id, updated?.tokenVersion ?? user.tokenVersion),
+      user: sanitizeUser(updated),
+      inviteRedemption
+    });
   }));
 
   // 重发验证邮件：用 email 查用户。无论是否存在都返回 200，避免枚举攻击。
@@ -274,7 +281,15 @@ module.exports = function registerAuthRoutes(app, ctx) {
 
     // 已验证：消费 poll token（一次性签出主 JWT 后就失效），回给前端
     await storage.consumeEmailToken(rawPollKey, 'poll');
-    res.json({ status: 'ok', token: signLoginToken(user.id), user: sanitizeUser(user) });
+    const inviteRedemption = membership?.peekPendingInviteStatus
+      ? await membership.peekPendingInviteStatus(user.id)
+      : { status: 'none' };
+    res.json({
+      status: 'ok',
+      token: signLoginToken(user.id, user.tokenVersion),
+      user: sanitizeUser(user),
+      inviteRedemption
+    });
   }));
 
   // 忘记密码：发 reset 邮件。无论邮箱是否存在，统一回 200。
@@ -294,7 +309,7 @@ module.exports = function registerAuthRoutes(app, ctx) {
     res.json({ status: 'reset_sent', email: emailCheck.value });
   }));
 
-  // 重置密码：消费 reset token，更新密码，回登录 JWT
+  // 重置密码：消费 reset token，更新密码并轮换会话版本（吊销所有旧设备会话），回新登录 JWT
   app.post('/api/auth/reset-password', authLimiter, asyncHandler(async (req, res) => {
     const rawToken = String(req.body?.token || '').trim();
     if (!rawToken) return res.status(400).json({ message: '缺少重置令牌' });
@@ -306,19 +321,23 @@ module.exports = function registerAuthRoutes(app, ctx) {
       return res.status(400).json({ message: '重置链接无效或已过期，请重新申请' });
     }
     const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
-    await storage.updateUser(consumed.userId, { passwordHash });
-    const updated = await storage.findUserById(consumed.userId);
-    res.json({ status: 'ok', token: signLoginToken(consumed.userId), user: sanitizeUser(updated) });
+    const updated = await storage.updateUser(consumed.userId, { passwordHash, bumpTokenVersion: true });
+    invalidateTokenVersionCache?.(consumed.userId);
+    res.json({
+      status: 'ok',
+      token: signLoginToken(consumed.userId, updated?.tokenVersion),
+      user: sanitizeUser(updated)
+    });
   }));
 
   app.get('/api/me', auth, asyncHandler(async (req, res) => {
     const user = await storage.findUserById(req.userId);
     if (!user) return res.status(404).json({ message: '用户不存在' });
-    res.json({ user: sanitizeUser(user), token: signLoginToken(user.id) });
+    res.json({ user: sanitizeUser(user), token: signLoginToken(user.id, user.tokenVersion) });
   }));
 
   app.put('/api/me', auth, meLimiter, asyncHandler(async (req, res) => {
-    const { username, avatar, password } = req.body || {};
+    const { username, avatar, password, currentPassword } = req.body || {};
     const user = await storage.findUserById(req.userId);
     if (!user) return res.status(404).json({ message: '用户不存在' });
 
@@ -334,13 +353,31 @@ module.exports = function registerAuthRoutes(app, ctx) {
       }
       updates.avatar = avatar;
     }
+    let passwordChanged = false;
     if (typeof password === 'string' && password.trim()) {
+      if (typeof currentPassword !== 'string' || !currentPassword) {
+        return res.status(400).json({ code: 'CURRENT_PASSWORD_REQUIRED', message: '修改密码需先验证当前密码' });
+      }
+      const curOk = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!curOk) {
+        await escalateViolation('login_fail', clientKey(req), req);
+        return res.status(401).json({ code: 'CURRENT_PASSWORD_INVALID', message: '当前密码错误' });
+      }
       const p = validatePassword(password.trim());
       if (!p.ok) return res.status(400).json({ message: p.message });
       updates.passwordHash = await bcrypt.hash(p.value, 10);
+      updates.bumpTokenVersion = true;
+      passwordChanged = true;
     }
 
     const updatedUser = await storage.updateUser(req.userId, updates);
+    if (passwordChanged) {
+      invalidateTokenVersionCache?.(req.userId);
+      return res.json({
+        user: sanitizeUser(updatedUser),
+        token: signLoginToken(req.userId, updatedUser?.tokenVersion)
+      });
+    }
     res.json({ user: sanitizeUser(updatedUser) });
   }));
 };

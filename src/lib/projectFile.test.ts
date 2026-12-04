@@ -1,4 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import { DEFAULT_MAP_SETTINGS } from '../types';
+import { createEmptyProOpsDocument, DEFAULT_PRO_RIDERSHIP_CONFIG } from '../pro-ops/types';
 import {
   METRO_PROJECT_FORMAT,
   parseMetroProjectJson,
@@ -71,5 +74,90 @@ describe('projectFile serialization & compatibility', () => {
     const junc = parsed.stations.find((s) => s.id === 'j1')!;
     expect(junc.kind).toBe('junction');
     expect(junc.labelPosition).toBe('hidden');
+  });
+
+  test('normalizes legacy bundled Shanghai .metro partial proOps without throwing on header servicePatterns.length', () => {
+    const shanghaiPath = path.resolve(process.cwd(), '上海轨道交通全网_1993-2025.metro');
+    const rawText = fs.readFileSync(shanghaiPath, 'utf8');
+    const parsed = parseMetroProjectJson(rawText, '上海轨道交通全网_1993-2025.metro');
+
+    expect(parsed.proOps).toBeDefined();
+    expect(Array.isArray(parsed.proOps!.servicePatterns)).toBe(true);
+    expect(parsed.proOps!.servicePatterns.length).toBe(0);
+    expect(Object.keys(parsed.proOps!.lineSpecs).length).toBeGreaterThan(0);
+    expect((parsed.proOps!.sharedTrackLinePairs || []).length).toBeGreaterThan(0);
+
+    // Round-trip save -> reopen preserves normalized proOps
+    const reserialized = serializeMetroProject({
+      name: parsed.name,
+      lines: parsed.lines,
+      stations: parsed.stations,
+      sections: parsed.sections,
+      mapSettings: parsed.mapSettings,
+      currentLineId: parsed.currentLineId,
+      viewport: parsed.viewport,
+      proOps: parsed.proOps
+    });
+    const reopened = parseMetroProjectJson(reserialized, '上海轨道交通全网_1993-2025.metro');
+    expect(reopened.proOps).toBeDefined();
+    expect(Array.isArray(reopened.proOps!.servicePatterns)).toBe(true);
+    expect(Object.keys(reopened.proOps!.lineSpecs)).toEqual(Object.keys(parsed.proOps!.lineSpecs));
+    expect(reopened.proOps!.sharedTrackLinePairs).toEqual(parsed.proOps!.sharedTrackLinePairs);
+  });
+
+  test('preserves ridership-only and demand-zone-only proOps edits across .metro save -> reopen', () => {
+    const doc = createEmptyProOpsDocument();
+    doc.ridershipConfig = {
+      ...DEFAULT_PRO_RIDERSHIP_CONFIG,
+      demandZones: [
+        {
+          id: 'dz_1',
+          name: '金融城核',
+          kind: 'employment',
+          x: 320,
+          y: 180,
+          radius: 260,
+          strength: 2.2
+        }
+      ]
+    };
+    const raw = serializeMetroProject({
+      name: '仅改客流需求区',
+      lines: [{ id: 'l1', name: '1号线', color: '#2563eb', stationIds: ['s1', 's2'], sectionIds: ['e1'] }],
+      stations: [
+        { id: 's1', name: '西站', x: 0, y: 0 },
+        { id: 's2', name: '金融城', x: 320, y: 180 }
+      ],
+      sections: [{ id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2' }],
+      mapSettings: DEFAULT_MAP_SETTINGS,
+      proOps: doc
+    });
+    const parsed = parseMetroProjectJson(raw, '仅改客流需求区.metro');
+    expect(parsed.proOps).toBeDefined();
+    expect(parsed.proOps!.ridershipConfig?.demandZones).toHaveLength(1);
+    expect(parsed.proOps!.ridershipConfig?.demandZones?.[0]).toMatchObject({
+      id: 'dz_1',
+      name: '金融城核',
+      kind: 'employment',
+      radius: 260,
+      strength: 2.2
+    });
+
+    // Also verify modifying demandMultiplier alone (without demandZones) preserves proOps
+    const multDoc = createEmptyProOpsDocument();
+    multDoc.ridershipConfig = { ...DEFAULT_PRO_RIDERSHIP_CONFIG, demandMultiplier: 1.6 };
+    const rawMult = serializeMetroProject({
+      name: '仅改客流倍率',
+      lines: [{ id: 'l1', name: '1号线', color: '#2563eb', stationIds: ['s1', 's2'], sectionIds: ['e1'] }],
+      stations: [
+        { id: 's1', name: 'A', x: 0, y: 0 },
+        { id: 's2', name: 'B', x: 100, y: 0 }
+      ],
+      sections: [{ id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2' }],
+      mapSettings: DEFAULT_MAP_SETTINGS,
+      proOps: multDoc
+    });
+    const parsedMult = parseMetroProjectJson(rawMult, '仅改客流倍率.metro');
+    expect(parsedMult.proOps?.ridershipConfig?.demandMultiplier).toBe(1.6);
   });
 });

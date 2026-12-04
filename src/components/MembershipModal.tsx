@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Input, InputNumber, Select, Tag, message } from 'antd';
+import { Alert, Button, Input, InputNumber, Select, Tag, message } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -74,7 +74,10 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab === 'admin' && !membership.isAdmin ? 'plans' : initialTab);
-  }, [open, initialTab, membership.isAdmin]);
+    if (membership.pendingInviteCode && !inviteInput) {
+      setInviteInput(membership.pendingInviteCode);
+    }
+  }, [open, initialTab, membership.isAdmin, membership.pendingInviteCode]);
 
   useEffect(() => {
     if (!open || !membership.isAdmin || activeTab !== 'admin') return;
@@ -400,7 +403,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                       )}
                     </div>
                     <p className="metro-mm-plan-tagline">
-                      适合日常创作与体验完整绘线能力，永久保留云端账号与作品
+                      适合日常创作与体验完整绘线能力，随时可导出本地 .metro 工程
                     </p>
                   </div>
 
@@ -408,10 +411,10 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                     <div className="metro-mm-plan-price">
                       <span className="metro-mm-plan-currency">¥</span>
                       <strong>0</strong>
-                      <span className="metro-mm-plan-unit">/ 永久</span>
+                      <span className="metro-mm-plan-unit">/ 基础版</span>
                     </div>
                     <div className="metro-mm-plan-caption">
-                      凭免费码永久云端登录 · 赠送 {pricing.freeBetaTrialDays} 天完整 Pro 体验
+                      凭免费码开通云端账号 · 赠送 {pricing.freeBetaTrialDays} 天完整 Pro 体验
                     </div>
                   </div>
 
@@ -430,24 +433,24 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                   <div className="metro-mm-plan-divider" />
 
                   <ul className="metro-mm-plan-list">
-                    <li><CheckOutlined /><span>凭免费码激活永久登录，赠送 <strong>{pricing.freeBetaTrialDays} 天 Pro 体验</strong></span></li>
-                    <li><CheckOutlined /><span>到期平滑降为 Free，所有已画作品永久保留可编辑</span></li>
-                    <li><CheckOutlined /><span>全套绘线、6 风格、6 轨型、本地工程与自带 Key 永久免费</span></li>
+                    <li><CheckOutlined /><span>凭免费码激活云端登录，赠送 <strong>{pricing.freeBetaTrialDays} 天 Pro 体验</strong></span></li>
+                    <li><CheckOutlined /><span>到期降回 Free 后，既有云端作品仍可打开编辑与导出 .metro；超出 5 张上限时不可新建云图</span></li>
+                    <li><CheckOutlined /><span>全套绘线、6 风格、6 轨型、本地 .metro 读写与自带 Key 均免费可用</span></li>
                     <li><CheckOutlined /><span>Free 配额：5 张云图 · 2× PNG · 720P 视频 · 2 条交路</span></li>
-                    <li><CheckOutlined /><span>过期后在早鸟截止前，随时可凭付费码 ¥{pricing.earlyBirdFoundingCny} 买断</span></li>
+                    <li><CheckOutlined /><span>过期后在早鸟截止前，随时可凭付费码 ¥{pricing.earlyBirdFoundingCny} 买断 Founding</span></li>
                   </ul>
                 </div>
 
                 <div className={`metro-mm-plan-card is-founding is-featured${membership.effectiveTier === 'founding' ? ' is-current' : ''}`}>
                   <div className="metro-mm-plan-top">
                     <div className="metro-mm-plan-title-row">
-                      <h4>Founding 永久买断</h4>
+                      <h4>Founding 创始买断</h4>
                       <span className="metro-mm-plan-badge is-emerald">
                         {membership.effectiveTier === 'founding' ? '当前方案' : `推荐 · ${pricing.earlyBirdDiscountLabel}`}
                       </span>
                     </div>
                     <p className="metro-mm-plan-tagline">
-                      一次付费终身解锁全部专业导出、客流运营与三端同步权益
+                      一次激活无需续费，解锁完整专业导出、客流运营与多端云端同步
                     </p>
                   </div>
 
@@ -459,18 +462,18 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                       <span className="metro-mm-plan-discount">立省 ¥{pricing.regularFoundingCny - pricing.earlyBirdFoundingCny}</span>
                     </div>
                     <div className="metro-mm-plan-caption">
-                      早鸟一次性买断 · 比正式年卡（¥{pricing.yearlyProCny}/年）再省 ¥{pricing.yearlyProCny - pricing.earlyBirdFoundingCny}
+                      早鸟一次性激活 · 比正式年卡（¥{pricing.yearlyProCny}/年）再省 ¥{pricing.yearlyProCny - pricing.earlyBirdFoundingCny}
                     </div>
                   </div>
 
                   <div className="metro-mm-plan-cta">
                     {membership.effectiveTier === 'founding' ? (
                       <Button block size="large" disabled className="metro-mm-plan-cta-owned">
-                        ✓ 已永久解锁 Founding 创始版
+                        ✓ 已激活 Founding 创始席位
                       </Button>
                     ) : (
                       <Button type="primary" block size="large" onClick={() => setActiveTab('invite')}>
-                        凭早鸟付费码 · ¥{pricing.earlyBirdFoundingCny} 永久解锁
+                        凭早鸟付费码 · ¥{pricing.earlyBirdFoundingCny} 激活席位
                       </Button>
                     )}
                   </div>
@@ -478,12 +481,12 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                   <div className="metro-mm-plan-divider" />
 
                   <ul className="metro-mm-plan-list">
-                    <li><CheckOutlined /><span><strong>永久免续费</strong>，一次解锁全部 Pro 专业版与后续迭代功能</span></li>
+                    <li><CheckOutlined /><span><strong>Founding 席位一次激活，无需续费</strong>，包含完整 Pro 专业功能</span></li>
                     <li><CheckOutlined /><span>无水印 <strong>4× PNG、全网 SVG</strong> 与单线站台导视图矢量直出</span></li>
                     <li><CheckOutlined /><span><strong>1080P 60fps</strong> 无水印商用级 MP4 演进视频导出</span></li>
                     <li><CheckOutlined /><span>无限交路运行图 + 完整四阶段客流预测与拥堵诊断</span></li>
-                    <li><CheckOutlined /><span><strong>100 张永久云端地图</strong> · 创始编号徽章 · 三端同步授权</span></li>
-                    <li><CheckOutlined /><span>每日 15 次官方 AI 额度 + 自带 API Key 永久不限次</span></li>
+                    <li><CheckOutlined /><span><strong>当前包含最多 100 张云端地图</strong> · 创始编号徽章 · Web / Win / Android 云端同步（Windows 支持本地离线绘图）</span></li>
+                    <li><CheckOutlined /><span>每日 15 次官方 AI 额度；自有 API Key 不占官方每日额度（需联网并受频率限制）</span></li>
                   </ul>
                 </div>
               </div>
@@ -491,7 +494,8 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
               <div className="metro-mm-future-anchor">
                 <span>
                   正式发布后标准价目：月度订阅 <strong>¥{pricing.monthlyProCny}/月</strong> · 年度订阅{' '}
-                  <strong>¥{pricing.yearlyProCny}/年</strong> · 正式永久买断 <strong>¥{pricing.regularFoundingCny}</strong>
+                  <strong>¥{pricing.yearlyProCny}/年</strong> · 正式买断 <strong>¥{pricing.regularFoundingCny}</strong>
+                  {' · '}若未来云服务调整，会提前通知并支持批量导出本地 .metro 工程。
                 </span>
               </div>
             </>
@@ -513,9 +517,9 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                     <div className="metro-mm-plan-price">
                       <span className="metro-mm-plan-currency">¥</span>
                       <strong>0</strong>
-                      <span className="metro-mm-plan-unit">/ 永久</span>
+                      <span className="metro-mm-plan-unit">/ 免费</span>
                     </div>
-                    <div className="metro-mm-plan-caption">核心绘制与本地工程永久免费</div>
+                    <div className="metro-mm-plan-caption">核心绘制与本地 .metro 工程免费可用</div>
                   </div>
 
                   <div className="metro-mm-plan-cta">
@@ -528,7 +532,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
 
                   <ul className="metro-mm-plan-list">
                     <li><CheckOutlined /><span>全套线网绘制 + 6 风格 + 6 轨型</span></li>
-                    <li><CheckOutlined /><span>本地 .metro 工程无限读写 + 自带 Key</span></li>
+                    <li><CheckOutlined /><span>本地 .metro 工程无限读写 + 自带 Key（需联网）</span></li>
                     <li><CheckOutlined /><span>云端存档 5 张 · 广场公开 3 件</span></li>
                     <li><CheckOutlined /><span>2× PNG（角标）· 720P 30fps 视频</span></li>
                     <li><CheckOutlined /><span>专业运营 2 条交路 · 早高峰客流预览</span></li>
@@ -583,12 +587,12 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                 <div className={`metro-mm-plan-card is-founding${membership.effectiveTier === 'founding' ? ' is-current' : ''}`}>
                   <div className="metro-mm-plan-top">
                     <div className="metro-mm-plan-title-row">
-                      <h4>永久买断版</h4>
+                      <h4>买断版（Founding）</h4>
                       <span className="metro-mm-plan-badge is-amber">
-                        {membership.effectiveTier === 'founding' ? '当前方案' : '终身授权'}
+                        {membership.effectiveTier === 'founding' ? '当前方案' : '一次激活'}
                       </span>
                     </div>
-                    <p className="metro-mm-plan-tagline">拒绝月度续费，一次买断永久拥有全端权益</p>
+                    <p className="metro-mm-plan-tagline">Founding 席位一次激活，无需续费</p>
                   </div>
 
                   <div className="metro-mm-plan-price-block">
@@ -607,18 +611,17 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                       disabled={membership.effectiveTier === 'founding'}
                       onClick={() => setActiveTab('invite')}
                     >
-                      {membership.effectiveTier === 'founding' ? '✓ 已永久解锁买断版' : '使用买断码激活'}
+                      {membership.effectiveTier === 'founding' ? '✓ 已激活 Founding 席位' : '使用买断码激活'}
                     </Button>
                   </div>
 
                   <div className="metro-mm-plan-divider" />
 
                   <ul className="metro-mm-plan-list">
-                    <li><CheckOutlined /><span><strong>一次付费，永久拥有 Pro 全功能</strong></span></li>
-                    <li><CheckOutlined /><span><strong>100 张永久云端地图</strong> + 专属徽章</span></li>
-                    <li><CheckOutlined /><span>Web / Win 桌面 / Android 全端同步</span></li>
-                    <li><CheckOutlined /><span>桌面端离线授权（最多 3 台设备）</span></li>
-                    <li><CheckOutlined /><span>官方 AI 每日 15 次 + 自带 Key 无限用</span></li>
+                    <li><CheckOutlined /><span><strong>一次激活无需续费</strong>，包含 Pro 全部专业功能</span></li>
+                    <li><CheckOutlined /><span><strong>当前包含最多 100 张云端地图</strong> + 创始徽章</span></li>
+                    <li><CheckOutlined /><span>Web / Windows / Android 云端同步（Windows 客户端另支持本地 .metro 离线绘图）</span></li>
+                    <li><CheckOutlined /><span>每日 15 次官方 AI 额度；自有 Key 不占官方每日额度</span></li>
                   </ul>
                 </div>
               </div>
@@ -627,7 +630,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                 <span>
                   {membership.graceActive
                     ? '早鸟已截止，已购早鸟付费码仍可在 7 天宽限期内于「邀请码 / 付费码」页完成核销。'
-                    : '如持有高校课程码、活动码或买断码，可点击上方按钮或切换至「邀请码 / 付费码」页直接激活。'}
+                    : '如持有高校课程码、活动码或买断码，可点击上方按钮或切换至「邀请码 / 付费码」页直接激活。降级或超额时既有作品仍可打开编辑并导出本地 .metro 文件。'}
                 </span>
               </div>
             </>
@@ -637,6 +640,19 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
 
       {activeTab === 'invite' ? (
         <div className="metro-mm-section">
+          {membership.pendingInviteCode ? (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={isEn ? 'Pending invite code not redeemed yet' : '有一枚待核销的兑换码尚未到账'}
+              description={
+                isEn
+                  ? `Your email is verified, but code ${membership.pendingInviteCode} failed to redeem automatically. Click "Redeem now" below to retry.`
+                  : `你的邮箱已完成验证，但注册时填写的兑换码 ${membership.pendingInviteCode} 上次未能自动核销。已为你自动填入下方输入框，请点击「立即兑换」重试。`
+              }
+            />
+          ) : null}
           <div className="metro-mm-box">
             <h4 className="metro-mm-box-title">核销内测免费码 / 早鸟付费买断码</h4>
             <p className="metro-mm-box-desc">

@@ -719,16 +719,37 @@ export function createEmptyProOpsDocument(): ProOpsDocument {
 }
 
 export function hasMeaningfulProOps(doc?: ProOpsDocument | null): boolean {
-  if (!doc) return false;
+  if (!doc || typeof doc !== 'object') return false;
+  const tt = doc.timetableConfig;
+  const hasCustomTimetable = Boolean(
+    tt &&
+      (tt.windowStartMin !== DEFAULT_PRO_TIMETABLE_CONFIG.windowStartMin ||
+        tt.windowDurationMin !== DEFAULT_PRO_TIMETABLE_CONFIG.windowDurationMin ||
+        tt.defaultMinHeadwaySec !== DEFAULT_PRO_TIMETABLE_CONFIG.defaultMinHeadwaySec)
+  );
+  const rc = doc.ridershipConfig;
+  const hasCustomRidership = Boolean(
+    rc &&
+      (rc.scenario !== DEFAULT_PRO_RIDERSHIP_CONFIG.scenario ||
+        Math.abs((rc.demandMultiplier ?? DEFAULT_PRO_RIDERSHIP_CONFIG.demandMultiplier) - DEFAULT_PRO_RIDERSHIP_CONFIG.demandMultiplier) > 1e-3 ||
+        Math.abs((rc.transferPenaltyMin ?? DEFAULT_PRO_RIDERSHIP_CONFIG.transferPenaltyMin) - DEFAULT_PRO_RIDERSHIP_CONFIG.transferPenaltyMin) > 1e-3 ||
+        Math.abs((rc.logitBeta ?? DEFAULT_PRO_RIDERSHIP_CONFIG.logitBeta) - DEFAULT_PRO_RIDERSHIP_CONFIG.logitBeta) > 1e-3 ||
+        Math.abs((rc.peakHourShare ?? DEFAULT_PRO_RIDERSHIP_CONFIG.peakHourShare) - DEFAULT_PRO_RIDERSHIP_CONFIG.peakHourShare) > 1e-4 ||
+        (Array.isArray(rc.demandZones) && rc.demandZones.length > 0))
+  );
+  const mpu = doc.scaleConfig?.metersPerUnit ?? DEFAULT_PRO_SCALE_CONFIG.metersPerUnit;
+  const useGeo = doc.scaleConfig?.useGeoDistanceWhenAvailable ?? DEFAULT_PRO_SCALE_CONFIG.useGeoDistanceWhenAvailable;
   return (
-    doc.servicePatterns.length > 0 ||
-    doc.trackConnections.length > 0 ||
-    (doc.sharedTrackLinePairs?.length || 0) > 0 ||
-    Object.keys(doc.lineSpecs).length > 0 ||
-    Object.keys(doc.stationProfiles).length > 0 ||
-    Object.keys(doc.sectionOverrides).length > 0 ||
-    Math.abs(doc.scaleConfig.metersPerUnit - DEFAULT_PRO_SCALE_CONFIG.metersPerUnit) > 1e-3 ||
-    doc.scaleConfig.useGeoDistanceWhenAvailable !== DEFAULT_PRO_SCALE_CONFIG.useGeoDistanceWhenAvailable
+    (Array.isArray(doc.servicePatterns) && doc.servicePatterns.length > 0) ||
+    (Array.isArray(doc.trackConnections) && doc.trackConnections.length > 0) ||
+    (Array.isArray(doc.sharedTrackLinePairs) && doc.sharedTrackLinePairs.length > 0) ||
+    (Boolean(doc.lineSpecs) && Object.keys(doc.lineSpecs).length > 0) ||
+    (Boolean(doc.stationProfiles) && Object.keys(doc.stationProfiles).length > 0) ||
+    (Boolean(doc.sectionOverrides) && Object.keys(doc.sectionOverrides).length > 0) ||
+    Math.abs(mpu - DEFAULT_PRO_SCALE_CONFIG.metersPerUnit) > 1e-3 ||
+    useGeo !== DEFAULT_PRO_SCALE_CONFIG.useGeoDistanceWhenAvailable ||
+    hasCustomTimetable ||
+    hasCustomRidership
   );
 }
 
@@ -1038,7 +1059,9 @@ export function normalizeProOpsDocument(raw: unknown): ProOpsDocument | undefine
   if (Array.isArray(src.sharedTrackLinePairs)) {
     src.sharedTrackLinePairs.slice(0, 300).forEach((rawPair: unknown) => {
       if (typeof rawPair !== 'string') return;
-      const parts = rawPair.split('::').map((s) => cleanStr(s, 96));
+      const sep = rawPair.includes('::') ? '::' : rawPair.includes('|') ? '|' : null;
+      if (!sep) return;
+      const parts = rawPair.split(sep).map((s) => cleanStr(s, 96));
       if (parts.length === 2 && parts[0] && parts[1] && parts[0] !== parts[1]) {
         sharedTrackSet.add(makeCanonicalLinePairKey(parts[0], parts[1]));
       }

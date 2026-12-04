@@ -9,8 +9,11 @@ import {
   createRidershipBaselineSnapshot,
   getDiffColor,
   getLoadFactorColor,
-  solveNetworkRidership
+  hydrateRidershipResult,
+  solveNetworkRidership,
+  solveNetworkRidershipSerializable
 } from './ridership';
+import { createRidershipWorkerClient } from './ridershipWorkerClient';
 import { buildRidershipReportSvg } from './ridershipExport';
 import {
   cloneProOpsDocument,
@@ -350,5 +353,79 @@ describe('Pro Ops Ridership Forecast Engine (Phase 1)', () => {
     });
     expect(svgDiff).toContain('A/B Diff');
     expect(svgDiff).toContain('New Sections');
+  });
+
+  test('serializable ridership result hydrates identically and Worker client handles superseding and cancel', async () => {
+    const graph = makeTwoLineGraph();
+    const doc = createEmptyProOpsDocument();
+    const rec = reconcileProOps(graph, doc);
+    const kinMap: Record<string, ServiceKinematicsResult> = {};
+    rec.proOps.servicePatterns.forEach((p) => {
+      kinMap[p.id] = solveServiceKinematics(graph, rec.proOps, p, rec.validations[p.id], false);
+    });
+    const timetable = solveNetworkTimetable({
+      graph,
+      proOps: rec.proOps,
+      validations: rec.validations,
+      kinematicsMap: kinMap,
+      isGeoMode: false
+    });
+    const params = {
+      graph,
+      proOps: rec.proOps,
+      mapSettings: DEFAULT_MAP_SETTINGS,
+      validations: rec.validations,
+      kinematicsMap: kinMap,
+      timetable,
+      isGeoMode: false
+    };
+
+    const direct = solveNetworkRidership(params);
+    const serialized = solveNetworkRidershipSerializable(params);
+    // Ensure pure serializable payload (no functions attached)
+    expect((serialized as any).getStationTopOds).toBeUndefined();
+    expect(serialized.odContext).not.toBeNull();
+    const hydrated = hydrateRidershipResult(serialized);
+    expect(hydrated.summary).toEqual(direct.summary);
+    expect(hydrated.getStationTopOds('s4', 5)).toEqual(direct.getStationTopOds('s4', 5));
+
+    // Mock Worker to verify async solve, race superseding, and cancel/terminate
+    let terminatedCount = 0;
+    const queued: Array<() => void> = [];
+    const mockWorkerFactory = () => {
+      const worker = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        onerror: null as ((ev: ErrorEvent) => void) | null,
+        postMessage(req: { reqId: number; params: typeof params }) {
+          queued.push(() => {
+            const res = solveNetworkRidershipSerializable(req.params);
+            worker.onmessage?.({ data: { reqId: req.reqId, ok: true, result: res } } as MessageEvent);
+          });
+        },
+        terminate() {
+          terminatedCount += 1;
+        }
+      };
+      return worker as unknown as Worker;
+    };
+
+    const client = createRidershipWorkerClient(mockWorkerFactory);
+    expect(client).not.toBeNull();
+
+    // Two overlapping requests: first is superseded, second resolves with hydrated result
+    const p1 = client!.solve(params);
+    const p2 = client!.solve(params);
+    await expect(p1).rejects.toThrow('RIDERSHIP_SUPERSEDED');
+    await Promise.resolve();
+    queued.forEach((fn) => fn());
+    const workerRes = await p2;
+    expect(workerRes.summary).toEqual(direct.summary);
+    expect(workerRes.getStationTopOds('s4', 5)).toEqual(direct.getStationTopOds('s4', 5));
+
+    // Cancellation rejects in-flight solve and terminates the worker immediately
+    const p3 = client!.solve(params);
+    client!.cancel();
+    await expect(p3).rejects.toThrow('RIDERSHIP_CANCELLED');
+    expect(terminatedCount).toBe(1);
   });
 });

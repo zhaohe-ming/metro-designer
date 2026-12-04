@@ -329,6 +329,7 @@ function createAiUsageStore({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb } 
   }
 
   return {
+    ensureSchema,
     getUsed,
     getCachedUsedSync,
     increment,

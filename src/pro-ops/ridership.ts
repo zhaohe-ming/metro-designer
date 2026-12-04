@@ -150,6 +150,31 @@ export interface NetworkRidershipResult {
   getStationTopOds: (stationId: string, limit?: number) => StationOdLink[];
 }
 
+export interface SerializedRidershipOdContext {
+  nodeCount: number;
+  hubCount: number;
+  adjOffsets: Int32Array;
+  adjTo: Int32Array;
+  adjCost: Float64Array;
+  stationIds: string[];
+  stationNames: string[];
+  originWeights: Float64Array;
+  destWeights: Float64Array;
+  transferPenaltyMin: number;
+}
+
+export interface SerializedRidershipResult {
+  config: ProRidershipConfig;
+  summary: NetworkRidershipSummary;
+  sectionFlows: SectionRidershipStat[];
+  sectionFlowMap: Record<string, SectionRidershipStat>;
+  stationFlows: StationRidershipStat[];
+  stationFlowMap: Record<string, StationRidershipStat>;
+  lineFlows: LineRidershipStat[];
+  recommendations: RidershipRecommendation[];
+  odContext: SerializedRidershipOdContext | null;
+}
+
 export interface SolveRidershipParams {
   graph: MapGraph;
   proOps: ProOpsDocument;
@@ -219,13 +244,19 @@ function gravityDeterrence(costMin: number): number {
   return Math.pow(c + 5.0, -0.78) * Math.exp(-0.024 * c);
 }
 
-/** 紧凑二叉最小堆，专用于高密度大网的极速 Dijkstra 求解 */
+/** 紧凑二叉最小堆，专用于高密度大网的零分配 Dijkstra 求解 */
 class MinHeap {
   private nodes: number[] = [];
   private keys: number[] = [];
+  topKey = 0;
 
   get size(): number {
     return this.nodes.length;
+  }
+
+  clear(): void {
+    this.nodes.length = 0;
+    this.keys.length = 0;
   }
 
   push(node: number, key: number): void {
@@ -243,9 +274,9 @@ class MinHeap {
     this.keys[i] = key;
   }
 
-  pop(): [number, number] {
+  popNode(): number {
     const topNode = this.nodes[0];
-    const topKey = this.keys[0];
+    this.topKey = this.keys[0];
     const lastNode = this.nodes.pop()!;
     const lastKey = this.keys.pop()!;
     const len = this.nodes.length;
@@ -269,7 +300,7 @@ class MinHeap {
       this.nodes[i] = lastNode;
       this.keys[i] = lastKey;
     }
-    return [topNode, topKey];
+    return topNode;
   }
 }
 
@@ -844,40 +875,45 @@ function buildTransitHyperGraph(params: {
   };
 }
 
-/** 单源 Dijkstra（仅求广义时间与升序访问序，供 Dial Logit 分配与单站 OD 详情共用） */
-function runSingleOriginDijkstra(
-  hyper: BuiltHyperGraph,
-  originHub: number
-): { dist: Float64Array; order: Int32Array; visitedCount: number } {
-  const { nodeCount, adj } = hyper;
-  const dist = new Float64Array(nodeCount);
+/** 单源 Dijkstra（CSR 扁平数组 + 可复用工作缓冲区，零内存分配） */
+function runSingleOriginDijkstraReuse(
+  adjOffsets: Int32Array,
+  adjTo: Int32Array,
+  adjCost: Float64Array,
+  originHub: number,
+  dist: Float64Array,
+  visited: Uint8Array,
+  order: Int32Array,
+  heap: MinHeap
+): number {
   dist.fill(Infinity);
-  const visited = new Uint8Array(nodeCount);
-  const order = new Int32Array(nodeCount);
+  visited.fill(0);
+  heap.clear();
   let visitedCount = 0;
 
-  const heap = new MinHeap();
   dist[originHub] = 0;
   heap.push(originHub, 0);
 
   while (heap.size > 0) {
-    const [u, d] = heap.pop();
+    const u = heap.popNode();
+    const d = heap.topKey;
     if (visited[u]) continue;
     visited[u] = 1;
     order[visitedCount++] = u;
 
-    const edges = adj[u];
-    for (let i = 0; i < edges.length; i += 1) {
-      const e = edges[i];
-      const nd = d + e.costMin;
-      if (nd < dist[e.to]) {
-        dist[e.to] = nd;
-        heap.push(e.to, nd);
+    const start = adjOffsets[u];
+    const end = adjOffsets[u + 1];
+    for (let idx = start; idx < end; idx += 1) {
+      const to = adjTo[idx];
+      const nd = d + adjCost[idx];
+      if (nd < dist[to]) {
+        dist[to] = nd;
+        heap.push(to, nd);
       }
     }
   }
 
-  return { dist, order, visitedCount };
+  return visitedCount;
 }
 
 /**
@@ -953,10 +989,144 @@ function selectRepresentativeOrigins(
   }));
 }
 
+function packHyperGraphToCsr(hyper: BuiltHyperGraph): {
+  adjOffsets: Int32Array;
+  adjTo: Int32Array;
+  adjCost: Float64Array;
+} {
+  const { nodeCount, adj } = hyper;
+  let totalEdges = 0;
+  for (let u = 0; u < nodeCount; u += 1) {
+    totalEdges += adj[u].length;
+  }
+  const adjOffsets = new Int32Array(nodeCount + 1);
+  const adjTo = new Int32Array(totalEdges);
+  const adjCost = new Float64Array(totalEdges);
+  let cursor = 0;
+  for (let u = 0; u < nodeCount; u += 1) {
+    adjOffsets[u] = cursor;
+    const edges = adj[u];
+    for (let i = 0; i < edges.length; i += 1) {
+      adjTo[cursor] = edges[i].to;
+      adjCost[cursor] = edges[i].costMin;
+      cursor += 1;
+    }
+  }
+  adjOffsets[nodeCount] = cursor;
+  return { adjOffsets, adjTo, adjCost };
+}
+
+function runSingleOriginDijkstraCsr(
+  odContext: SerializedRidershipOdContext,
+  originHub: number
+): Float64Array {
+  const { nodeCount, adjOffsets, adjTo, adjCost } = odContext;
+  const dist = new Float64Array(nodeCount);
+  dist.fill(Infinity);
+  const visited = new Uint8Array(nodeCount);
+  const heap = new MinHeap();
+  dist[originHub] = 0;
+  heap.push(originHub, 0);
+
+  while (heap.size > 0) {
+    const u = heap.popNode();
+    const d = heap.topKey;
+    if (visited[u]) continue;
+    visited[u] = 1;
+    const start = adjOffsets[u];
+    const end = adjOffsets[u + 1];
+    for (let idx = start; idx < end; idx += 1) {
+      const to = adjTo[idx];
+      const nd = d + adjCost[idx];
+      if (nd < dist[to]) {
+        dist[to] = nd;
+        heap.push(to, nd);
+      }
+    }
+  }
+  return dist;
+}
+
 /**
- * 客流预测总求解器（四阶段法 + Dial Logit 多路径分配 + 运能满载率闭环）
+ * 将 Worker 返回的纯数据客流结果在主线程水合为完整 NetworkRidershipResult（含按需单站 <1ms OD 查询）。
  */
-export function solveNetworkRidership(params: SolveRidershipParams): NetworkRidershipResult {
+export function hydrateRidershipResult(serialized: SerializedRidershipResult): NetworkRidershipResult {
+  const { odContext, stationFlowMap } = serialized;
+  if (!odContext) {
+    return {
+      config: serialized.config,
+      summary: serialized.summary,
+      sectionFlows: serialized.sectionFlows,
+      sectionFlowMap: serialized.sectionFlowMap,
+      stationFlows: serialized.stationFlows,
+      stationFlowMap: serialized.stationFlowMap,
+      lineFlows: serialized.lineFlows,
+      recommendations: serialized.recommendations,
+      getStationTopOds: () => []
+    };
+  }
+
+  const stationIdxById = new Map<string, number>(odContext.stationIds.map((id, idx) => [id, idx]));
+  const odCache = new Map<string, StationOdLink[]>();
+
+  const getStationTopOds = (stationId: string, limit = 10): StationOdLink[] => {
+    const cacheKey = `${stationId}::${limit}`;
+    const cached = odCache.get(cacheKey);
+    if (cached) return cached;
+
+    const originHub = stationIdxById.get(stationId);
+    if (originHub === undefined) return [];
+    const dist = runSingleOriginDijkstraCsr(odContext, originHub);
+    const originW = odContext.originWeights[originHub];
+    const rawLinks: Array<{ stIdx: number; rawTrip: number; costMin: number }> = [];
+    let rawSum = 0;
+
+    for (let dHub = 0; dHub < odContext.hubCount; dHub += 1) {
+      if (dHub === originHub) continue;
+      const rawCost = dist[dHub];
+      if (!Number.isFinite(rawCost)) continue;
+      const genCost = Math.max(1.5, rawCost - odContext.transferPenaltyMin);
+      const destW = odContext.destWeights[dHub];
+      if (destW <= 0) continue;
+      const trip = originW * destW * gravityDeterrence(genCost);
+      if (trip <= 1e-9) continue;
+      rawLinks.push({ stIdx: dHub, rawTrip: trip, costMin: genCost });
+      rawSum += trip;
+    }
+
+    rawLinks.sort((a, b) => b.rawTrip - a.rawTrip);
+    const stBoardings = stationFlowMap[stationId]?.boardings || 0;
+    const top = rawLinks.slice(0, limit).map((item) => {
+      const share = rawSum > 0 ? item.rawTrip / rawSum : 0;
+      return {
+        stationId: odContext.stationIds[item.stIdx],
+        stationName: odContext.stationNames[item.stIdx],
+        volume: Math.round(stBoardings * share),
+        share: Math.round(share * 1000) / 1000,
+        travelTimeMin: Math.round(item.costMin * 10) / 10
+      };
+    });
+    odCache.set(cacheKey, top);
+    return top;
+  };
+
+  return {
+    config: serialized.config,
+    summary: serialized.summary,
+    sectionFlows: serialized.sectionFlows,
+    sectionFlowMap: serialized.sectionFlowMap,
+    stationFlows: serialized.stationFlows,
+    stationFlowMap: serialized.stationFlowMap,
+    lineFlows: serialized.lineFlows,
+    recommendations: serialized.recommendations,
+    getStationTopOds
+  };
+}
+
+/**
+ * 客流预测总求解器（返回可跨 Web Worker 零拷贝传输的纯数据结构）。
+ */
+export function solveNetworkRidershipSerializable(params: SolveRidershipParams): SerializedRidershipResult {
   const { graph, proOps, mapSettings, validations, kinematicsMap, timetable, isGeoMode } = params;
   const config = resolveRidershipConfig(proOps);
 
@@ -998,7 +1168,7 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
       stationFlowMap: {},
       lineFlows: [],
       recommendations: [],
-      getStationTopOds: () => []
+      odContext: null
     };
   }
 
@@ -1049,27 +1219,45 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
   let rawTotalTransfers = 0;
 
   const { nodeCount, hubCount, adj } = hyper;
+  const { adjOffsets, adjTo, adjCost } = packHyperGraphToCsr(hyper);
+  const totalHyperEdges = Math.max(1, adjTo.length);
   const beta = config.logitBeta;
+  const dist = new Float64Array(nodeCount);
+  const visited = new Uint8Array(nodeCount);
+  const order = new Int32Array(nodeCount);
+  const heap = new MinHeap();
   const W = new Float64Array(nodeCount);
   const nodeFlow = new Float64Array(nodeCount);
-  // 暂存高效前驱边，避免反向遍历重复搜索
-  const effIncoming: Array<Array<{ from: number; edge: HyperEdge; weight: number }>> = Array.from(
-    { length: nodeCount },
-    () => []
-  );
+  // 零分配前驱边池：每条有向边每轮最多入池一次，彻底消除 180 轮循环内数百万次小对象分配与 GC 停顿
+  const incHead = new Int32Array(nodeCount);
+  incHead.fill(-1);
+  const incNext = new Int32Array(totalHyperEdges);
+  const incFrom = new Int32Array(totalHyperEdges);
+  const incWeight = new Float64Array(totalHyperEdges);
+  const incEdge: HyperEdge[] = new Array(totalHyperEdges);
 
   for (let oIdx = 0; oIdx < origins.length; oIdx += 1) {
     const { stIdx: originHub, scaledOriginWeight } = origins[oIdx];
     if (scaledOriginWeight <= 0) continue;
 
-    const { dist, order, visitedCount } = runSingleOriginDijkstra(hyper, originHub);
+    const visitedCount = runSingleOriginDijkstraReuse(
+      adjOffsets,
+      adjTo,
+      adjCost,
+      originHub,
+      dist,
+      visited,
+      order,
+      heap
+    );
 
     // 清理本轮工作数组（仅清理已访问节点，O(visitedCount)）
+    let incCount = 0;
     for (let k = 0; k < visitedCount; k += 1) {
       const u = order[k];
       W[u] = 0;
       nodeFlow[u] = 0;
-      effIncoming[u].length = 0;
+      incHead[u] = -1;
     }
 
     // 前向计算路径权重 W[v]（Dial STOCH）
@@ -1092,7 +1280,12 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
         if (likelihood < 1e-4) continue;
         const contrib = wu * likelihood;
         W[v] += contrib;
-        effIncoming[v].push({ from: u, edge: e, weight: contrib });
+        const slot = incCount++;
+        incFrom[slot] = u;
+        incWeight[slot] = contrib;
+        incEdge[slot] = e;
+        incNext[slot] = incHead[v];
+        incHead[v] = slot;
       }
     }
 
@@ -1124,13 +1317,12 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
       const wv = W[v];
       if (wv <= 0) continue;
 
-      const inc = effIncoming[v];
-      for (let i = 0; i < inc.length; i += 1) {
-        const item = inc[i];
-        const shareFlow = (f * item.weight) / wv;
-        nodeFlow[item.from] += shareFlow;
+      const invWv = f / wv;
+      for (let slot = incHead[v]; slot !== -1; slot = incNext[slot]) {
+        const shareFlow = invWv * incWeight[slot];
+        nodeFlow[incFrom[slot]] += shareFlow;
 
-        const e = item.edge;
+        const e = incEdge[slot];
         if (e.kind === 'hop' && e.hops) {
           for (let h = 0; h < e.hops.length; h += 1) {
             const hop = e.hops[h];
@@ -1374,48 +1566,17 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
     });
   });
 
-  // 9. 按需单站 OD 期望线查询（带结果缓存，点击任意站 < 1ms 响应）
-  const odCache = new Map<string, StationOdLink[]>();
-  const getStationTopOds = (stationId: string, limit = 10): StationOdLink[] => {
-    const cacheKey = `${stationId}::${limit}`;
-    const cached = odCache.get(cacheKey);
-    if (cached) return cached;
-
-    const originHub = stationIdxById.get(stationId);
-    if (originHub === undefined) return [];
-    const { dist } = runSingleOriginDijkstra(hyper, originHub);
-    const originW = stationWeights[originHub].originWeight;
-    const rawLinks: Array<{ stIdx: number; rawTrip: number; costMin: number }> = [];
-    let rawSum = 0;
-
-    for (let dHub = 0; dHub < hubCount; dHub += 1) {
-      if (dHub === originHub) continue;
-      const rawCost = dist[dHub];
-      if (!Number.isFinite(rawCost)) continue;
-      const genCost = Math.max(1.5, rawCost - config.transferPenaltyMin);
-      const destW = stationWeights[dHub].destWeight;
-      if (destW <= 0) continue;
-      const trip = originW * destW * gravityDeterrence(genCost);
-      if (trip <= 1e-9) continue;
-      rawLinks.push({ stIdx: dHub, rawTrip: trip, costMin: genCost });
-      rawSum += trip;
-    }
-
-    rawLinks.sort((a, b) => b.rawTrip - a.rawTrip);
-    const stBoardings = stationFlowMap[stationId]?.boardings || 0;
-    const top = rawLinks.slice(0, limit).map((item) => {
-      const share = rawSum > 0 ? item.rawTrip / rawSum : 0;
-      return {
-        stationId: realStations[item.stIdx].id,
-        stationName: realStations[item.stIdx].name,
-        volume: Math.round(stBoardings * share),
-        share: Math.round(share * 1000) / 1000,
-        travelTimeMin: Math.round(item.costMin * 10) / 10
-      };
-    });
-    odCache.set(cacheKey, top);
-    return top;
-  };
+  // 9. 复用 CSR 超图供主线程按需单站 <1ms OD 查询（同时支持 Web Worker 零拷贝传输）
+  const originWeights = new Float64Array(hubCount);
+  const destWeights = new Float64Array(hubCount);
+  const stationIds: string[] = new Array(hubCount);
+  const stationNames: string[] = new Array(hubCount);
+  for (let i = 0; i < hubCount; i += 1) {
+    originWeights[i] = stationWeights[i].originWeight;
+    destWeights[i] = stationWeights[i].destWeight;
+    stationIds[i] = realStations[i].id;
+    stationNames[i] = realStations[i].name;
+  }
 
   const peakHourTrips = Math.round(targetHourlyTrips);
   const estimatedDailyTrips = Math.round(targetDailyTripsBase);
@@ -1445,8 +1606,26 @@ export function solveNetworkRidership(params: SolveRidershipParams): NetworkRide
     stationFlowMap,
     lineFlows,
     recommendations,
-    getStationTopOds
+    odContext: {
+      nodeCount: hyper.nodeCount,
+      hubCount,
+      adjOffsets,
+      adjTo,
+      adjCost,
+      stationIds,
+      stationNames,
+      originWeights,
+      destWeights,
+      transferPenaltyMin: config.transferPenaltyMin
+    }
   };
+}
+
+/**
+ * 客流预测总求解器（四阶段法 + Dial Logit 多路径分配 + 运能满载率闭环）
+ */
+export function solveNetworkRidership(params: SolveRidershipParams): NetworkRidershipResult {
+  return hydrateRidershipResult(solveNetworkRidershipSerializable(params));
 }
 
 /** 导出客流预测诊断 CSV（UTF-8 BOM，Excel 直接打开不乱码） */

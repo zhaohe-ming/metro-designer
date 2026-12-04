@@ -370,8 +370,8 @@ const AIApiSettingsModal: React.FC<AIApiSettingsModalProps> = ({
             ) : null}
             <div style={{ fontSize: 12.5, color: 'var(--color-text-muted, #64748b)', lineHeight: 1.6 }}>
               {isEn
-                ? 'Use the free daily quota for casual edits. If you hit peak rate limits, exhaust your quota, or work offline without signing in, switch to "Custom API Key" above for unlimited use.'
-                : '日常轻量体验可直接使用免费额度；若遇到高峰期限流、额度用尽或离线免登录桌面创作，切换到上方「使用自有 API Key」即可无限制使用。'}
+                ? 'Use the free daily quota for casual edits. Custom API Key works without signing in (internet required) and does not consume the platform daily free quota; requests remain subject to site rate limits and your provider quota.'
+                : '日常轻量体验可直接使用免费额度。自有 Key 支持免登录使用，需联网，不占平台每日免费额度；请求仍受本站频率限制和模型服务商配额约束。'}
             </div>
           </div>
         ) : (
@@ -552,12 +552,14 @@ const AIApiSettingsModal: React.FC<AIApiSettingsModalProps> = ({
               <SafetyCertificateOutlined style={{ marginTop: 3, color: '#10b981' }} />
               {isEn ? (
                 <span>
-                  Privacy note: Your API key is <strong>stored locally in this browser/app only</strong>, never saved to
-                  our servers, has no platform daily limits, and works in guest mode.
+                  Privacy note: Your API key is <strong>stored locally in this browser/app only</strong> and is not
+                  saved to our database. For connection tests and AI calls, it is sent over HTTPS via our backend to
+                  reach your chosen provider. It works without signing in (internet required) and does not use the
+                  platform daily free quota, while remaining subject to site rate limits and your provider quota.
                 </span>
               ) : (
                 <span>
-                  隐私安全承诺：你的 API Key <strong>仅保存在本机浏览器/客户端本地存储</strong>，绝不写入服务端数据库，不受平台每日免费次数限制，未登录访客模式也可直接使用。
+                  隐私与传输说明：你的 API Key <strong>仅保存在本机浏览器/客户端本地存储</strong>，不写入本站数据库。连接测试和 AI 调用时，密钥经加密连接发送到本站后端以访问你选择的服务商；免登录可用（需联网），不占平台每日免费额度，仍受本站频率限制与模型服务商配额约束。
                 </span>
               )}
             </div>

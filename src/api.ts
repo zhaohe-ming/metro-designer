@@ -89,12 +89,22 @@ export type RegisterResult = { status: 'verify_sent'; email: string; pollKey: st
 export type VerifySentResult = { status: 'verify_sent'; email: string; pollKey?: string };
 export type ResetSentResult = { status: 'reset_sent'; email: string };
 
+export interface InviteRedemptionOutcome {
+  status: 'none' | 'redeemed' | 'failed';
+  code?: string;
+  grantedTier?: string;
+  grantedDays?: number | null;
+  newExpiresAt?: string | null;
+  description?: string;
+  message?: string;
+}
+
 // 跨设备等待验证的轮询响应。一旦后端见到 user.email_verified === true，
 // 就消费 pollKey 并连同主 JWT 一起回来；前端拿到 ok 后停止轮询当登录处理。
 export type CheckPendingResult =
   | { status: 'pending' }
   | { status: 'expired' }
-  | { status: 'ok'; token: string; user: UserDto };
+  | { status: 'ok'; token: string; user: UserDto; inviteRedemption?: InviteRedemptionOutcome };
 
 // AI 自然语言编辑返回的操作类型。后端用 DeepSeek tool calls 翻译用户意图，
 // 已经过 id / 颜色 / 长度校验，前端直接 apply 即可。
@@ -279,9 +289,9 @@ export const api = {
       payload.upgradeToken
     ),
 
-  // 消费一次性 verify token；服务端响应里带 token + user，前端拿到就当登录成功
+  // 消费一次性 verify token；服务端响应里带 token + user + inviteRedemption，前端区分邮箱已验证与权益核销状态
   verifyEmail: (token: string) =>
-    request<{ status: 'ok'; token: string; user: UserDto }>('/api/auth/verify-email', {
+    request<{ status: 'ok'; token: string; user: UserDto; inviteRedemption?: InviteRedemptionOutcome }>('/api/auth/verify-email', {
       method: 'POST',
       body: JSON.stringify({ token })
     }),
@@ -318,7 +328,12 @@ export const api = {
   testAiKey: (payload: { apiKey: string; baseUrl?: string; model?: string }) =>
     request<{ ok: boolean; model: string; latencyMs: number }>('/api/ai/test-key', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      headers: {
+        'X-Custom-AI-Key': payload.apiKey.trim(),
+        ...(payload.baseUrl?.trim() ? { 'X-Custom-AI-Base-URL': payload.baseUrl.trim() } : {}),
+        ...(payload.model?.trim() ? { 'X-Custom-AI-Model': payload.model.trim() } : {})
+      },
+      body: JSON.stringify({})
     }),
 
   translateStation: (name: string) =>
@@ -413,8 +428,8 @@ export const api = {
   },
 
   me: () => request<{ user: UserDto; token?: string }>('/api/me', {}, 'login'),
-  updateMe: (payload: { username?: string; avatar?: string; password?: string }) =>
-    request<{ user: UserDto }>('/api/me', { method: 'PUT', body: JSON.stringify(payload) }, 'login'),
+  updateMe: (payload: { username?: string; avatar?: string; password?: string; currentPassword?: string }) =>
+    request<{ user: UserDto; token?: string }>('/api/me', { method: 'PUT', body: JSON.stringify(payload) }, 'login'),
   listMaps: () => request<{ maps: MapSummary[] }>('/api/maps', {}, 'login'),
   getMapMeta: (id: string) => request<{ map: MapSummary }>(`/api/maps/${id}/meta`, {}, 'login'),
   getMap: (id: string) => request<{ map: FullMap }>(`/api/maps/${id}`, {}, 'login'),

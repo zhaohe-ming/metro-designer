@@ -233,49 +233,58 @@ test('expectedUpdatedAt fallback detects stale saves and deleted map returns 404
   }
 });
 
-test('PostgreSQL updateMap issues atomic revision guard SQL and maps 0-row update to conflict', async () => {
+test('PostgreSQL updateMap issues atomic transaction with revision guard SQL and maps 0-row update to conflict', async () => {
   const queries = [];
-  const fakePgPool = {
-    async query(sql, params) {
-      queries.push({ sql, params });
-      if (sql.includes('CREATE TABLE')) return { rows: [], rowCount: 0 };
-      if (sql.startsWith('SELECT * FROM maps')) {
-        return {
-          rows: [{
-            id: 'm_pg',
-            user_id: 'u1',
-            name: 'PG地图',
-            lines: [],
-            stations: [],
-            sections: [],
-            map_settings: {},
-            revision: 3,
-            created_at: '2026-12-03T10:00:00.000Z',
-            updated_at: '2026-12-03T10:15:00.000Z'
-          }],
-          rowCount: 1
-        };
-      }
-      if (sql.includes('UPDATE maps')) {
-        // Simulate concurrent writer winning the row lock -> 0 rows updated
-        return { rows: [], rowCount: 0 };
-      }
-      if (sql.includes('jsonb_array_length')) {
-        return {
-          rows: [{
-            id: 'm_pg',
-            name: 'PG地图',
-            created_at: '2026-12-03T10:00:00.000Z',
-            updated_at: '2026-12-03T10:20:00.000Z',
-            revision: 4,
-            line_count: 3,
-            station_count: 28,
-            section_count: 25
-          }],
-          rowCount: 1
-        };
-      }
+  let released = false;
+  const runQuery = async (sql, params) => {
+    queries.push({ sql, params });
+    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
+    if (sql.includes('CREATE TABLE')) return { rows: [], rowCount: 0 };
+    if (sql.startsWith('SELECT * FROM maps')) {
+      return {
+        rows: [{
+          id: 'm_pg',
+          user_id: 'u1',
+          name: 'PG地图',
+          lines: [],
+          stations: [],
+          sections: [],
+          map_settings: {},
+          revision: 3,
+          created_at: '2026-12-03T10:00:00.000Z',
+          updated_at: '2026-12-03T10:15:00.000Z'
+        }],
+        rowCount: 1
+      };
+    }
+    if (sql.includes('UPDATE maps')) {
+      // Simulate concurrent writer winning the row lock -> 0 rows updated
       return { rows: [], rowCount: 0 };
+    }
+    if (sql.includes('jsonb_array_length')) {
+      return {
+        rows: [{
+          id: 'm_pg',
+          name: 'PG地图',
+          created_at: '2026-12-03T10:00:00.000Z',
+          updated_at: '2026-12-03T10:20:00.000Z',
+          revision: 4,
+          line_count: 3,
+          station_count: 28,
+          section_count: 25
+        }],
+        rowCount: 1
+      };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  const fakePgPool = {
+    query: runQuery,
+    async connect() {
+      return {
+        query: runQuery,
+        release() { released = true; }
+      };
     }
   };
   const { storage } = createStorage({
@@ -296,7 +305,122 @@ test('PostgreSQL updateMap issues atomic revision guard SQL and maps 0-row updat
   assert.ok(updateQuery, 'expected atomic UPDATE maps query');
   assert.match(updateQuery.sql, /AND COALESCE\(revision, 1\) = \$9/);
   assert.equal(updateQuery.params[8], 2);
+  assert.ok(queries.some(q => q.sql === 'BEGIN'), 'expected BEGIN');
+  assert.ok(queries.some(q => q.sql === 'ROLLBACK'), 'expected ROLLBACK on conflict');
+  assert.equal(released, true, 'expected client.release()');
   assert.equal(res.conflict, true);
   assert.equal(res.serverMap.revision, 4);
   assert.equal(res.serverMap.stationCount, 28);
+});
+
+test('PostgreSQL updateMap rolls back entire transaction if map_pro_ops write fails', async () => {
+  const queries = [];
+  let released = false;
+  const runQuery = async (sql, params) => {
+    queries.push({ sql, params });
+    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
+    if (sql.includes('CREATE TABLE')) return { rows: [], rowCount: 0 };
+    if (sql.startsWith('SELECT * FROM maps')) {
+      return {
+        rows: [{
+          id: 'm_tx',
+          user_id: 'u1',
+          name: 'TX地图',
+          lines: [],
+          stations: [],
+          sections: [],
+          map_settings: {},
+          revision: 1,
+          created_at: '2026-12-03T10:00:00.000Z',
+          updated_at: '2026-12-03T10:00:00.000Z'
+        }],
+        rowCount: 1
+      };
+    }
+    if (sql.includes('UPDATE maps')) {
+      return {
+        rows: [{
+          id: 'm_tx',
+          name: 'TX地图',
+          created_at: '2026-12-03T10:00:00.000Z',
+          updated_at: '2026-12-03T10:05:00.000Z',
+          revision: 2
+        }],
+        rowCount: 1
+      };
+    }
+    if (sql.includes('INSERT INTO map_pro_ops')) {
+      throw new Error('simulated map_pro_ops write failure');
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  const fakePgPool = {
+    query: runQuery,
+    async connect() {
+      return {
+        query: runQuery,
+        release() { released = true; }
+      };
+    }
+  };
+  const { storage } = createStorage({
+    pgPool: fakePgPool,
+    dataDir: os.tmpdir(),
+    dbPath: path.join(os.tmpdir(), 'unused.json'),
+    violationKeepMs: 3600_000
+  });
+
+  await assert.rejects(
+    storage.updateMap('u1', 'm_tx', {
+      name: 'TX地图',
+      lines: [],
+      stations: [],
+      sections: [],
+      expectedRevision: 1,
+      proOps: { schemaVersion: 1, servicePatterns: [] }
+    }),
+    /simulated map_pro_ops write failure/
+  );
+  assert.ok(queries.some(q => q.sql === 'BEGIN'));
+  assert.ok(queries.some(q => q.sql === 'ROLLBACK'));
+  assert.ok(!queries.some(q => q.sql === 'COMMIT'));
+  assert.equal(released, true);
+});
+
+test('standalone PUT /api/maps/:id/pro-ops enforces expectedRevision and increments map revision', async () => {
+  const { storage, cleanup } = createTempStorage();
+  try {
+    const { invoke } = createFakeApp(storage);
+    const created = await invoke('POST', '/api/maps', {
+      body: { name: '独立运营保存测试', lines: [], stations: [], sections: [] }
+    });
+    const mapId = created.body.map.id;
+    assert.equal(created.body.map.revision, 1);
+
+    // Matching revision succeeds and bumps revision to 2
+    const okRes = await invoke('PUT', '/api/maps/:id/pro-ops', {
+      params: { id: mapId },
+      body: {
+        expectedRevision: 1,
+        proOps: { schemaVersion: 1, scaleConfig: { metersPerUnit: 18 } }
+      }
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.body.revision, 2);
+
+    // Stale revision returns 409 MAP_VERSION_CONFLICT
+    const conflictRes = await invoke('PUT', '/api/maps/:id/pro-ops', {
+      params: { id: mapId },
+      body: {
+        expectedRevision: 1,
+        proOps: { schemaVersion: 1, scaleConfig: { metersPerUnit: 42 } }
+      }
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal(conflictRes.body.code, 'MAP_VERSION_CONFLICT');
+    const savedPro = await storage.getMapProOps('u1', mapId);
+    assert.equal(savedPro.proOps.scaleConfig.metersPerUnit, 18);
+  } finally {
+    cleanup();
+  }
 });

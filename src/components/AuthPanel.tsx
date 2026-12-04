@@ -11,7 +11,7 @@ import {
 import AuthBrandPanel from './AuthBrandPanel';
 import AndroidDownloadLink from './AndroidDownloadLink';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
-import { api, LoginResult, UserDto } from '../api';
+import { api, InviteRedemptionOutcome, LoginResult, UserDto } from '../api';
 import {
   fetchRegistrationPolicy,
   InvitePreviewResult,
@@ -44,7 +44,11 @@ interface AuthPanelProps {
   embedded?: boolean;
   contextHint?: string;
   // 验证邮箱 / 重置密码成功后父组件接管：保存 token + user 并卸载 AuthPanel
-  onAuthenticated: (payload: { token: string; user: UserDto }) => void | Promise<void>;
+  onAuthenticated: (payload: {
+    token: string;
+    user: UserDto;
+    inviteRedemption?: InviteRedemptionOutcome;
+  }) => void | Promise<void>;
 }
 
 const { Title, Text, Paragraph } = Typography;
@@ -109,7 +113,11 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
         if (cancelled) return;
         // 验证成功 → 把 URL 清掉，避免刷新页面重复消费
         window.history.replaceState({}, '', '/');
-        await onAuthenticatedRef.current({ token: result.token, user: result.user });
+        await onAuthenticatedRef.current({
+          token: result.token,
+          user: result.user,
+          inviteRedemption: result.inviteRedemption
+        });
       } catch (e: any) {
         if (cancelled) return;
         setMode('login');
@@ -133,7 +141,11 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
         if (cancelled) return;
         if (result.status === 'ok') {
           window.clearInterval(interval);
-          await onAuthenticatedRef.current({ token: result.token, user: result.user });
+          await onAuthenticatedRef.current({
+            token: result.token,
+            user: result.user,
+            inviteRedemption: result.inviteRedemption
+          });
         } else if (result.status === 'expired') {
           // pollKey 已过期 / 已被消费 → 停止轮询，让用户走"返回登录"手动 path
           window.clearInterval(interval);

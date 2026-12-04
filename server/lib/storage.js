@@ -34,10 +34,11 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
     db.bans = Array.isArray(db.bans) ? db.bans : [];
     db.rate_violations = Array.isArray(db.rate_violations) ? db.rate_violations : [];
     db.email_tokens = Array.isArray(db.email_tokens) ? db.email_tokens : [];
-    // 给老用户补 email / emailVerified 字段，迁移到强制升级路径
+    // 给老用户补 email / emailVerified / tokenVersion 字段，迁移到强制升级路径与会话撤销
     db.users.forEach(u => {
       if (typeof u.email !== 'string') u.email = '';
       if (typeof u.emailVerified !== 'boolean') u.emailVerified = false;
+      u.tokenVersion = normalizeRevision(u.tokenVersion);
     });
     db.seq = db.seq || { user: 1, map: 1 };
     return db;
@@ -83,6 +84,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       username: row.username,
       passwordHash: row.password_hash,
       avatar: row.avatar || '',
+      tokenVersion: normalizeRevision(row.token_version),
       createdAt: toIsoDate(row.created_at)
     };
   }
@@ -150,6 +152,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         -- email 在已设置时唯一；'' 视为未设置（用唯一 partial index 兼容）。
         ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
         -- phone 从必填变可选：新用户走纯邮箱注册，phone 留空字符串。
         ALTER TABLE users ALTER COLUMN phone DROP NOT NULL;
         ALTER TABLE users ALTER COLUMN phone SET DEFAULT '';
@@ -282,6 +285,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         username,
         passwordHash,
         avatar: '',
+        tokenVersion: 1,
         createdAt: now
       };
       db.users.push(user);
@@ -294,19 +298,25 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         await ensurePgSchema();
         const current = await this.findUserById(userId);
         if (!current) return null;
+        const nextTokenVersion = updates.bumpTokenVersion
+          ? normalizeRevision(current.tokenVersion) + 1
+          : updates.tokenVersion !== undefined
+            ? normalizeRevision(updates.tokenVersion)
+            : normalizeRevision(current.tokenVersion);
         const next = {
           username: updates.username ?? current.username,
           avatar: updates.avatar ?? current.avatar,
           passwordHash: updates.passwordHash ?? current.passwordHash,
           email: updates.email !== undefined ? normalizeEmail(updates.email) : (current.email || ''),
-          emailVerified: updates.emailVerified !== undefined ? !!updates.emailVerified : !!current.emailVerified
+          emailVerified: updates.emailVerified !== undefined ? !!updates.emailVerified : !!current.emailVerified,
+          tokenVersion: nextTokenVersion
         };
         const { rows } = await pgPool.query(
           `UPDATE users
-           SET username = $2, avatar = $3, password_hash = $4, email = $5, email_verified = $6
+           SET username = $2, avatar = $3, password_hash = $4, email = $5, email_verified = $6, token_version = $7
            WHERE id = $1
            RETURNING *`,
-          [userId, next.username, next.avatar, next.passwordHash, next.email, next.emailVerified]
+          [userId, next.username, next.avatar, next.passwordHash, next.email, next.emailVerified, next.tokenVersion]
         );
         return rowToUser(rows[0]);
       }
@@ -314,8 +324,13 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       const db = readJsonDb();
       const user = db.users.find(item => item.id === userId);
       if (!user) return null;
-      if (updates.email !== undefined) updates.email = normalizeEmail(updates.email);
-      Object.assign(user, updates);
+      const patch = { ...updates };
+      if (patch.email !== undefined) patch.email = normalizeEmail(patch.email);
+      if (patch.bumpTokenVersion) {
+        patch.tokenVersion = normalizeRevision(user.tokenVersion) + 1;
+        delete patch.bumpTokenVersion;
+      }
+      Object.assign(user, patch);
       writeJsonDb(db);
       return user;
     },
@@ -495,10 +510,14 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         : null;
     },
 
-    async createMap(userId, { name, lines, stations, sections, mapSettings, clientDraftId }) {
+    async createMap(userId, { name, lines, stations, sections, mapSettings, clientDraftId, proOps, copyProOpsFromMapId }) {
       const now = new Date().toISOString();
       const normalizedMapSettings = normalizeMapSettings(mapSettings || DEFAULT_MAP_SETTINGS);
       const mapName = String(name).trim() || '未命名地图';
+      const explicitProOps =
+        proOps && typeof proOps === 'object' && !Array.isArray(proOps)
+          ? normalizeProOpsDocument(proOps)
+          : null;
       // A guest draft has one stable, account-scoped ID across retries and reloads.
       const importId = clientDraftId
         ? `guest_${crypto.createHash('sha256').update(`${userId}:${clientDraftId}`).digest('hex')}`
@@ -507,39 +526,84 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       if (pgPool) {
         await ensurePgSchema();
         const id = importId || generateId();
-        const { rows } = await pgPool.query(
-          `INSERT INTO maps (id, user_id, name, lines, stations, sections, map_settings, revision, created_at, updated_at)
-           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, 1, $8, $9)
-           ON CONFLICT (id) DO UPDATE SET
-             name = EXCLUDED.name, lines = EXCLUDED.lines, stations = EXCLUDED.stations,
-             sections = EXCLUDED.sections, map_settings = EXCLUDED.map_settings,
-             revision = COALESCE(maps.revision, 1) + 1,
-             updated_at = EXCLUDED.updated_at
-           WHERE maps.user_id = EXCLUDED.user_id
-           RETURNING id, name, created_at, updated_at, revision`,
-          [
-            id,
-            userId,
-            mapName,
-            JSON.stringify(lines),
-            JSON.stringify(stations),
-            JSON.stringify(sections),
-            JSON.stringify(normalizedMapSettings),
-            now,
-            now
-          ]
-        );
-        const row = rows[0];
-        return {
-          id: String(row.id),
-          name: row.name,
-          createdAt: toIsoDate(row.created_at),
-          updatedAt: toIsoDate(row.updated_at),
-          revision: normalizeRevision(row.revision)
-        };
+        const client = await pgPool.connect();
+        try {
+          await client.query('BEGIN');
+          let proOpsToWrite = explicitProOps;
+          if (!proOpsToWrite && copyProOpsFromMapId) {
+            const ownSrc = await client.query(
+              'SELECT 1 FROM maps WHERE id = $1 AND user_id = $2 LIMIT 1',
+              [copyProOpsFromMapId, userId]
+            );
+            if (ownSrc.rowCount > 0) {
+              const srcPro = await client.query(
+                'SELECT pro_ops FROM map_pro_ops WHERE map_id = $1 LIMIT 1',
+                [copyProOpsFromMapId]
+              );
+              if (srcPro.rows[0]?.pro_ops) {
+                proOpsToWrite = normalizeProOpsDocument(srcPro.rows[0].pro_ops);
+              }
+            }
+          }
+          const { rows } = await client.query(
+            `INSERT INTO maps (id, user_id, name, lines, stations, sections, map_settings, revision, created_at, updated_at)
+             VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, 1, $8, $9)
+             ON CONFLICT (id) DO UPDATE SET
+               name = EXCLUDED.name, lines = EXCLUDED.lines, stations = EXCLUDED.stations,
+               sections = EXCLUDED.sections, map_settings = EXCLUDED.map_settings,
+               revision = COALESCE(maps.revision, 1) + 1,
+               updated_at = EXCLUDED.updated_at
+             WHERE maps.user_id = EXCLUDED.user_id
+             RETURNING id, name, created_at, updated_at, revision`,
+            [
+              id,
+              userId,
+              mapName,
+              JSON.stringify(lines),
+              JSON.stringify(stations),
+              JSON.stringify(sections),
+              JSON.stringify(normalizedMapSettings),
+              now,
+              now
+            ]
+          );
+          const row = rows[0];
+          if (proOpsToWrite) {
+            await client.query(
+              `INSERT INTO map_pro_ops (map_id, schema_version, pro_ops, updated_at)
+               VALUES ($1, 1, $2::jsonb, $3)
+               ON CONFLICT (map_id) DO UPDATE SET
+                 schema_version = 1,
+                 pro_ops = EXCLUDED.pro_ops,
+                 updated_at = EXCLUDED.updated_at`,
+              [String(row.id), JSON.stringify(proOpsToWrite), now]
+            );
+          }
+          await client.query('COMMIT');
+          return {
+            id: String(row.id),
+            name: row.name,
+            createdAt: toIsoDate(row.created_at),
+            updatedAt: toIsoDate(row.updated_at),
+            revision: normalizeRevision(row.revision)
+          };
+        } catch (err) {
+          try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+          throw err;
+        } finally {
+          client.release();
+        }
       }
 
       const db = readJsonDb();
+      let proOpsToWrite = explicitProOps;
+      if (!proOpsToWrite && copyProOpsFromMapId) {
+        const srcOwned = db.maps.some(m => m.id === copyProOpsFromMapId && m.userId === userId);
+        const srcRecord = srcOwned && db.map_pro_ops ? db.map_pro_ops[copyProOpsFromMapId] : null;
+        if (srcRecord?.proOps) {
+          proOpsToWrite = normalizeProOpsDocument(srcRecord.proOps);
+        }
+      }
       const existing = importId ? db.maps.find(map => map.id === importId && map.userId === userId) : null;
       if (existing) {
         const nextRevision = normalizeRevision(existing.revision) + 1;
@@ -552,6 +616,9 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
           revision: nextRevision,
           updatedAt: now
         });
+        if (proOpsToWrite) {
+          db.map_pro_ops[existing.id] = { schemaVersion: 1, proOps: proOpsToWrite, updatedAt: now };
+        }
         writeJsonDb(db);
         return {
           id: existing.id,
@@ -574,6 +641,9 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         updatedAt: now
       };
       db.maps.push(map);
+      if (proOpsToWrite) {
+        db.map_pro_ops[map.id] = { schemaVersion: 1, proOps: proOpsToWrite, updatedAt: now };
+      }
       writeJsonDb(db);
       return { id: map.id, name: map.name, createdAt: now, updatedAt: now, revision: 1 };
     },
@@ -590,67 +660,101 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         !hasExpectedRevision &&
         typeof updates?.expectedUpdatedAt === 'string' &&
         updates.expectedUpdatedAt.trim().length > 0;
+      const explicitProOps =
+        updates?.proOps && typeof updates.proOps === 'object' && !Array.isArray(updates.proOps)
+          ? normalizeProOpsDocument(updates.proOps)
+          : null;
 
       if (pgPool) {
         await ensurePgSchema();
-        const current = await this.getMap(userId, mapId);
-        if (!current) return null;
-        const next = {
-          name: typeof updates.name === 'string' && updates.name.trim() ? updates.name.trim() : current.name,
-          lines: Array.isArray(updates.lines) ? updates.lines : current.lines,
-          stations: Array.isArray(updates.stations) ? updates.stations : current.stations,
-          sections: Array.isArray(updates.sections) ? updates.sections : current.sections,
-          mapSettings: updates.mapSettings ? normalizeMapSettings(updates.mapSettings) : current.mapSettings
-        };
-        const now = new Date().toISOString();
-        const params = [
-          mapId,
-          userId,
-          next.name,
-          JSON.stringify(next.lines),
-          JSON.stringify(next.stations),
-          JSON.stringify(next.sections),
-          JSON.stringify(next.mapSettings),
-          now
-        ];
-        let guardSql = '';
-        if (hasExpectedRevision) {
-          params.push(expectedRevision);
-          guardSql = ' AND COALESCE(revision, 1) = $9';
-        } else if (hasExpectedUpdatedAt) {
-          const parsedMs = Date.parse(updates.expectedUpdatedAt);
-          if (!Number.isFinite(parsedMs)) {
+        const client = await pgPool.connect();
+        try {
+          await client.query('BEGIN');
+          const curRes = await client.query(
+            'SELECT * FROM maps WHERE id = $1 AND user_id = $2 LIMIT 1 FOR UPDATE',
+            [mapId, userId]
+          );
+          const current = rowToMap(curRes.rows[0]);
+          if (!current) {
+            await client.query('ROLLBACK');
+            return null;
+          }
+          const next = {
+            name: typeof updates.name === 'string' && updates.name.trim() ? updates.name.trim() : current.name,
+            lines: Array.isArray(updates.lines) ? updates.lines : current.lines,
+            stations: Array.isArray(updates.stations) ? updates.stations : current.stations,
+            sections: Array.isArray(updates.sections) ? updates.sections : current.sections,
+            mapSettings: updates.mapSettings ? normalizeMapSettings(updates.mapSettings) : current.mapSettings
+          };
+          const now = new Date().toISOString();
+          const params = [
+            mapId,
+            userId,
+            next.name,
+            JSON.stringify(next.lines),
+            JSON.stringify(next.stations),
+            JSON.stringify(next.sections),
+            JSON.stringify(next.mapSettings),
+            now
+          ];
+          let guardSql = '';
+          if (hasExpectedRevision) {
+            params.push(expectedRevision);
+            guardSql = ' AND COALESCE(revision, 1) = $9';
+          } else if (hasExpectedUpdatedAt) {
+            const parsedMs = Date.parse(updates.expectedUpdatedAt);
+            if (!Number.isFinite(parsedMs)) {
+              await client.query('ROLLBACK');
+              const latestMeta = await this.getMapMeta(userId, mapId);
+              return latestMeta ? { conflict: true, serverMap: latestMeta } : null;
+            }
+            params.push(new Date(parsedMs).toISOString());
+            guardSql = " AND date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $9::timestamptz)";
+          }
+          const { rows } = await client.query(
+            `UPDATE maps
+             SET name = $3,
+                 lines = $4::jsonb,
+                 stations = $5::jsonb,
+                 sections = $6::jsonb,
+                 map_settings = $7::jsonb,
+                 updated_at = $8,
+                 revision = COALESCE(revision, 1) + 1
+             WHERE id = $1 AND user_id = $2${guardSql}
+             RETURNING id, name, created_at, updated_at, revision`,
+            params
+          );
+          const row = rows[0];
+          if (!row) {
+            await client.query('ROLLBACK');
             const latestMeta = await this.getMapMeta(userId, mapId);
             return latestMeta ? { conflict: true, serverMap: latestMeta } : null;
           }
-          params.push(new Date(parsedMs).toISOString());
-          guardSql = " AND date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $9::timestamptz)";
+          if (explicitProOps) {
+            await client.query(
+              `INSERT INTO map_pro_ops (map_id, schema_version, pro_ops, updated_at)
+               VALUES ($1, 1, $2::jsonb, $3)
+               ON CONFLICT (map_id) DO UPDATE SET
+                 schema_version = 1,
+                 pro_ops = EXCLUDED.pro_ops,
+                 updated_at = EXCLUDED.updated_at`,
+              [String(row.id), JSON.stringify(explicitProOps), now]
+            );
+          }
+          await client.query('COMMIT');
+          return {
+            id: String(row.id),
+            name: row.name,
+            createdAt: toIsoDate(row.created_at),
+            updatedAt: toIsoDate(row.updated_at),
+            revision: normalizeRevision(row.revision)
+          };
+        } catch (err) {
+          try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+          throw err;
+        } finally {
+          client.release();
         }
-        const { rows } = await pgPool.query(
-          `UPDATE maps
-           SET name = $3,
-               lines = $4::jsonb,
-               stations = $5::jsonb,
-               sections = $6::jsonb,
-               map_settings = $7::jsonb,
-               updated_at = $8,
-               revision = COALESCE(revision, 1) + 1
-           WHERE id = $1 AND user_id = $2${guardSql}
-           RETURNING id, name, created_at, updated_at, revision`,
-          params
-        );
-        const row = rows[0];
-        if (!row) {
-          const latestMeta = await this.getMapMeta(userId, mapId);
-          return latestMeta ? { conflict: true, serverMap: latestMeta } : null;
-        }
-        return {
-          id: String(row.id),
-          name: row.name,
-          createdAt: toIsoDate(row.created_at),
-          updatedAt: toIsoDate(row.updated_at),
-          revision: normalizeRevision(row.revision)
-        };
       }
 
       const db = readJsonDb();
@@ -672,8 +776,16 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       if (Array.isArray(updates.stations)) map.stations = updates.stations;
       if (Array.isArray(updates.sections)) map.sections = updates.sections;
       if (updates.mapSettings) map.mapSettings = normalizeMapSettings(updates.mapSettings);
+      const now = new Date().toISOString();
       map.revision = currentRevision + 1;
-      map.updatedAt = new Date().toISOString();
+      map.updatedAt = now;
+      if (explicitProOps) {
+        db.map_pro_ops[map.id] = {
+          schemaVersion: 1,
+          proOps: explicitProOps,
+          updatedAt: now
+        };
+      }
       writeJsonDb(db);
       return {
         id: map.id,
@@ -728,35 +840,77 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       };
     },
 
-    async saveMapProOps(userId, mapId, rawProOps) {
+    async saveMapProOps(userId, mapId, rawProOps, opts = {}) {
       const normalized = normalizeProOpsDocument(rawProOps);
       const now = new Date().toISOString();
+      const forceOverwrite = Boolean(opts?.forceOverwrite);
+      const hasExpectedRevision =
+        !forceOverwrite &&
+        opts?.expectedRevision !== undefined &&
+        opts?.expectedRevision !== null;
+      const expectedRevision = hasExpectedRevision ? Number(opts.expectedRevision) : null;
+
       if (pgPool) {
         await ensurePgSchema();
-        const own = await pgPool.query('SELECT 1 FROM maps WHERE id = $1 AND user_id = $2 LIMIT 1', [mapId, userId]);
-        if (own.rowCount === 0) return null;
-        await pgPool.query(
-          `INSERT INTO map_pro_ops (map_id, schema_version, pro_ops, updated_at)
-           VALUES ($1, 1, $2::jsonb, $3)
-           ON CONFLICT (map_id) DO UPDATE SET
-             schema_version = 1,
-             pro_ops = EXCLUDED.pro_ops,
-             updated_at = EXCLUDED.updated_at`,
-          [mapId, JSON.stringify(normalized), now]
-        );
-        return { proOps: normalized, updatedAt: now };
+        const client = await pgPool.connect();
+        try {
+          await client.query('BEGIN');
+          const guardSql = hasExpectedRevision ? ' AND COALESCE(revision, 1) = $4' : '';
+          const params = hasExpectedRevision ? [mapId, userId, now, expectedRevision] : [mapId, userId, now];
+          const updatedMap = await client.query(
+            `UPDATE maps
+             SET updated_at = $3,
+                 revision = COALESCE(revision, 1) + 1
+             WHERE id = $1 AND user_id = $2${guardSql}
+             RETURNING id, name, created_at, updated_at, revision`,
+            params
+          );
+          if (updatedMap.rowCount === 0) {
+            await client.query('ROLLBACK');
+            const latestMeta = await this.getMapMeta(userId, mapId);
+            if (!latestMeta) return null;
+            return { conflict: true, serverMap: latestMeta };
+          }
+          await client.query(
+            `INSERT INTO map_pro_ops (map_id, schema_version, pro_ops, updated_at)
+             VALUES ($1, 1, $2::jsonb, $3)
+             ON CONFLICT (map_id) DO UPDATE SET
+               schema_version = 1,
+               pro_ops = EXCLUDED.pro_ops,
+               updated_at = EXCLUDED.updated_at`,
+            [mapId, JSON.stringify(normalized), now]
+          );
+          await client.query('COMMIT');
+          const row = updatedMap.rows[0];
+          return {
+            proOps: normalized,
+            updatedAt: now,
+            revision: normalizeRevision(row.revision)
+          };
+        } catch (err) {
+          try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+          throw err;
+        } finally {
+          client.release();
+        }
       }
 
       const db = readJsonDb();
       const map = db.maps.find(item => item.id === mapId && item.userId === userId);
       if (!map) return null;
+      const currentRevision = normalizeRevision(map.revision);
+      if (hasExpectedRevision && currentRevision !== expectedRevision) {
+        return { conflict: true, serverMap: buildJsonMapMeta(map) };
+      }
+      map.revision = currentRevision + 1;
+      map.updatedAt = now;
       db.map_pro_ops[mapId] = {
         schemaVersion: 1,
         proOps: normalized,
         updatedAt: now
       };
       writeJsonDb(db);
-      return { proOps: normalized, updatedAt: now };
+      return { proOps: normalized, updatedAt: now, revision: map.revision };
     },
 
     // ── 限流违规事件 & 自动封禁 ────────────────────────────────────────────
