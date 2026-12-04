@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 两条交叉地铁线（红 + 黄），按比例映射至 Adaptive Icon 66dp 安全区内，适配圆形/圆角矩形/水滴等所有安卓桌面裁切 -->
+    <path
+        android:pathData="M29,39.5 L79,68.5"
+        android:strokeColor="#FFEF4444"
+        android:strokeWidth="8.5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M79,39.5 L29,68.5"
+        android:strokeColor="#FFFBBF24"
+        android:strokeWidth="8.5"
+        android:strokeLineCap="round" />
+    <!-- 中心换乘站（白心 + 深色描边），与网站 favicon.svg 及桌面端 icon.png 一致 -->
+    <path
+        android:pathData="M54,43.4 A10.6,10.6 0 1,0 54,64.6 A10.6,10.6 0 1,0 54,43.4 Z"
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FF0F172A"
+        android:strokeWidth="2.65" />
+</vector>
