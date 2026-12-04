@@ -935,7 +935,17 @@ body[data-interface-theme="dark"] .pro-select:focus {
   overflow-y: hidden;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 500px) {
+  .pro-stage-top-hud,
+  .pro-ridership-legend-hud {
+    top: 8px;
+    max-width: calc(100% - 16px);
+    padding: 5px 10px;
+    gap: 6px;
+    border-radius: 14px;
+    z-index: 30;
+  }
+
   .pro-strip-dock {
     padding-bottom: var(--safe-bottom, 0px);
     max-height: 46vh;
