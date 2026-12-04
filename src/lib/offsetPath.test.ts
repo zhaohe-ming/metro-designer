@@ -285,4 +285,135 @@ describe('Corridor parallel continuity, custom ordering & express skip-stop avoi
     expect(g11.shiftedPoints[1]).toMatchObject({ x: A.x, y: A.y });
     expect(g16.shiftedPoints[1]).toMatchObject({ x: B.x, y: B.y });
   });
+
+  test('nearby diverging avenues and separate parallel corridors never snowball-merge into mega-clusters', () => {
+    // Reproduces Midtown Manhattan geometry: Times Sq -> 50 St (1/2/3) vs Times Sq -> 49 St (N/R/W) diverging ~6.9 deg,
+    // plus 7th Ave Chambers->Franklin vs 8th Ave WTC->Canal (~5.1px apart, zero shared stations).
+    const timesSq = { x: -45.7, y: -324 };
+    const st50 = { x: -23.2, y: -371.6 };
+    const st59 = { x: -11, y: -423.6 };
+    const st49 = { x: -24.9, y: -357 };
+    const st57 = { x: -4, y: -394.9 };
+
+    const wtc = { x: -181.3, y: 20.3 };
+    const chambers = { x: -176.4, y: -3.8 };
+    const franklin = { x: -162, y: -34.3 };
+    const canal8 = { x: -152.1, y: -46.3 };
+
+    const layout = computeNetworkParallelLayout({
+      sections: [
+        { id: 'r1_a', lineId: 'r1', startStationId: 'tsq', endStationId: 's50', points: [timesSq, st50] },
+        { id: 'r1_b', lineId: 'r1', startStationId: 's50', endStationId: 's59', points: [st50, st59] },
+        { id: 'r2_exp', lineId: 'r2', startStationId: 'tsq', endStationId: 's59', points: [timesSq, st50, st59] },
+        { id: 'y1_a', lineId: 'y1', startStationId: 'tsq', endStationId: 's49', points: [timesSq, st49] },
+        { id: 'y1_b', lineId: 'y1', startStationId: 's49', endStationId: 's57', points: [st49, st57] },
+        { id: 'y2_exp', lineId: 'y2', startStationId: 'tsq', endStationId: 's57', points: [timesSq, st57] },
+        { id: 'red_cf', lineId: 'r1', startStationId: 'chm', endStationId: 'frk', points: [chambers, franklin] },
+        { id: 'blue_wc', lineId: 'b1', startStationId: 'wtc', endStationId: 'can8', points: [wtc, canal8] }
+      ],
+      lineOrderMap: new Map([
+        ['r1', 0],
+        ['r2', 1],
+        ['y1', 2],
+        ['y2', 3],
+        ['b1', 4]
+      ]),
+      gap: 8.8,
+      stationLineCounts: { tsq: 4, s50: 1, s59: 2, s49: 1, s57: 2, chm: 1, frk: 1, wtc: 1, can8: 1 }
+    });
+
+    // Red 7th Ave (2 lines) and Yellow Broadway (2 lines) stay strictly separate instead of merging into a 4-line mega-cluster
+    expect(layout.bySectionId.get('r1_a')!.totalSlots).toBe(2);
+    expect(layout.bySectionId.get('r2_exp')!.totalSlots).toBe(2);
+    expect(layout.bySectionId.get('y1_a')!.totalSlots).toBe(2);
+    expect(layout.bySectionId.get('y2_exp')!.totalSlots).toBe(2);
+
+    // 7th Ave Chambers->Franklin and 8th Ave WTC->Canal never falsely cluster
+    expect(layout.bySectionId.get('red_cf')!.totalSlots).toBe(1);
+    expect(layout.bySectionId.get('blue_wc')!.totalSlots).toBe(1);
+  });
+
+  test('two disjoint trunk corridors crossing the same mega-hub both chain continuously without flipping sides', () => {
+    // Hub H crossed by vertical Yellow (y1, y2, y3) AND parallel-running Green (g1, g2)
+    // Southern green leg leans slightly west before H so without chaining across H it would flip sides
+    const S_y = { x: 0, y: 200 };
+    const H = { x: 0, y: 0 };
+    const N_y = { x: 20, y: -200 };
+    const S_g0 = { x: 80, y: 220 };
+    const S_g1 = { x: -40, y: 120 };
+    const N_g = { x: 60, y: -180 };
+
+    const layout = computeNetworkParallelLayout({
+      sections: [
+        { id: 'y1_s', lineId: 'y1', startStationId: 'sy', endStationId: 'H', points: [S_y, H] },
+        { id: 'y2_s', lineId: 'y2', startStationId: 'sy', endStationId: 'H', points: [S_y, H] },
+        { id: 'y3_s', lineId: 'y3', startStationId: 'sy', endStationId: 'H', points: [S_y, H] },
+        { id: 'y1_n', lineId: 'y1', startStationId: 'H', endStationId: 'ny', points: [H, N_y] },
+        { id: 'y2_n', lineId: 'y2', startStationId: 'H', endStationId: 'ny', points: [H, N_y] },
+        { id: 'y3_n', lineId: 'y3', startStationId: 'H', endStationId: 'ny', points: [H, N_y] },
+        { id: 'g1_s0', lineId: 'g1', startStationId: 'sg0', endStationId: 'sg1', points: [S_g0, S_g1] },
+        { id: 'g2_s0', lineId: 'g2', startStationId: 'sg0', endStationId: 'sg1', points: [S_g0, S_g1] },
+        { id: 'g1_s1', lineId: 'g1', startStationId: 'sg1', endStationId: 'H', points: [S_g1, H] },
+        { id: 'g2_s1', lineId: 'g2', startStationId: 'sg1', endStationId: 'H', points: [S_g1, H] },
+        { id: 'g1_n', lineId: 'g1', startStationId: 'H', endStationId: 'ng', points: [H, N_g] },
+        { id: 'g2_n', lineId: 'g2', startStationId: 'H', endStationId: 'ng', points: [H, N_g] }
+      ],
+      lineOrderMap: new Map([
+        ['y1', 0],
+        ['y2', 1],
+        ['y3', 2],
+        ['g1', 3],
+        ['g2', 4]
+      ]),
+      gap: 8.8,
+      stationLineCounts: { sy: 3, H: 5, ny: 3, sg0: 2, sg1: 2, ng: 2 }
+    });
+
+    // Both y1 and g1 preserve exact offset sign across hub H (no sign flip!)
+    expect(Math.sign(layout.bySectionId.get('y1_s')!.directedOffset)).toBe(
+      Math.sign(layout.bySectionId.get('y1_n')!.directedOffset)
+    );
+    expect(Math.sign(layout.bySectionId.get('g1_s1')!.directedOffset)).toBe(
+      Math.sign(layout.bySectionId.get('g1_n')!.directedOffset)
+    );
+  });
+
+  test('slot-count transitions and corner hubs anchor endpoints seamlessly with zero rendered break', () => {
+    // 6-line trunk (A -> B) transitioning into 2-line branch (B -> C) and 1-line spur (B -> D)
+    const A = { x: 0, y: 200 };
+    const B = { x: 0, y: 0 };
+    const C = { x: 0, y: -200 };
+    const D = { x: 180, y: -40 };
+
+    const lineIds = ['l1', 'l2', 'l3', 'l4', 'l5', 'l6'];
+    const sections = [
+      ...lineIds.map((lid) => ({ id: `${lid}_ab`, lineId: lid, startStationId: 'A', endStationId: 'B', points: [A, B] })),
+      { id: 'l1_bc', lineId: 'l1', startStationId: 'B', endStationId: 'C', points: [B, C] },
+      { id: 'l2_bc', lineId: 'l2', startStationId: 'B', endStationId: 'C', points: [B, C] },
+      { id: 'l6_bd', lineId: 'l6', startStationId: 'B', endStationId: 'D', points: [B, D] }
+    ];
+
+    const layout = computeNetworkParallelLayout({
+      sections,
+      lineOrderMap: new Map(lineIds.map((id, i) => [id, i])),
+      gap: 8.8,
+      stationLineCounts: { A: 6, B: 6, C: 2, D: 1 }
+    });
+
+    // Outer l1 (slot 0/6 -> slot 0/2) and l6 (slot 5/6 -> slot 0/1) meet with 0px gap at B!
+    const g1AB = buildSectionRenderGeometry([A, B], layout.bySectionId.get('l1_ab')!.directedOffset, 12, layout.bySectionId.get('l1_ab'));
+    const g1BC = buildSectionRenderGeometry([B, C], layout.bySectionId.get('l1_bc')!.directedOffset, 12, layout.bySectionId.get('l1_bc'));
+    const g6AB = buildSectionRenderGeometry([A, B], layout.bySectionId.get('l6_ab')!.directedOffset, 12, layout.bySectionId.get('l6_ab'));
+    const g6BD = buildSectionRenderGeometry([B, D], layout.bySectionId.get('l6_bd')!.directedOffset, 12, layout.bySectionId.get('l6_bd'));
+
+    const end1AB = g1AB.renderPoints[g1AB.renderPoints.length - 1];
+    const start1BC = g1BC.renderPoints[0];
+    expect(Math.hypot(end1AB.x - start1BC.x, end1AB.y - start1BC.y)).toBeLessThan(0.01);
+
+    const end6AB = g6AB.renderPoints[g6AB.renderPoints.length - 1];
+    const start6BD = g6BD.renderPoints[0];
+    expect(Math.hypot(end6AB.x - start6BD.x, end6AB.y - start6BD.y)).toBeLessThan(0.01);
+    // And terminal l1 at A is pulled inside the hub ring instead of floating 22px outside A
+    expect(Math.hypot(g1AB.renderPoints[0].x - A.x, g1AB.renderPoints[0].y - A.y)).toBeLessThanOrEqual(11.1);
+  });
 });

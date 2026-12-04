@@ -9,7 +9,7 @@ import {
   Waypoint
 } from '../types';
 import { roundCorners } from './roundedPath';
-import { buildSectionRenderGeometry } from './offsetPath';
+import { buildSectionRenderGeometry, OffsetEndpointOptions } from './offsetPath';
 
 export type { VideoSegmentInput } from '../types';
 
@@ -840,7 +840,8 @@ export function getVideoSectionPoints(
   stationById: Map<string, Station>,
   project: (point: Station | Waypoint) => VideoPoint,
   radius: number,
-  directedOffset = 0
+  directedOffset = 0,
+  endpointOptions?: OffsetEndpointOptions
 ) {
   const start = stationById.get(section.startStationId);
   const end = stationById.get(section.endStationId);
@@ -854,10 +855,10 @@ export function getVideoSectionPoints(
     })),
     project(end)
   ];
-  if (Math.abs(directedOffset) < 1e-6) {
+  if (Math.abs(directedOffset) < 1e-6 && !endpointOptions?.startAnchor && !endpointOptions?.endAnchor) {
     return roundCorners(controlPoints, radius);
   }
-  return buildSectionRenderGeometry(controlPoints, directedOffset, radius).renderPoints;
+  return buildSectionRenderGeometry(controlPoints, directedOffset, radius, endpointOptions).renderPoints;
 }
 
 export function buildVideoRouteGeometry(
@@ -865,14 +866,16 @@ export function buildVideoRouteGeometry(
   stationById: Map<string, Station>,
   project: (point: Station | Waypoint) => VideoPoint,
   radius: number,
-  sectionOffsets?: ReadonlyMap<string, number>
+  sectionOffsets?: ReadonlyMap<string, number>,
+  sectionEndpointOptions?: ReadonlyMap<string, OffsetEndpointOptions>
 ) {
   const points: VideoPoint[] = [];
   const stationDistances = [0];
   let distance = 0;
   route.edges.forEach(({ section, reversed }) => {
     const offset = sectionOffsets?.get(section.id) || 0;
-    const sectionPoints = getVideoSectionPoints(section, stationById, project, radius, offset);
+    const epOpts = sectionEndpointOptions?.get(section.id);
+    const sectionPoints = getVideoSectionPoints(section, stationById, project, radius, offset, epOpts);
     if (reversed) sectionPoints.reverse();
     if (sectionPoints.length === 0) return;
     if (points.length === 0) {

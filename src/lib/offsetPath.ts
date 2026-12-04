@@ -36,6 +36,10 @@ export interface OffsetEndpointOptions {
   pinStartToCenter?: boolean;
   /** 当终点是未做轨道微调的单线站时，强制终点回归圆心，杜绝单侧并行避让导致端点悬空脱节 */
   pinEndToCenter?: boolean;
+  /** 起点精确衔接锚点（世界坐标），用于在换乘站偏移变化/转角/大并线束处平滑收束，保证同线零断层 */
+  startAnchor?: { x: number; y: number };
+  /** 终点精确衔接锚点（世界坐标），用于在换乘站偏移变化/转角/大并线束处平滑收束，保证同线零断层 */
+  endAnchor?: { x: number; y: number };
 }
 
 /**
@@ -135,6 +139,115 @@ export function offsetPolylinePoints(
 }
 
 /**
+ * 在保留平行走廊主体等距的基础上，将存在偏移跳变或越出站点圆圈的起终点通过短肩部平滑过渡到共享衔接锚点，
+ * 既避免整段斜拉挤压相邻轨道，又保证同线路在任意站点 0px 无缝连接。
+ */
+function applyEndpointAnchors(
+  shiftedPoints: RPoint[],
+  fallbackCornerRadius: number,
+  endpointOptions?: OffsetEndpointOptions
+): RPoint[] {
+  const startAnchor = endpointOptions?.startAnchor;
+  const endAnchor = endpointOptions?.endAnchor;
+  if ((!startAnchor && !endAnchor) || shiftedPoints.length < 2) {
+    return shiftedPoints;
+  }
+
+  const m = shiftedPoints.length;
+  const origStart = shiftedPoints[0];
+  const origSecond = shiftedPoints[1];
+  const origPenult = shiftedPoints[m - 2];
+  const origEnd = shiftedPoints[m - 1];
+
+  const computeShoulder = (
+    anchor: { x: number; y: number },
+    endPt: RPoint,
+    nextPt: RPoint
+  ): { move: boolean; shoulderDist: number; along: number; segLen: number; tx: number; ty: number } => {
+    const moveDist = Math.hypot(anchor.x - endPt.x, anchor.y - endPt.y);
+    if (moveDist <= 0.25) {
+      return { move: false, shoulderDist: 0, along: 0, segLen: 0, tx: 0, ty: 0 };
+    }
+    const dx = nextPt.x - endPt.x;
+    const dy = nextPt.y - endPt.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen <= EPS) {
+      return { move: true, shoulderDist: 0, along: 0, segLen: 0, tx: 0, ty: 0 };
+    }
+    const tx = dx / segLen;
+    const ty = dy / segLen;
+    const adx = anchor.x - endPt.x;
+    const ady = anchor.y - endPt.y;
+    const along = adx * tx + ady * ty;
+    const perp = Math.abs(-ty * adx + tx * ady);
+    if (perp < 1.2 || segLen < 22) {
+      return { move: true, shoulderDist: 0, along, segLen, tx, ty };
+    }
+    const desired = Math.min(segLen * 0.36, Math.max(14, Math.min(38, perp * 1.65)));
+    const shoulderDist = Math.max(along + 6, desired);
+    return { move: true, shoulderDist, along, segLen, tx, ty };
+  };
+
+  const sInfo = startAnchor ? computeShoulder(startAnchor, origStart, origSecond) : null;
+  const eInfo = endAnchor ? computeShoulder(endAnchor, origEnd, origPenult) : null;
+
+  let useStartShoulder = Boolean(sInfo && sInfo.shoulderDist > 4 && sInfo.shoulderDist > sInfo.along + 3);
+  let useEndShoulder = Boolean(eInfo && eInfo.shoulderDist > 4 && eInfo.shoulderDist > eInfo.along + 3);
+
+  if (m === 2) {
+    const totalLen = Math.hypot(origEnd.x - origStart.x, origEnd.y - origStart.y);
+    const sNeed = useStartShoulder ? sInfo!.shoulderDist : Math.max(0, sInfo?.along || 0);
+    const eNeed = useEndShoulder ? eInfo!.shoulderDist : Math.max(0, eInfo?.along || 0);
+    if (sNeed + eNeed > totalLen - 4) {
+      useStartShoulder = false;
+      useEndShoulder = false;
+    }
+  } else {
+    if (useStartShoulder && sInfo!.shoulderDist >= sInfo!.segLen - 6) {
+      useStartShoulder = false;
+    }
+    if (useEndShoulder && eInfo!.shoulderDist >= eInfo!.segLen - 6) {
+      useEndShoulder = false;
+    }
+  }
+
+  const out: RPoint[] = [];
+  if (sInfo?.move && startAnchor) {
+    out.push({ ...origStart, x: startAnchor.x, y: startAnchor.y });
+    if (useStartShoulder) {
+      const r = Math.min(sInfo.shoulderDist * 0.45, Math.max(6, fallbackCornerRadius * 0.8));
+      out.push({
+        x: origStart.x + sInfo.tx * sInfo.shoulderDist,
+        y: origStart.y + sInfo.ty * sInfo.shoulderDist,
+        radius: r
+      });
+    }
+  } else {
+    out.push({ ...origStart });
+  }
+
+  for (let i = 1; i < m - 1; i += 1) {
+    out.push({ ...shiftedPoints[i] });
+  }
+
+  if (eInfo?.move && endAnchor) {
+    if (useEndShoulder) {
+      const r = Math.min(eInfo.shoulderDist * 0.45, Math.max(6, fallbackCornerRadius * 0.8));
+      out.push({
+        x: origEnd.x + eInfo.tx * eInfo.shoulderDist,
+        y: origEnd.y + eInfo.ty * eInfo.shoulderDist,
+        radius: r
+      });
+    }
+    out.push({ ...origEnd, x: endAnchor.x, y: endAnchor.y });
+  } else {
+    out.push({ ...origEnd });
+  }
+
+  return out;
+}
+
+/**
  * 一步生成某条区间用于绘制的平行偏移控制点（shiftedPoints）与平滑圆角/圆弧采样点（renderPoints）。
  */
 export function buildSectionRenderGeometry(
@@ -144,7 +257,8 @@ export function buildSectionRenderGeometry(
   endpointOptions?: OffsetEndpointOptions
 ): { shiftedFlat: number[]; renderFlat: number[]; shiftedPoints: RPoint[]; renderPoints: Array<{ x: number; y: number }> } {
   const shiftedPoints = offsetPolylinePoints(controlPoints, directedOffset, fallbackCornerRadius, endpointOptions);
-  const renderPoints = roundCorners(shiftedPoints, fallbackCornerRadius);
+  const anchoredPoints = applyEndpointAnchors(shiftedPoints, fallbackCornerRadius, endpointOptions);
+  const renderPoints = roundCorners(anchoredPoints, fallbackCornerRadius);
   return {
     shiftedPoints,
     renderPoints,
@@ -267,6 +381,10 @@ export interface SectionParallelMeta {
   pinStartToCenter?: boolean;
   /** 终点是否为未做轨道微调的单线站（绘制时平滑归心，绝不悬空错位） */
   pinEndToCenter?: boolean;
+  /** 起点精确衔接锚点（世界坐标） */
+  startAnchor?: { x: number; y: number };
+  /** 终点精确衔接锚点（世界坐标） */
+  endAnchor?: { x: number; y: number };
 }
 
 export interface NetworkParallelLayout {
@@ -307,9 +425,9 @@ interface IndexedSection {
 
 function isScreenCanonicalVector(dx: number, dy: number): boolean {
   // 屏幕坐标系 (+x 向右, +y 向下)，法向量 n = (-ty, tx)：
-  // 1) 横向/斜向走廊 (|dx| > 4) 取左 -> 右 (dx > 0)，此时 slot 0 (-offset) 恒居屏幕上方，slot 1 (+offset) 恒居屏幕下方；
-  // 2) 近竖直走廊 (|dx| <= 4) 取下 -> 上 (dy < 0)，此时 slot 0 (-offset) 恒居屏幕左侧，slot 1 (+offset) 恒居屏幕右侧。
-  return Math.abs(dx) > 4 ? dx > 0 : dy < 0;
+  // 1) 横向主导走廊 (|dx| >= |dy|) 取左 -> 右 (dx > 0)，此时 slot 0 (-offset) 恒居屏幕上方；
+  // 2) 竖向主导走廊 (|dy| > |dx|) 取下 -> 上 (dy < 0)，此时 slot 0 (-offset) 恒居屏幕左侧，避免南北干线因微小东西偏移而在 dx=0 附近整条翻面。
+  return Math.abs(dx) >= Math.abs(dy) ? dx > 0 : dy < 0;
 }
 
 /**
@@ -321,17 +439,21 @@ function isScreenCanonicalVector(dx: number, dy: number): boolean {
 function measureCollinearOverlap(
   shorter: IndexedSection,
   longer: IndexedSection,
-  distTol: number
-): { overlapLen: number; signedDotSum: number } {
+  distTol: number,
+  minAbsDot = 0.985
+): { overlapLen: number; signedDotSum: number; maxDist: number; minDot: number } {
   let overlapLen = 0;
   let signedDotSum = 0;
+  let maxDist = 0;
+  let minDot = 1;
 
   for (let i = 0; i < shorter.segs.length; i += 1) {
     const p = shorter.segs[i];
     for (let j = 0; j < longer.segs.length; j += 1) {
       const q = longer.segs[j];
       const dot = p.tx * q.tx + p.ty * q.ty;
-      if (Math.abs(dot) < 0.985) continue;
+      const absDot = Math.abs(dot);
+      if (absDot < minAbsDot) continue;
 
       const u0 = (p.ax - q.ax) * q.tx + (p.ay - q.ay) * q.ty;
       const u1 = (p.bx - q.ax) * q.tx + (p.by - q.ay) * q.ty;
@@ -351,14 +473,20 @@ function measureCollinearOverlap(
       };
 
       const uMid = (lo + hi) * 0.5;
-      if (distAt(lo) <= distTol && distAt(uMid) <= distTol && distAt(hi) <= distTol) {
+      const dLo = distAt(lo);
+      const dMid = distAt(uMid);
+      const dHi = distAt(hi);
+      const segMaxDist = Math.max(dLo, dMid, dHi);
+      if (segMaxDist <= distTol) {
         overlapLen += ov;
         signedDotSum += dot * ov;
+        if (segMaxDist > maxDist) maxDist = segMaxDist;
+        if (absDot < minDot) minDot = absDot;
       }
     }
   }
 
-  return { overlapLen, signedDotSum };
+  return { overlapLen, signedDotSum, maxDist, minDot };
 }
 
 /**
@@ -546,7 +674,32 @@ export function computeNetworkParallelLayout(params: {
     }
   });
 
+  // 统计每条线路经过的全部站点集合，用于区分“真正的快慢车同廊越站”与“相邻独立大道小角度擦肩”
+  const lineStationSets = new Map<string, Set<string>>();
+  for (let i = 0; i < n; i += 1) {
+    const inp = indexed[i].input;
+    let stSet = lineStationSets.get(inp.lineId);
+    if (!stSet) {
+      stSet = new Set<string>();
+      lineStationSets.set(inp.lineId, stSet);
+    }
+    stSet.add(inp.startStationId);
+    stSet.add(inp.endStationId);
+  }
+
   // Pass B: 沿 minX 扫描剪枝，自动检测跨多区间快线与分段普线的平行共线重叠
+  // 严格分级，杜绝密集路网中独立大道被误并以及 Union-Find 跨区滚雪球传递：
+  // 1) 同廊快慢车越站（短段所属线路同时经过长段起终点）：放宽至 distTol=6.5px、夹角<=~10°；
+  // 2) 非同廊的物理叠合（如共枢纽贴合出岔）：收紧至夹角<=~5.1°（|dot|>=0.996），共端点<=3.6px / 无共端点<=2.4px；
+  // 3) 防滚雪球守卫：合并已形成的两个多线簇时，若合并后线路数>6，要求两簇主轴区间自身也存在共线重叠或共享站点。
+  interface PassBCandidate {
+    aIdx: number;
+    bIdx: number;
+    isExpressSpan: boolean;
+    maxDist: number;
+    overlapLen: number;
+  }
+  const passBCandidates: PassBCandidate[] = [];
   const sortedByMinX = [...indexed].sort((a, b) => a.minX - b.minX);
   for (let i = 0; i < n; i += 1) {
     const a = sortedByMinX[i];
@@ -562,12 +715,95 @@ export function computeNetworkParallelLayout(params: {
 
       const shorter = a.totalLen <= b.totalLen ? a : b;
       const longer = a.totalLen <= b.totalLen ? b : a;
-      const { overlapLen } = measureCollinearOverlap(shorter, longer, distTol);
-      const minRequired = Math.max(16, shorter.totalLen * 0.72);
-      if (overlapLen >= minRequired) {
-        union(a.idx, b.idx);
+      const shorterLineSts = lineStationSets.get(shorter.input.lineId);
+      const isExpressSpan = Boolean(
+        shorterLineSts &&
+          shorterLineSts.has(longer.input.startStationId) &&
+          shorterLineSts.has(longer.input.endStationId)
+      );
+      const sharedEndpoint =
+        a.input.startStationId === b.input.startStationId ||
+        a.input.startStationId === b.input.endStationId ||
+        a.input.endStationId === b.input.startStationId ||
+        a.input.endStationId === b.input.endStationId;
+
+      if (isExpressSpan) {
+        const { overlapLen, maxDist } = measureCollinearOverlap(shorter, longer, distTol, 0.985);
+        const minRequired = Math.max(16, shorter.totalLen * 0.72);
+        if (overlapLen >= minRequired) {
+          passBCandidates.push({ aIdx: a.idx, bIdx: b.idx, isExpressSpan: true, maxDist, overlapLen });
+        }
+      } else {
+        const strictTol = sharedEndpoint ? 3.6 : 2.4;
+        const { overlapLen, maxDist } = measureCollinearOverlap(shorter, longer, strictTol, 0.996);
+        const minRequired = Math.max(16, shorter.totalLen * 0.78);
+        if (overlapLen >= minRequired) {
+          passBCandidates.push({ aIdx: a.idx, bIdx: b.idx, isExpressSpan: false, maxDist, overlapLen });
+        }
       }
     }
+  }
+
+  passBCandidates.sort((x, y) => {
+    if (x.isExpressSpan !== y.isExpressSpan) return x.isExpressSpan ? -1 : 1;
+    if (Math.abs(x.maxDist - y.maxDist) > 0.2) return x.maxDist - y.maxDist;
+    return y.overlapLen - x.overlapLen;
+  });
+
+  // 维护当前每个并查集根的线路集合与最长主轴区间，拦截跨走廊多跳滚雪球误并
+  const rootLines = new Map<number, Set<string>>();
+  const rootRepIdx = new Map<number, number>();
+  for (let i = 0; i < n; i += 1) {
+    const r = find(i);
+    let set = rootLines.get(r);
+    if (!set) {
+      set = new Set<string>();
+      rootLines.set(r, set);
+    }
+    set.add(indexed[i].input.lineId);
+    const prevRep = rootRepIdx.get(r);
+    if (prevRep === undefined || indexed[i].totalLen > indexed[prevRep].totalLen) {
+      rootRepIdx.set(r, i);
+    }
+  }
+
+  for (let k = 0; k < passBCandidates.length; k += 1) {
+    const cand = passBCandidates[k];
+    const ra = find(cand.aIdx);
+    const rb = find(cand.bIdx);
+    if (ra === rb) continue;
+    const setA = rootLines.get(ra)!;
+    const setB = rootLines.get(rb)!;
+    let combinedSize = setA.size;
+    setB.forEach((lid) => {
+      if (!setA.has(lid)) combinedSize += 1;
+    });
+    if (combinedSize > 6 && setA.size >= 2 && setB.size >= 2) {
+      if (!cand.isExpressSpan) {
+        continue;
+      }
+      const repA = indexed[rootRepIdx.get(ra)!];
+      const repB = indexed[rootRepIdx.get(rb)!];
+      const repShort = repA.totalLen <= repB.totalLen ? repA : repB;
+      const repLong = repA.totalLen <= repB.totalLen ? repB : repA;
+      const repOv = measureCollinearOverlap(repShort, repLong, distTol, 0.985).overlapLen;
+      if (repOv < 16) {
+        continue;
+      }
+    }
+    union(ra, rb);
+    const nr = find(ra);
+    const other = nr === ra ? rb : ra;
+    const keptSet = rootLines.get(nr)!;
+    const mergedSet = rootLines.get(other)!;
+    mergedSet.forEach((lid) => keptSet.add(lid));
+    rootLines.delete(other);
+    const keptRep = rootRepIdx.get(nr)!;
+    const mergedRep = rootRepIdx.get(other)!;
+    if (indexed[mergedRep].totalLen > indexed[keptRep].totalLen) {
+      rootRepIdx.set(nr, mergedRep);
+    }
+    rootRepIdx.delete(other);
   }
 
   // 汇总所有局部簇
@@ -740,21 +976,36 @@ export function computeNetworkParallelLayout(params: {
       return y.contDot - x.contDot;
     });
 
-    const usedStationPort = new Set<string>(); // `${clusterIdx}:${stationId}` 及站点度数<=2约束
-    const stationUsedCount = new Map<string, number>();
+    const usedStationPort = new Set<string>(); // `${clusterIdx}:${stationId}` 保证单簇在单站最多连一次
+    // 按 (stationId, lineId) 记录已配对链路的线路：允许两条无交集干线走廊（如 14 St-Union Sq 的 N/Q/R/W 与 4/5/6）各自独立穿越同一超级枢纽而不互相阻断
+    const usedStationLines = new Set<string>();
 
     candidates.forEach((cand) => {
       const portA = `${cand.aIdx}:${cand.stationId}`;
       const portB = `${cand.bIdx}:${cand.stationId}`;
-      const stUsed = stationUsedCount.get(cand.stationId) || 0;
-      if (usedStationPort.has(portA) || usedStationPort.has(portB) || stUsed >= 2) return;
+      if (usedStationPort.has(portA) || usedStationPort.has(portB)) return;
       const linksA = clusterLinks.get(cand.aIdx)!;
       const linksB = clusterLinks.get(cand.bIdx)!;
       if (linksA.length >= 2 || linksB.length >= 2) return;
 
+      const ca = multiClusters[cand.aIdx];
+      const cb = multiClusters[cand.bIdx];
+      const sharedLineIds: string[] = [];
+      let conflict = false;
+      ca.lineSet.forEach((lid) => {
+        if (cb.lineSet.has(lid)) {
+          if (usedStationLines.has(`${cand.stationId}:${lid}`)) {
+            conflict = true;
+          } else {
+            sharedLineIds.push(lid);
+          }
+        }
+      });
+      if (conflict || sharedLineIds.length < 2) return;
+
       usedStationPort.add(portA);
       usedStationPort.add(portB);
-      stationUsedCount.set(cand.stationId, stUsed + 2);
+      sharedLineIds.forEach((lid) => usedStationLines.add(`${cand.stationId}:${lid}`));
       linksA.push({ neighborIdx: cand.bIdx, viaStationId: cand.stationId });
       linksB.push({ neighborIdx: cand.aIdx, viaStationId: cand.stationId });
     });
@@ -846,9 +1097,12 @@ export function computeNetworkParallelLayout(params: {
       const axisHint: 'horizontal' | 'vertical' =
         Math.abs(rep.dx) >= Math.abs(rep.dy) * 0.85 ? 'horizontal' : 'vertical';
 
+      // 5 线及以上超密集同廊适度收紧槽位间距（保持 >=0.76x gap 保留清晰白缝绝不粘连），避免总宽度挤压相邻大道
+      const effectiveGap = totalSlots <= 4 ? gap : gap * Math.max(0.76, 4.5 / totalSlots);
+
       members.forEach((m) => {
         const slotIndex = Math.max(0, orderedLineIds.indexOf(m.input.lineId));
-        const canonicalOffset = totalSlots <= 1 || gap === 0 ? 0 : (slotIndex - (totalSlots - 1) / 2) * gap;
+        const canonicalOffset = totalSlots <= 1 || effectiveGap === 0 ? 0 : (slotIndex - (totalSlots - 1) / 2) * effectiveGap;
 
         let sameAsRep: boolean;
         if (m.idx === rep.idx) {
@@ -893,7 +1147,7 @@ export function computeNetworkParallelLayout(params: {
   }
 
   // Stage 5: 为被跨区间快线旁通的单线中间站计算轨道圆心对齐微调量
-  if (stationLineCounts && Math.abs(gap) > EPS) {
+  if (Math.abs(gap) > EPS) {
     const incidentByStation = new Map<string, Array<{ sec: IndexedSection; atStart: boolean }>>();
     const pushIncident = (stId: string, sec: IndexedSection, atStart: boolean) => {
       const arr = incidentByStation.get(stId);
@@ -907,46 +1161,209 @@ export function computeNetworkParallelLayout(params: {
       }
     });
 
-    const maxNudge = Math.abs(gap) * 1.5;
-    incidentByStation.forEach((items, stId) => {
-      if ((stationLineCounts[stId] || 0) !== 1 || items.length === 0) return;
-      let sumX = 0;
-      let sumY = 0;
-      let validCount = 0;
-      for (let i = 0; i < items.length; i += 1) {
-        const { sec, atStart } = items[i];
+    if (stationLineCounts) {
+      const maxNudge = Math.abs(gap) * 2.1;
+      incidentByStation.forEach((items, stId) => {
+        if ((stationLineCounts[stId] || 0) !== 1 || items.length === 0) return;
+        let sumX = 0;
+        let sumY = 0;
+        let validCount = 0;
+        const vecs: Array<{ x: number; y: number }> = [];
+        for (let i = 0; i < items.length; i += 1) {
+          const { sec, atStart } = items[i];
+          const meta = bySectionId.get(sec.input.id);
+          if (!meta || Math.abs(meta.directedOffset) <= 0.4) return;
+          const tangent = atStart ? sec.tStart : sec.tEnd;
+          const vx = -tangent.y * meta.directedOffset;
+          const vy = tangent.x * meta.directedOffset;
+          vecs.push({ x: vx, y: vy });
+          sumX += vx;
+          sumY += vy;
+          validCount += 1;
+        }
+        // 若同线单线站两侧偏移方向相反（如侧翻），不做圆心偏移，交由 Stage 6 平滑归心
+        if (vecs.length === 2 && vecs[0].x * vecs[1].x + vecs[0].y * vecs[1].y < 0) {
+          return;
+        }
+        if (validCount > 0) {
+          let dx = sumX / validCount;
+          let dy = sumY / validCount;
+          const mag = Math.hypot(dx, dy);
+          if (mag > maxNudge) {
+            dx = (dx / mag) * maxNudge;
+            dy = (dy / mag) * maxNudge;
+          }
+          stationTrackNudges.set(stId, { dx, dy });
+        }
+      });
+
+      // Stage 6A: 未被微调的单线端点站（如仅单侧区间触发共线避让的分岔站），继续标记端点归心
+      indexed.forEach((sec) => {
         const meta = bySectionId.get(sec.input.id);
         if (!meta || Math.abs(meta.directedOffset) <= 0.4) return;
-        const tangent = atStart ? sec.tStart : sec.tEnd;
-        const nx = -tangent.y;
-        const ny = tangent.x;
-        sumX += nx * meta.directedOffset;
-        sumY += ny * meta.directedOffset;
-        validCount += 1;
-      }
-      if (validCount > 0) {
-        let dx = sumX / validCount;
-        let dy = sumY / validCount;
-        const mag = Math.hypot(dx, dy);
-        if (mag > maxNudge) {
-          dx = (dx / mag) * maxNudge;
-          dy = (dy / mag) * maxNudge;
+        const startSingle = (stationLineCounts[sec.input.startStationId] || 0) === 1;
+        const endSingle = (stationLineCounts[sec.input.endStationId] || 0) === 1;
+        if (startSingle && !stationTrackNudges.has(sec.input.startStationId)) {
+          meta.pinStartToCenter = true;
         }
-        stationTrackNudges.set(stId, { dx, dy });
+        if (endSingle && !stationTrackNudges.has(sec.input.endStationId)) {
+          meta.pinEndToCenter = true;
+        }
+      });
+    }
+
+    // Stage 6B: 全网同线站点无缝衔接与大偏移换乘站收束锚定
+    // 消除以下 3 类悬空断线：
+    // 1) 同条线路在换乘站两侧槽位数变化/偏移跳变（如 3 线变 6 线、或 4 线分岔成 1 线）；
+    // 2) 同条线路在转角换乘站两侧各自法向平移导致的转角裂口（以精确角平分线斜接点衔接）；
+    // 3) 5 线及以上大簇最外侧轨道超出换乘站圆圈半径，导致端点悬在站外空白处。
+    const maxAttachRadius = Math.max(10.0, Math.abs(gap) * 1.2);
+    const outerRingCap = Math.max(14.5, Math.abs(gap) * 1.65);
+    const clampVec = (vx: number, vy: number, maxLen: number) => {
+      const mag = Math.hypot(vx, vy);
+      if (mag <= maxLen || mag <= EPS) return { x: vx, y: vy };
+      return { x: (vx / mag) * maxLen, y: (vy / mag) * maxLen };
+    };
+    const setAnchor = (meta: SectionParallelMeta, atStart: boolean, anchor: { x: number; y: number }) => {
+      if (atStart) {
+        if (!meta.pinStartToCenter) meta.startAnchor = anchor;
+      } else if (!meta.pinEndToCenter) {
+        meta.endAnchor = anchor;
       }
+    };
+
+    const byLineAndStation = new Map<string, Array<{ sec: IndexedSection; atStart: boolean }>>();
+    incidentByStation.forEach((items, stId) => {
+      items.forEach((item) => {
+        const key = `${item.sec.input.lineId}::${stId}`;
+        const list = byLineAndStation.get(key);
+        if (list) list.push(item);
+        else byLineAndStation.set(key, [item]);
+      });
     });
 
-    // Stage 6: 任何未被微调的单线端点站（例如仅单侧区间触发共线避让的分岔站），标记端点归心，确保线路永远精准接入站点圆心
-    indexed.forEach((sec) => {
-      const meta = bySectionId.get(sec.input.id);
-      if (!meta || Math.abs(meta.directedOffset) <= 0.4) return;
-      const startSingle = (stationLineCounts[sec.input.startStationId] || 0) === 1;
-      const endSingle = (stationLineCounts[sec.input.endStationId] || 0) === 1;
-      if (startSingle && !stationTrackNudges.has(sec.input.startStationId)) {
-        meta.pinStartToCenter = true;
+    byLineAndStation.forEach((items) => {
+      if (items.length === 0) return;
+      const firstItem = items[0];
+      const stId = firstItem.atStart ? firstItem.sec.input.startStationId : firstItem.sec.input.endStationId;
+      const rawPt = firstItem.atStart
+        ? firstItem.sec.input.points[0]
+        : firstItem.sec.input.points[firstItem.sec.input.points.length - 1];
+      const nudge = stationTrackNudges.get(stId);
+      const stCenter = nudge ? { x: rawPt.x + nudge.dx, y: rawPt.y + nudge.dy } : { x: rawPt.x, y: rawPt.y };
+      const isSingleUnnudged = Boolean(stationLineCounts && (stationLineCounts[stId] || 0) === 1 && !nudge);
+
+      const endpoints = items.map(({ sec, atStart }) => {
+        const meta = bySectionId.get(sec.input.id);
+        const off = meta?.directedOffset || 0;
+        const pinned = Boolean(atStart ? meta?.pinStartToCenter : meta?.pinEndToCenter);
+        const t = atStart ? sec.tStart : sec.tEnd;
+        const pt =
+          pinned || Math.abs(off) <= EPS
+            ? { x: rawPt.x, y: rawPt.y }
+            : { x: rawPt.x - t.y * off, y: rawPt.y + t.x * off };
+        return { sec, atStart, meta, off, pt };
+      });
+
+      if (items.length === 1) {
+        const ep = endpoints[0];
+        if (!ep.meta || isSingleUnnudged) return;
+        if (nudge) {
+          if (Math.hypot(ep.pt.x - stCenter.x, ep.pt.y - stCenter.y) > 0.8) {
+            setAnchor(ep.meta, ep.atStart, stCenter);
+          }
+          return;
+        }
+        const vx = ep.pt.x - stCenter.x;
+        const vy = ep.pt.y - stCenter.y;
+        if (Math.hypot(vx, vy) > outerRingCap) {
+          const clamped = clampVec(vx, vy, maxAttachRadius);
+          setAnchor(ep.meta, ep.atStart, { x: stCenter.x + clamped.x, y: stCenter.y + clamped.y });
+        }
+        return;
       }
-      if (endSingle && !stationTrackNudges.has(sec.input.endStationId)) {
-        meta.pinEndToCenter = true;
+
+      if (isSingleUnnudged) return;
+
+      if (nudge) {
+        const needFix = endpoints.some((ep) => Math.hypot(ep.pt.x - stCenter.x, ep.pt.y - stCenter.y) > 0.8);
+        if (needFix) {
+          endpoints.forEach((ep) => {
+            if (ep.meta) setAnchor(ep.meta, ep.atStart, stCenter);
+          });
+        }
+        return;
+      }
+
+      if (items.length === 2) {
+        const a = endpoints[0];
+        const b = endpoints[1];
+        if (!a.meta || !b.meta) return;
+        if (Math.abs(a.off) <= 0.4 && Math.abs(b.off) <= 0.4) return;
+
+        const gapBetween = Math.hypot(a.pt.x - b.pt.x, a.pt.y - b.pt.y);
+        const distA = Math.hypot(a.pt.x - stCenter.x, a.pt.y - stCenter.y);
+        const distB = Math.hypot(b.pt.x - stCenter.x, b.pt.y - stCenter.y);
+        if (gapBetween <= 1.2 && distA <= outerRingCap && distB <= outerRingCap) {
+          return;
+        }
+
+        let sharedAnchor: { x: number; y: number };
+        if (Math.abs(a.off) <= 0.4 || Math.abs(b.off) <= 0.4) {
+          sharedAnchor = stCenter;
+        } else {
+          // 统一按 a 驶入站点 -> b 驶离站点 的连续遍历方向检查是否为同侧等距转角
+          const tIn = a.atStart ? { x: -a.sec.tStart.x, y: -a.sec.tStart.y } : a.sec.tEnd;
+          const dIn = a.atStart ? -a.off : a.off;
+          const tOut = b.atStart ? b.sec.tStart : { x: -b.sec.tEnd.x, y: -b.sec.tEnd.y };
+          const dOut = b.atStart ? b.off : -b.off;
+          const nIn = { x: -tIn.y, y: tIn.x };
+          const nOut = { x: -tOut.y, y: tOut.x };
+          const miterDenom = 1 + (nIn.x * nOut.x + nIn.y * nOut.y);
+
+          if (Math.abs(dIn - dOut) <= 0.8 && miterDenom >= 0.45) {
+            const mvx = ((nIn.x + nOut.x) / miterDenom) * dIn;
+            const mvy = ((nIn.y + nOut.y) / miterDenom) * dIn;
+            const capped = Math.hypot(mvx, mvy) > outerRingCap ? clampVec(mvx, mvy, maxAttachRadius) : { x: mvx, y: mvy };
+            sharedAnchor = { x: stCenter.x + capped.x, y: stCenter.y + capped.y };
+          } else {
+            const vAx = a.pt.x - stCenter.x;
+            const vAy = a.pt.y - stCenter.y;
+            const vBx = b.pt.x - stCenter.x;
+            const vBy = b.pt.y - stCenter.y;
+            if (vAx * vBx + vAy * vBy < 0) {
+              // 站点两侧发生换侧，在站点圆心平滑过渡
+              sharedAnchor = stCenter;
+            } else {
+              // 站点两侧偏移大小变化（如 2 线并入 6 线）：取较靠近站点一侧作为锚点，使窄侧笔直入站、宽侧平滑收束
+              const chosenX = distA <= distB ? vAx : vBx;
+              const chosenY = distA <= distB ? vAy : vBy;
+              const clamped = clampVec(chosenX, chosenY, maxAttachRadius);
+              sharedAnchor = { x: stCenter.x + clamped.x, y: stCenter.y + clamped.y };
+            }
+          }
+        }
+
+        if (Math.hypot(a.pt.x - sharedAnchor.x, a.pt.y - sharedAnchor.y) > 0.25) {
+          setAnchor(a.meta, a.atStart, sharedAnchor);
+        }
+        if (Math.hypot(b.pt.x - sharedAnchor.x, b.pt.y - sharedAnchor.y) > 0.25) {
+          setAnchor(b.meta, b.atStart, sharedAnchor);
+        }
+        return;
+      }
+
+      // 同线 3 支及以上分岔站：若任一支存在偏离或相互错位，统一收敛至站点圆心
+      const maxSpread = endpoints.reduce(
+        (acc, ep) => Math.max(acc, Math.hypot(ep.pt.x - stCenter.x, ep.pt.y - stCenter.y)),
+        0
+      );
+      if (maxSpread > 1.2) {
+        endpoints.forEach((ep) => {
+          if (ep.meta && Math.hypot(ep.pt.x - stCenter.x, ep.pt.y - stCenter.y) > 0.25) {
+            setAnchor(ep.meta, ep.atStart, stCenter);
+          }
+        });
       }
     });
   }

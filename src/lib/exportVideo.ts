@@ -591,7 +591,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         stationById,
         stationWorld,
         settings.cornerRadius,
-        videoSectionOffsets.get(section.id) || 0
+        videoSectionOffsets.get(section.id) || 0,
+        videoParallelLayout.bySectionId.get(section.id)
       )
     ])
   );
@@ -744,7 +745,8 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       stationById,
       stationWorld,
       settings.cornerRadius,
-      videoSectionOffsets
+      videoSectionOffsets,
+      videoParallelLayout.bySectionId
     );
     const metrics = getPathMetrics(worldPoints);
     const canvasLength = metrics.totalLength * defaultCamera.scale;
