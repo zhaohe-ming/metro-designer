@@ -76,33 +76,67 @@ describe('projectFile serialization & compatibility', () => {
     expect(junc.labelPosition).toBe('hidden');
   });
 
-  test('normalizes legacy bundled Shanghai .metro partial proOps without throwing on header servicePatterns.length', () => {
-    const shanghaiPath = path.resolve(process.cwd(), '上海轨道交通全网_1993-2025.metro');
-    const rawText = fs.readFileSync(shanghaiPath, 'utf8');
-    const parsed = parseMetroProjectJson(rawText, '上海轨道交通全网_1993-2025.metro');
-
-    expect(parsed.proOps).toBeDefined();
-    expect(Array.isArray(parsed.proOps!.servicePatterns)).toBe(true);
-    expect(parsed.proOps!.servicePatterns.length).toBe(0);
-    expect(Object.keys(parsed.proOps!.lineSpecs).length).toBeGreaterThan(0);
-    expect((parsed.proOps!.sharedTrackLinePairs || []).length).toBeGreaterThan(0);
-
-    // Round-trip save -> reopen preserves normalized proOps
-    const reserialized = serializeMetroProject({
-      name: parsed.name,
-      lines: parsed.lines,
-      stations: parsed.stations,
-      sections: parsed.sections,
-      mapSettings: parsed.mapSettings,
-      currentLineId: parsed.currentLineId,
-      viewport: parsed.viewport,
-      proOps: parsed.proOps
+  test('normalizes legacy .metro partial proOps without throwing on header servicePatterns.length', () => {
+    // Self-contained legacy .metro payload mirroring historical partial proOps (missing servicePatterns, partial lineSpecs + sharedTrackLinePairs)
+    const legacyPartialPayload = JSON.stringify({
+      format: METRO_PROJECT_FORMAT,
+      version: 1,
+      name: '上海轨道交通全网_1993-2025',
+      lines: [
+        { id: 'sh_1', name: '1号线', color: '#E4002B', stationIds: ['s1', 's2'], sectionIds: ['e1'] },
+        { id: 'sh_3', name: '3号线', color: '#FFD100', stationIds: ['s1', 's2'], sectionIds: ['e2'] }
+      ],
+      stations: [
+        { id: 's1', name: '上海火车站', x: 0, y: 0 },
+        { id: 's2', name: '宝山路', x: 120, y: 0 }
+      ],
+      sections: [
+        { id: 'e1', lineId: 'sh_1', startStationId: 's1', endStationId: 's2' },
+        { id: 'e2', lineId: 'sh_3', startStationId: 's1', endStationId: 's2' }
+      ],
+      mapSettings: DEFAULT_MAP_SETTINGS,
+      proOps: {
+        lineSpecs: {
+          sh_1: { trainType: '8A', maxSpeedKmh: 80 }
+        },
+        sharedTrackLinePairs: ['sh_1|sh_3']
+      }
     });
-    const reopened = parseMetroProjectJson(reserialized, '上海轨道交通全网_1993-2025.metro');
-    expect(reopened.proOps).toBeDefined();
-    expect(Array.isArray(reopened.proOps!.servicePatterns)).toBe(true);
-    expect(Object.keys(reopened.proOps!.lineSpecs)).toEqual(Object.keys(parsed.proOps!.lineSpecs));
-    expect(reopened.proOps!.sharedTrackLinePairs).toEqual(parsed.proOps!.sharedTrackLinePairs);
+
+    const verifyRoundTrip = (rawText: string, fileName: string) => {
+      const parsed = parseMetroProjectJson(rawText, fileName);
+
+      expect(parsed.proOps).toBeDefined();
+      expect(Array.isArray(parsed.proOps!.servicePatterns)).toBe(true);
+      expect(parsed.proOps!.servicePatterns.length).toBe(0);
+      expect(Object.keys(parsed.proOps!.lineSpecs).length).toBeGreaterThan(0);
+      expect((parsed.proOps!.sharedTrackLinePairs || []).length).toBeGreaterThan(0);
+
+      // Round-trip save -> reopen preserves normalized proOps
+      const reserialized = serializeMetroProject({
+        name: parsed.name,
+        lines: parsed.lines,
+        stations: parsed.stations,
+        sections: parsed.sections,
+        mapSettings: parsed.mapSettings,
+        currentLineId: parsed.currentLineId,
+        viewport: parsed.viewport,
+        proOps: parsed.proOps
+      });
+      const reopened = parseMetroProjectJson(reserialized, fileName);
+      expect(reopened.proOps).toBeDefined();
+      expect(Array.isArray(reopened.proOps!.servicePatterns)).toBe(true);
+      expect(Object.keys(reopened.proOps!.lineSpecs)).toEqual(Object.keys(parsed.proOps!.lineSpecs));
+      expect(reopened.proOps!.sharedTrackLinePairs).toEqual(parsed.proOps!.sharedTrackLinePairs);
+    };
+
+    verifyRoundTrip(legacyPartialPayload, '上海轨道交通全网_1993-2025.metro');
+
+    // Also verify the real local archive if present on developer workstations (excluded from git repo)
+    const shanghaiPath = path.resolve(process.cwd(), '上海轨道交通全网_1993-2025.metro');
+    if (fs.existsSync(shanghaiPath)) {
+      verifyRoundTrip(fs.readFileSync(shanghaiPath, 'utf8'), '上海轨道交通全网_1993-2025.metro');
+    }
   });
 
   test('preserves ridership-only and demand-zone-only proOps edits across .metro save -> reopen', () => {
