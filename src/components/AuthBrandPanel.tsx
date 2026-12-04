@@ -6,13 +6,8 @@ const AuthBrandPanel: React.FC = () => {
   return (
     <div className={`auth-brand-panel${isDesktopClient ? ' auth-brand-panel--desktop' : ''}`}>
       <div className="auth-brand-badge">
-        <svg width="22" height="24" viewBox="0 0 24 26" fill="none" aria-hidden="true" focusable="false">
-          <rect x="4" y="2" width="16" height="18" rx="4" stroke="currentColor" strokeWidth="1.7" />
-          <rect x="7" y="6" width="10" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="8" cy="16" r="1.3" fill="currentColor" /><circle cx="16" cy="16" r="1.3" fill="currentColor" />
-          <path d="m8 20-3 4m11-4 3 4M7 23h10" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-        </svg>
-        <span>TRANSITCANVAS</span>
+        <i className="auth-brand-badge__dot" aria-hidden="true" />
+        <span>TransitCanvas</span>
       </div>
       <div className="auth-brand-copy">
         <h2 className="auth-brand-title"><span>从一条线路开始，</span><span>画出整座城市的地铁图。</span></h2>

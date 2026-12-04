@@ -1,8 +1,8 @@
 {
-  "version": "1.1.0",
-  "versionCode": 2,
+  "version": "1.2.0",
+  "versionCode": 3,
   "minAndroid": "8.0",
-  "downloadUrl": "/downloads/TransitCanvas-Android-1.1.0.apk",
-  "sha256": "3df3fe5d1d0edf3f9e46059bd57813d232ea60da1d8a1773bb2e22b44c0bbee9",
-  "size": 918703
+  "downloadUrl": "/downloads/TransitCanvas-Android-1.2.0.apk",
+  "sha256": "6ed4744e72e918bbdd22c772e5c0d1ae7dc08f6190e9206d8b68b5c65bc8dd9f",
+  "size": 918663
 }

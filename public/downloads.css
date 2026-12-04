@@ -21,7 +21,8 @@ a:focus-visible, summary:focus-visible { outline: 3px solid #2563eb; outline-off
 .shell { width: min(1400px, 87.5%); margin-inline: auto; }
 .download-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 24px; }
 .download-header a { text-decoration: none; }
-.download-brand { display: inline-flex; align-items: center; gap: 12px; color: #123574; font-size: 20px; font-weight: 750; letter-spacing: 0.025em; white-space: nowrap; }
+.download-brand { display: inline-flex; align-items: center; gap: 12px; color: #152238; font-family: var(--font-display); font-size: 21px; font-weight: 700; letter-spacing: 0.01em; white-space: nowrap; }
+.download-brand i { width: 13px; height: 13px; border-radius: 50%; background: #2563eb; box-shadow: 0 0 0 5px #eff6ff; flex-shrink: 0; }
 .download-back { font-size: 16px; white-space: nowrap; }
 .download-back:hover, .download-release:hover { color: #1d4ed8; }
 .download-main { display: grid; grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr); align-items: center; gap: 40px; padding-top: 44px; padding-bottom: 40px; }
@@ -72,8 +73,8 @@ a:focus-visible, summary:focus-visible { outline: 3px solid #2563eb; outline-off
 }
 @media (max-width: 539px) {
   .download-header { gap: 14px; padding-block: 22px; }
-  .download-brand { gap: 8px; font-size: 15px; letter-spacing: 0; }
-  .download-brand svg { width: 23px; height: 26px; }
+  .download-brand { gap: 9px; font-size: 18px; letter-spacing: 0.01em; }
+  .download-brand i { width: 10px; height: 10px; box-shadow: 0 0 0 4px #eff6ff; }
   .download-back { font-size: 15px; }
   .download-main { padding-top: 24px; gap: 36px; }
   .download-title { gap: 18px; margin-block: 24px; font-size: 32px; }
