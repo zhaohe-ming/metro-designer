@@ -65,10 +65,8 @@
     },
     "publish": [
       {
-        "provider": "github",
-        "owner": "zhaohe-ming",
-        "repo": "metro-designer",
-        "releaseType": "release"
+        "provider": "generic",
+        "url": "https://pub-ac3b538bc52a4c13bede9b9d62bfcf4f.r2.dev/windows"
       }
     ]
   },
