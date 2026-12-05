@@ -3,7 +3,7 @@
 在浏览器里绘制城市轨道线网、造景轻城市、推演快慢车运行图与客流仿真，并导出 60fps「按开通日期演进」的动态演示视频。
 
 - **在线访问**：https://www.transitcanvas.com
-- **Windows 客户端（v1.3.0）**：[下载页面](https://www.transitcanvas.com/downloads.html) · Windows 10 / 11 x64，内置离线工作台资源，支持断网读写本地 `.metro` 工程，安装包与更新源托管于 Cloudflare R2，联网与网页版共用账号及云端地图。
+- **Windows 客户端（v1.3.1）**：[下载页面](https://www.transitcanvas.com/downloads.html) · Windows 10 / 11 x64，内置离线工作台资源，支持断网读写本地 `.metro` 工程，安装包与更新源托管于 Cloudflare R2，联网与网页版共用账号及云端地图。
 - **Android 客户端（v1.2.1）**：[下载页面](https://www.transitcanvas.com/android.html) · Android 8.0+ 在线 WebView 客户端，支持 SAF 系统文件导出/导入。
 - **详细架构全景**：见 [`docs/architecture.md`](docs/architecture.md) · 桌面打包说明见 [`desktop/README.md`](desktop/README.md) · 移动端交互见 [`docs/mobile-interactions.md`](docs/mobile-interactions.md)。
 

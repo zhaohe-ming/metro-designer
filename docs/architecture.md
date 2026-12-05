@@ -10,7 +10,7 @@
 flowchart TB
   subgraph Clients["四端客户端"]
     Web["Web 桌面 / 移动浏览器<br/>www.transitcanvas.com"]
-    Win["Windows 客户端 v1.3.0<br/>Electron 本地离线优先"]
+    Win["Windows 客户端 v1.3.1<br/>Electron 本地离线优先"]
     And["Android 客户端 v1.2.1<br/>WebView + SAF 原生读写"]
   end
 
@@ -53,7 +53,7 @@ flowchart TB
 - **后端 API**：`https://api.transitcanvas.com`（Render Node/Express，严格 CORS 白名单 + `helmet` + 多级限流 + 24h 自动封禁）
 - **生产数据库**：Neon PostgreSQL（默认开启 TLS 严格证书校验 `server/lib/pgSsl.js`，本地无 `DATABASE_URL` 时自动回退 `server/data/db.json`）
 - **客户端分发**：
-  - Windows `v1.3.0`（NSIS x64 + `latest.yml` + `.blockmap` + `SHA256SUMS.txt`）→ Cloudflare R2
+  - Windows `v1.3.1`（NSIS x64 + `latest.yml` + `.blockmap` + `SHA256SUMS.txt`）→ Cloudflare R2
   - Android `v1.2.1`（签名 APK + Adaptive Icon）→ Vercel `public/downloads/`
 - **发信服务**：Resend（已配置 `mail.transitcanvas.com` SPF/DKIM/MX）
 
