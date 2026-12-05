@@ -231,7 +231,7 @@ test('full account recovery drill migrates and verifies all 17 tables idempotent
     maps: [{ id: 'm1', user_id: 'u1', name: 'Shanghai Pro', revision: 4, lines: [{ id: 'l1' }], stations: [{ id: 's1' }], sections: [], map_settings: {} }],
     map_pro_ops: [{ map_id: 'm1', schema_version: 1, pro_ops: { version: 1, servicePatterns: [{ id: 'sp1' }] } }],
     user_entitlements: [{ user_id: 'u1', tier: 'founding', source: 'paid_code', founding_number: 7, expires_at: null }],
-    invite_codes: [{ code: 'FOUNDING-007', kind: 'founding_paid', grant_tier: 'founding', used_count: 1 }],
+    invite_codes: [{ code: 'FOUNDING-007', kind: 'founding_paid', grant_tier: 'founding', grant_days: 7, used_count: 1 }],
     invite_redemptions: [{ id: 'ir1', code: 'FOUNDING-007', user_id: 'u1', granted_tier: 'founding' }],
     gallery_works: [{ id: 'gw1', owner_id: 'u1', source_map_id: 'm1', version: 1, payload: { visibility: 'public' } }],
     gallery_reactions: [{ work_id: 'gw1', user_id: 'u1', kind: 'like' }],
@@ -291,13 +291,18 @@ test('full account recovery drill migrates and verifies all 17 tables idempotent
   newPool.tables.set('gallery_works', [origTargetWork]);
 
   const origTargetCode = { ...newPool.tables.get('invite_codes')[0] };
-  newPool.tables.set('invite_codes', [{ ...origTargetCode, used_count: 0 }]);
+  newPool.tables.set('invite_codes', [{ ...origTargetCode, grant_days: 30 }]);
   const codeDrifted = await runVerification(newPool, oldPool, { log: () => {} });
   assert.equal(codeDrifted.ok, false);
   assert.ok(codeDrifted.issues.some((msg) => msg.includes('invite_codes') && msg.includes('同键异值')));
   newPool.tables.set('invite_codes', [origTargetCode]);
 
   const origTargetFb = { ...newPool.tables.get('user_feedback')[0] };
+  // Even when title/description/status match verbatim, drifting user_id ownership MUST be caught
+  newPool.tables.set('user_feedback', [{ ...origTargetFb, user_id: 'u_other' }]);
+  const fbOwnerDrifted = await runVerification(newPool, oldPool, { log: () => {} });
+  assert.equal(fbOwnerDrifted.ok, false);
+  assert.ok(fbOwnerDrifted.issues.some((msg) => msg.includes('user_feedback') && msg.includes('同键异值')));
   newPool.tables.set('user_feedback', [{ ...origTargetFb, status: 'closed', admin_reply: 'stale' }]);
   const fbDrifted = await runVerification(newPool, oldPool, { log: () => {} });
   assert.equal(fbDrifted.ok, false);

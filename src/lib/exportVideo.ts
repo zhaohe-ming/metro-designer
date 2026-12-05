@@ -374,6 +374,58 @@ export function computeVideoVisualMetrics(input: VideoVisualMetricsInput): Video
   };
 }
 
+export function layoutIntroTitleLines(params: {
+  text: string;
+  maxWidth: number;
+  initialFontSize: number;
+  minFontSize: number;
+  measureWidth: (text: string, fontSize: number) => number;
+}): { fontSize: number; lines: string[] } {
+  const { text, maxWidth, initialFontSize, minFontSize, measureWidth } = params;
+  const clean = String(text || '');
+  if (!clean) return { fontSize: initialFontSize, lines: [''] };
+
+  const singleFullW = measureWidth(clean, initialFontSize);
+  if (singleFullW <= maxWidth) {
+    return { fontSize: initialFontSize, lines: [clean] };
+  }
+  const shrunkSingle = Math.floor((initialFontSize * maxWidth) / Math.max(1, singleFullW));
+  if (shrunkSingle >= minFontSize) {
+    return { fontSize: shrunkSingle, lines: [clean] };
+  }
+
+  // 单行触及字号下限时自动均分折行，避免窄屏 720p 竖版裁切合法长度标题
+  const chars = Array.from(clean);
+  if (chars.length <= 1) {
+    return { fontSize: minFontSize, lines: [clean] };
+  }
+  const mid = Math.ceil(chars.length / 2);
+  let splitIdx = mid;
+  const searchRadius = Math.min(5, Math.floor(chars.length / 4));
+  for (let delta = 0; delta <= searchRadius; delta += 1) {
+    const right = mid + delta;
+    const left = mid - delta;
+    if (right < chars.length && /[\s·—\-/：:，,、]/.test(chars[right - 1])) {
+      splitIdx = right;
+      break;
+    }
+    if (left > 1 && /[\s·—\-/：:，,、]/.test(chars[left - 1])) {
+      splitIdx = left;
+      break;
+    }
+  }
+  const line1 = chars.slice(0, splitIdx).join('').trim() || chars.slice(0, mid).join('');
+  const line2 = chars.slice(splitIdx).join('').trim() || chars.slice(mid).join('');
+  const lines = [line1, line2].filter(Boolean);
+
+  let fontSize = Math.max(minFontSize, Math.round(initialFontSize * 0.78));
+  const longestW = Math.max(...lines.map((line) => measureWidth(line, fontSize)));
+  if (longestW > maxWidth) {
+    fontSize = Math.max(14, Math.floor((fontSize * maxWidth) / Math.max(1, longestW)));
+  }
+  return { fontSize, lines };
+}
+
 export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRenderer {
   const {
     segments,
@@ -2529,14 +2581,25 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       const liftY = (1 - enterU) * 14 * uiScale;
       const maxTitleW = width - Math.round(112 * uiScale);
 
-      // 先测算主标题与副标题字号，以字高为基准拉开舒展的垂直留白
+      // 先测算主标题（超长时按实测宽度自动折行）与副标题字号，以字高为基准拉开舒展的垂直留白
       const kickerPx = Math.max(11, Math.round(14 * uiScale));
-      let mainFontSize = Math.max(30, Math.round((isPortrait ? 64 : 84) * uiScale));
-      ctx.font = `800 ${mainFontSize}px ${SANS_STACK}`;
-      const measuredMain = ctx.measureText(titleText).width;
-      if (measuredMain > maxTitleW) {
-        mainFontSize = Math.max(24, Math.floor((mainFontSize * maxTitleW) / measuredMain));
-      }
+      const initialMainFontSize = Math.max(30, Math.round((isPortrait ? 64 : 84) * uiScale));
+      const minMainFontSize = Math.max(24, Math.round((isPortrait ? 28 : 32) * uiScale));
+      const titleLayout = layoutIntroTitleLines({
+        text: titleText,
+        maxWidth: maxTitleW,
+        initialFontSize: initialMainFontSize,
+        minFontSize: minMainFontSize,
+        measureWidth: (sample, px) => {
+          ctx.font = `800 ${px}px ${SANS_STACK}`;
+          return ctx.measureText(sample).width;
+        }
+      });
+      const mainFontSize = titleLayout.fontSize;
+      const titleLines = titleLayout.lines;
+      const mainLineStep = Math.round(mainFontSize * 1.24);
+      const mainBlockHeight =
+        titleLines.length > 1 ? mainLineStep * (titleLines.length - 1) + mainFontSize : mainFontSize;
 
       let subFontSize = Math.max(14, Math.round((isPortrait ? 21 : 25) * uiScale));
       if (effectiveSubtitle) {
@@ -2547,11 +2610,13 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         }
       }
 
-      const mainY = height / 2 - Math.round((effectiveSubtitle ? (isPortrait ? 18 : 20) : 6) * uiScale) + liftY;
+      const mainCenterY = height / 2 - Math.round((effectiveSubtitle ? (isPortrait ? 18 : 20) : 6) * uiScale) + liftY;
+      const mainTopY = mainCenterY - Math.round(mainBlockHeight * 0.5);
+      const mainBottomY = mainCenterY + Math.round(mainBlockHeight * 0.5);
       const kickerGap = Math.round((isPortrait ? 26 : 30) * uiScale);
-      const kickerY = mainY - Math.round(mainFontSize * 0.5) - kickerGap - Math.round(kickerPx * 0.5);
+      const kickerY = mainTopY - kickerGap - Math.round(kickerPx * 0.5);
       const subtitleGap = Math.round((isPortrait ? 46 : 58) * uiScale);
-      const subY = mainY + Math.round(mainFontSize * 0.5) + subtitleGap + Math.round(subFontSize * 0.5);
+      const subY = mainBottomY + subtitleGap + Math.round(subFontSize * 0.5);
 
       // 顶部等宽英文导语（Kicker）
       ctx.font = `600 ${kickerPx}px ${MONO_STACK}`;
@@ -2560,12 +2625,16 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       ctx.fillStyle = kickerColor;
       ctx.fillText('URBAN RAIL TRANSIT CHRONICLE', width / 2, kickerY);
 
-      // 主标题
+      // 主标题（支持窄屏超长标题居中双行排版）
       ctx.font = `800 ${mainFontSize}px ${SANS_STACK}`;
       ctx.lineWidth = Math.max(4, 10 * uiScale);
-      ctx.strokeText(titleText, width / 2, mainY);
       ctx.fillStyle = primaryText;
-      ctx.fillText(titleText, width / 2, mainY);
+      const firstLineY = mainCenterY - ((titleLines.length - 1) * mainLineStep) / 2;
+      titleLines.forEach((lineText, idx) => {
+        const ly = firstLineY + idx * mainLineStep;
+        ctx.strokeText(lineText, width / 2, ly);
+        ctx.fillText(lineText, width / 2, ly);
+      });
 
       // 副标题（用户自定义或自动生成的年代里程摘要）
       if (effectiveSubtitle) {

@@ -1737,9 +1737,16 @@ const App: React.FC = () => {
           localProjectRef.current?.filePath && hasDesktopBridge()
             ? await handleSaveLocalProject(false)
             : await handleSaveMap();
-        if (saved) {
-          performLogout();
+        if (!saved) return;
+        if (dirtyRef.current || proOpsDirtyRef.current) {
+          message.warning(
+            isEn
+              ? 'New edits were made while saving, so you stayed signed in to keep them safe.'
+              : '保存期间检测到新的修改尚未保存，已留在当前工作台以保护作品'
+          );
+          return;
         }
+        performLogout();
       }
     });
   };
@@ -2337,12 +2344,12 @@ const App: React.FC = () => {
 
   const handleSaveMap = async (
     rawOptions?:
-      | { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string }
+      | { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string; overrideMapId?: string }
       | React.SyntheticEvent
   ): Promise<boolean> => {
     const saveOpts =
       rawOptions && typeof rawOptions === 'object' && !('nativeEvent' in rawOptions)
-        ? (rawOptions as { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string })
+        ? (rawOptions as { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string; overrideMapId?: string })
         : undefined;
     if (!userProfile) { requestGuestAuth('save'); return false; }
     if (saveMapInFlightRef.current) return false;
@@ -2353,7 +2360,7 @@ const App: React.FC = () => {
     const wasVisible = saveMapVisible;
     const ticket = documentSessionRef.current.capture();
     const requestToken = getToken();
-    const targetMapId = currentMap?.id;
+    const targetMapId = saveOpts?.overrideMapId ?? currentMap?.id;
     const isSavingAsCopy = Boolean(saveOpts?.saveAsCopy);
     const shouldUpdateExisting = Boolean(targetMapId) && !isSavingAsCopy;
     const sourceProOpsAlreadyLoaded = Boolean(targetMapId && proOpsLoadedMapIdRef.current === targetMapId);
@@ -2421,9 +2428,8 @@ const App: React.FC = () => {
           message.destroy('save-map');
           const serverMap = reconciled.existingMap;
           upsertSavedMap(serverMap);
-          if (documentSessionRef.current.isSameDocument(ticket)) {
-            setCurrentMap(serverMap);
-          }
+          // 不将 serverMap 的新版本号写入 currentMap：画布仍是本地草稿版本，
+          // 用户取消冲突弹窗后再次普通保存仍会重新触发冲突，避免误用云端新版本号覆盖另一台设备的修改。
           setSaveConflict({
             mapId: serverMap.id,
             mapName: name,
@@ -2522,9 +2528,7 @@ const App: React.FC = () => {
           : null;
         if (conflict) {
           message.destroy('save-map');
-          if (!shouldUpdateExisting && documentSessionRef.current.isSameDocument(ticket)) {
-            setCurrentMap(conflict.serverMap);
-          }
+          // 保持 currentMap 反映本地画布真实基线，不把刚发现的云端版本号写入 currentMap。
           setSaveConflict(conflict);
           setRemoteUpdateNotice(conflict.serverMap);
           upsertSavedMap(conflict.serverMap);
@@ -2620,7 +2624,8 @@ const App: React.FC = () => {
     try {
       await handleSaveMap({
         saveAsCopy: true,
-        overrideName: buildConflictCopyName(saveConflict.mapName)
+        overrideName: buildConflictCopyName(saveConflict.mapName),
+        overrideMapId: saveConflict.mapId
       });
     } finally {
       setSaveConflictBusy(null);
@@ -2641,29 +2646,29 @@ const App: React.FC = () => {
     if (!saveConflict || saveConflictBusy) return;
     setSaveConflictBusy('overwrite');
     try {
-      await handleSaveMap({ forceOverwrite: true });
+      await handleSaveMap({ forceOverwrite: true, overrideMapId: saveConflict.mapId });
     } finally {
       setSaveConflictBusy(null);
     }
   };
 
   const handleOpenBannerConflict = () => {
-    if (!remoteUpdateNotice || !currentMap) return;
-    if (!dirtyRef.current) {
+    if (!remoteUpdateNotice) return;
+    if (!dirtyRef.current && currentMap) {
       void loadLatestCloudMapById(remoteUpdateNotice.id);
       return;
     }
     setSaveConflict({
-      mapId: currentMap.id,
-      mapName: currentMap.name,
+      mapId: currentMap?.id || remoteUpdateNotice.id,
+      mapName: currentMap?.name || remoteUpdateNotice.name,
       serverMap: remoteUpdateNotice,
       localCounts: {
         lineCount: lines.length,
         stationCount: stations.filter((s) => !isJunctionStation(s)).length,
         sectionCount: sections.length
       },
-      localUpdatedAt: currentMap.updatedAt,
-      localRevision: currentMap.revision
+      localUpdatedAt: currentMap?.updatedAt,
+      localRevision: currentMap?.revision ?? 1
     });
   };
 

@@ -833,8 +833,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
             name: row.name,
             createdAt: toIsoDate(row.created_at),
             updatedAt: toIsoDate(row.updated_at),
-            revision: normalizeRevision(row.revision),
-            ...(didInsert ? {} : { deduplicated: true })
+            revision: normalizeRevision(row.revision)
           };
         } catch (err) {
           try { await client.query('ROLLBACK'); } catch { /* ignore */ }

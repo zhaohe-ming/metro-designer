@@ -137,13 +137,14 @@ function buildRowSignature(table, row) {
   if (table === 'invite_codes') {
     const used = Number(row.used_count ?? 0);
     const maxUses = Number(row.max_uses ?? 1);
+    const grantDays = row.grant_days == null ? null : Number(row.grant_days);
     return {
       pk: String(row.code),
-      summary: `kind=${String(row.kind || '')} used=${used}/${maxUses} disabled=${Boolean(row.disabled)}`,
+      summary: `kind=${String(row.kind || '')} days=${grantDays ?? '-'} used=${used}/${maxUses} disabled=${Boolean(row.disabled)}`,
       digest: digestCanonical({
         kind: String(row.kind || ''),
         grant_tier: String(row.grant_tier || ''),
-        duration_days: row.duration_days == null ? null : Number(row.duration_days),
+        grant_days: grantDays,
         max_uses: maxUses,
         used_count: used,
         disabled: Boolean(row.disabled),
@@ -178,7 +179,9 @@ function buildRowSignature(table, row) {
     };
   }
   if (table === 'user_feedback') {
+    const ownerUserId = row.user_id == null ? null : String(row.user_id);
     const bodyDigest = digestCanonical({
+      user_id: ownerUserId,
       category: String(row.category || ''),
       title: String(row.title || ''),
       description: String(row.description || ''),
@@ -189,7 +192,7 @@ function buildRowSignature(table, row) {
     });
     return {
       pk: String(row.id),
-      summary: `status=${String(row.status || 'open')} body=${bodyDigest}`,
+      summary: `user=${ownerUserId ?? 'guest'} status=${String(row.status || 'open')} body=${bodyDigest}`,
       digest: bodyDigest
     };
   }

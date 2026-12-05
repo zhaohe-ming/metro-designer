@@ -118,6 +118,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submittedMode, setSubmittedMode] = useState<null | 'signed_in' | 'guest'>(null);
+  const [submittedFeedbackId, setSubmittedFeedbackId] = useState<string>('');
   const [authExpiredPrompt, setAuthExpiredPrompt] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -165,6 +166,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
     else if (initialTab === 'mine' && isSignedIn) setActiveTab('mine');
     else setActiveTab('submit');
     setSubmittedMode(null);
+    setSubmittedFeedbackId('');
     setAuthExpiredPrompt(false);
   }, [open, initialTab, isAdmin, isSignedIn]);
 
@@ -354,6 +356,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
       setDescription('');
       setScreenshotDataUrl('');
       setSubmittedMode(created.userId ? 'signed_in' : 'guest');
+      setSubmittedFeedbackId(created.id || '');
       message.success(isEn ? 'Feedback submitted. Thank you!' : '反馈已收到，感谢你的支持！');
       if (created.userId && isSignedIn) void loadMyFeedback(0, false);
     } catch (err: any) {
@@ -498,18 +501,51 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   message={isEn ? 'Thank you — your feedback has been recorded!' : '已收到你的反馈，我们会尽快查看并跟进！'}
                   description={
                     submittedMode === 'signed_in'
-                      ? (isEn ? 'You can track progress and replies anytime in "My Feedback".' : '你可以随时切换到「我的反馈」查看处理进度与开发者回复。')
-                      : (isEn ? 'Submitted as guest and delivered to the developer inbox.' : '已以游客身份提交并送达开发者收件箱。')
+                      ? (
+                          <span>
+                            {isEn ? 'You can track progress and replies anytime in "My Feedback".' : '你可以随时切换到「我的反馈」查看处理进度与开发者回复。'}
+                            {submittedFeedbackId ? `（${isEn ? 'ID' : '编号'}：${submittedFeedbackId}）` : ''}
+                          </span>
+                        )
+                      : (
+                          <span>
+                            {isEn
+                              ? `Submitted as guest and delivered to the developer inbox. Reference ID: ${submittedFeedbackId || '-'} (keep this ID if you need to request deletion via feedback/contact channels).`
+                              : `已以游客身份提交并送达开发者收件箱。反馈编号：${submittedFeedbackId || '-'}（如需后续申请删除，可凭此编号联系开发者处理）。`}
+                          </span>
+                        )
                   }
                   action={
-                    submittedMode === 'signed_in' && isSignedIn ? (
-                      <Button size="small" type="primary" onClick={() => setActiveTab('mine')}>
-                        {isEn ? 'View My Feedback' : '查看我的反馈'}
-                      </Button>
-                    ) : undefined
+                    <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                      {submittedFeedbackId ? (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            if (navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(submittedFeedbackId).then(
+                                () => message.success(isEn ? 'Feedback ID copied' : '已复制反馈编号'),
+                                () => message.info(submittedFeedbackId)
+                              );
+                            } else {
+                              message.info(submittedFeedbackId);
+                            }
+                          }}
+                        >
+                          {isEn ? 'Copy ID' : '复制编号'}
+                        </Button>
+                      ) : null}
+                      {submittedMode === 'signed_in' && isSignedIn ? (
+                        <Button size="small" type="primary" onClick={() => setActiveTab('mine')}>
+                          {isEn ? 'View My Feedback' : '查看我的反馈'}
+                        </Button>
+                      ) : null}
+                    </div>
                   }
                   closable
-                  onClose={() => setSubmittedMode(null)}
+                  onClose={() => {
+                    setSubmittedMode(null);
+                    setSubmittedFeedbackId('');
+                  }}
                 />
               ) : null}
 

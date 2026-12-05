@@ -313,6 +313,104 @@ test('PostgreSQL updateMap issues atomic transaction with revision guard SQL and
   assert.equal(res.serverMap.stationCount, 28);
 });
 
+test('PostgreSQL updateMap commits v1 -> v2 -> v3 cleanly without post-commit rollback or ReferenceError', async () => {
+  const row = {
+    id: 'm_pg_ok',
+    user_id: 'u1',
+    name: '初版线网',
+    lines: [{ id: 'l1' }],
+    stations: [{ id: 's1' }],
+    sections: [],
+    map_settings: {},
+    revision: 1,
+    created_at: '2026-12-05T10:00:00.000Z',
+    updated_at: '2026-12-05T10:00:00.000Z'
+  };
+  const ops = [];
+  const fakePool = {
+    async query(sql) {
+      if (sql.includes('CREATE TABLE')) return { rows: [], rowCount: 0 };
+      if (/^SELECT \* FROM maps WHERE id = \$1 AND user_id = \$2/i.test(sql.trim())) {
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    async connect() {
+      return {
+        async query(sql, params) {
+          const trimmed = String(sql).trim();
+          ops.push(trimmed.split(/\s+/)[0].toUpperCase());
+          if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') {
+            return { rows: [], rowCount: 0 };
+          }
+          if (trimmed.startsWith('SELECT * FROM maps')) {
+            return { rows: [{ ...row }], rowCount: 1 };
+          }
+          if (trimmed.startsWith('UPDATE maps')) {
+            const expectedRev = params[8];
+            if (row.revision !== expectedRev) return { rows: [], rowCount: 0 };
+            row.name = params[2];
+            row.lines = JSON.parse(params[3]);
+            row.stations = JSON.parse(params[4]);
+            row.sections = JSON.parse(params[5]);
+            row.map_settings = JSON.parse(params[6]);
+            row.updated_at = params[7];
+            row.revision += 1;
+            return {
+              rows: [{
+                id: row.id,
+                name: row.name,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                revision: row.revision
+              }],
+              rowCount: 1
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        release() {}
+      };
+    }
+  };
+
+  const { storage } = createStorage({
+    pgPool: fakePool,
+    dataDir: os.tmpdir(),
+    dbPath: path.join(os.tmpdir(), 'unused-pg-ok-test.json'),
+    violationKeepMs: 60_000
+  });
+
+  // v1 -> v2
+  const v2 = await storage.updateMap('u1', 'm_pg_ok', {
+    name: '二版线网',
+    lines: [{ id: 'l1' }],
+    stations: [{ id: 's1' }, { id: 's2' }],
+    sections: [],
+    expectedRevision: 1
+  });
+  assert.equal(v2.revision, 2);
+  assert.equal(v2.name, '二版线网');
+  assert.equal('deduplicated' in v2, false);
+  assert.equal(ops.includes('ROLLBACK'), false, 'successful commit must never trigger post-commit ROLLBACK');
+
+  // Re-open reads v2
+  const loaded = await storage.getMap('u1', 'm_pg_ok');
+  assert.equal(loaded.revision, 2);
+  assert.equal(loaded.stations.length, 2);
+
+  // v2 -> v3
+  const v3 = await storage.updateMap('u1', 'm_pg_ok', {
+    name: '三版线网',
+    lines: [{ id: 'l1' }],
+    stations: [{ id: 's1' }, { id: 's2' }, { id: 's3' }],
+    sections: [],
+    expectedRevision: 2
+  });
+  assert.equal(v3.revision, 3);
+  assert.equal(ops.includes('ROLLBACK'), false);
+});
+
 test('PostgreSQL updateMap rolls back entire transaction if map_pro_ops write fails', async () => {
   const queries = [];
   let released = false;
