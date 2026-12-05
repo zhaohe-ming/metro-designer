@@ -15,6 +15,7 @@ import {
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import AIApiSettingsModal from './AIApiSettingsModal';
+import AIMarkdownProse from './AIMarkdownProse';
 import { AIOperation } from '../api';
 import { AI_CONFIG_CHANGED_EVENT, getActiveAiBadgeLabel } from '../lib/aiCustomConfig';
 import { isDefaultPlaceholderStationName } from '../lib/networkEngine';
@@ -1136,12 +1137,7 @@ const AssistantTurn: React.FC<AssistantTurnProps> = ({
   return (
     <div className="metro-ai-row metro-ai-row--assistant">
       <div className="metro-ai-assistant-wrap">
-        {content ? (
-          <div className="metro-ai-prose">
-            {content}
-            {streaming ? <span className="metro-ai-typing-cursor">▋</span> : null}
-          </div>
-        ) : null}
+        {content ? <AIMarkdownProse content={content} streaming={Boolean(streaming)} /> : null}
 
         {hasOps ? (
           <div className={`metro-ai-ops-card ${stateClass}`}>
