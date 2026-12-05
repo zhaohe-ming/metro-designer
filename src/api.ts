@@ -7,7 +7,6 @@ import {
   touchAuthActivity
 } from './lib/authSession';
 import { getActiveCustomAiHeaders } from './lib/aiCustomConfig';
-import { stitchGeoStaticMapBlob } from './lib/geoTileMap';
 
 export {
   AUTH_IDLE_TTL_MS,
@@ -459,7 +458,7 @@ export const api = {
       { method: 'PUT', body: JSON.stringify({ proOps }) },
       'login'
     ),
-  getAmapStaticMap: (params: {
+  getAmapStaticMap: async (params: {
     center: [number, number];
     zoom: number;
     width: number;
@@ -467,5 +466,24 @@ export const api = {
     style?: string;
     scale?: 1 | 2;
     signal?: AbortSignal;
-  }) => stitchGeoStaticMapBlob(params)
+  }): Promise<Blob> => {
+    const token = getToken();
+    const qs = new URLSearchParams({
+      lng: params.center[0].toFixed(6),
+      lat: params.center[1].toFixed(6),
+      zoom: String(Math.round(params.zoom)),
+      width: String(Math.round(params.width)),
+      height: String(Math.round(params.height)),
+      scale: String(params.scale === 2 ? 2 : 1)
+    });
+    const res = await fetch(`${API_BASE_URL}/api/amap/static-map?${qs.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: params.signal
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new ApiError((data as any).message || '未启用静态地理底图导出服务', res.status, (data as any).code);
+    }
+    return res.blob();
+  }
 };

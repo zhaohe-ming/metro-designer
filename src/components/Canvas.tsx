@@ -22,7 +22,7 @@ import {
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape } from 'react-konva';
-import { message, Dropdown, Tooltip, Spin } from 'antd';
+import { Button, message, Dropdown, Tooltip, Spin } from 'antd';
 import {
   CheckOutlined,
   CloseOutlined,
@@ -91,6 +91,7 @@ import {
 } from '../lib/graphOps';
 import { AppAction } from '../lib/commandParser';
 import { useAmapViewport } from '../lib/useAmapViewport';
+import { AMAP_KEY_REQUIRED_ERROR } from '../amapLoader';
 import { createId } from '../utils/id';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import CanvasStartPrompt from './CanvasStartPrompt';
@@ -202,6 +203,8 @@ interface CanvasProps {
   onCreateLine?: () => void;
   onStartWithLightCity?: () => void;
   onStartWithAmap?: () => void;
+  onOpenAmapSettings?: () => void;
+  onSwitchToPlainBaseMap?: () => void;
   externalOpenTerrainSculptSeq?: number;
   viewCommand?: { seq: number; action: AppAction } | null;
   mobileViewControlsHost?: HTMLDivElement | null;
@@ -243,6 +246,8 @@ const Canvas: React.FC<CanvasProps> = ({
   onCreateLine,
   onStartWithLightCity,
   onStartWithAmap,
+  onOpenAmapSettings,
+  onSwitchToPlainBaseMap,
   externalOpenTerrainSculptSeq,
   viewCommand,
   mobileViewControlsHost,
@@ -5628,9 +5633,36 @@ const Canvas: React.FC<CanvasProps> = ({
             color: darkLoadingSurface ? '#e2e8f0' : '#475569'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, maxWidth: 440, padding: 28, fontSize: 15 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 460, padding: 28, fontSize: 14.5, textAlign: 'center', lineHeight: 1.65 }}>
             {!amapError && <Spin />}
-            <span>{amapError || (isEn ? 'Loading map and network…' : '正在加载地图与线网…')}</span>
+            {amapError === AMAP_KEY_REQUIRED_ERROR ? (
+              <>
+                <span style={{ fontWeight: 600 }}>
+                  {isEn
+                    ? 'Personal AMap Web (JS API) Key Required'
+                    : '需要配置个人高德 Web 端（JS API）Key'}
+                </span>
+                <span style={{ fontSize: 13, opacity: 0.85 }}>
+                  {isEn
+                    ? 'This map uses a geographic basemap. Add your personal AMap key (stored locally only) to load the map, or switch to Plain Canvas to keep editing all lines and stations.'
+                    : '当前作品使用真实地理底图。请填写个人高德 Web 端（JS API）Key 加载底图，或直接转为纯画布继续编辑（全部线路与站点完整保留）。'}
+                </span>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+                  {onOpenAmapSettings ? (
+                    <Button type="primary" onClick={onOpenAmapSettings}>
+                      {isEn ? 'Configure AMap Key' : '配置个人高德 Key'}
+                    </Button>
+                  ) : null}
+                  {onSwitchToPlainBaseMap ? (
+                    <Button onClick={onSwitchToPlainBaseMap}>
+                      {isEn ? 'Switch to Plain Canvas' : '转为纯画布继续'}
+                    </Button>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              <span>{amapError || (isEn ? 'Loading map and network…' : '正在加载地图与线网…')}</span>
+            )}
           </div>
         </div>
         );

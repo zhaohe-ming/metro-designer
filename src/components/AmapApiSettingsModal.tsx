@@ -2,15 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Button, Input, message } from 'antd';
 import {
   CheckCircleOutlined,
-  CompassOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   KeyOutlined,
   SafetyCertificateOutlined
 } from '@ant-design/icons';
 import DraggableModal from './DraggableModal';
-import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import {
+  clearCustomAmapConfig,
   CustomAmapConfig,
   hasConfiguredCustomAmapKey,
   loadCustomAmapConfig,
@@ -82,8 +81,7 @@ const AmapApiSettingsModal: React.FC<AmapApiSettingsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const saved = loadCustomAmapConfig();
-    // 若用户尚未保存过 Key 就点进本配置框，默认展开「高德矢量底图」填表与新手引导，省去多点一次
-    setDraft(hasConfiguredCustomAmapKey(saved) ? saved : { ...saved, enabled: true });
+    setDraft({ ...saved, enabled: true });
     setShowKey(false);
     setShowSec(false);
     setTestResult(null);
@@ -97,8 +95,15 @@ const AmapApiSettingsModal: React.FC<AmapApiSettingsModalProps> = ({
     setTestResult({ ok: res.ok, text: localizeAmapTestMessage(res, isEn) });
   };
 
+  const handleClear = () => {
+    clearCustomAmapConfig();
+    setDraft({ enabled: true, apiKey: '', securityJsCode: '' });
+    setTestResult(null);
+    message.success(isEn ? 'Cleared saved AMap key' : '已清除本机保存的高德 Key');
+  };
+
   const handleSave = () => {
-    if (draft.enabled && draft.apiKey.trim().length < 16) {
+    if (draft.apiKey.trim().length < 16) {
       message.warning(
         isEn
           ? 'Follow the 4-step guide above to paste a 32-character AMap Web (JS API) key'
@@ -106,138 +111,56 @@ const AmapApiSettingsModal: React.FC<AmapApiSettingsModalProps> = ({
       );
       return;
     }
-    const saved = saveCustomAmapConfig(draft);
+    const saved = saveCustomAmapConfig({ ...draft, enabled: true });
     if (saved.enabled) {
       if (!isCurrentlyGeoMode && onActivateGeoMode) {
         onActivateGeoMode();
       }
       message.success(
         isEn
-          ? 'Switched to AMap vector basemap (WGS-84 station coordinates aligned automatically)'
-          : '已切换至高德矢量底图引擎（自动纠偏对齐 WGS-84 车站坐标）'
-      );
-    } else {
-      message.success(
-        isEn ? 'Switched back to built-in tile basemap' : '已切换回内置免配置瓦片底图'
+          ? 'Saved AMap Web (JS API) key (WGS-84 station coordinates aligned automatically)'
+          : '已保存并启用高德矢量底图（自动纠偏对齐 WGS-84 车站坐标）'
       );
     }
     onClose();
   };
 
-  const keyReady = draft.apiKey.trim().length >= 16;
+  const hasSavedKey = hasConfiguredCustomAmapKey();
 
   return (
     <DraggableModal
       open={open}
       onCancel={onClose}
       width={540}
-      title={isEn ? 'City Basemap Engine & AMap Key Settings' : '地理底图引擎与自有高德 Key 设置'}
+      title={isEn ? 'Personal AMap Web (JS API) Key Settings' : '个人高德 Web 端（JS API）Key 设置'}
       footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <div>
-            {draft.enabled ? (
-              <Button loading={testing} onClick={() => void handleTest()}>
-                {isEn ? 'Test AMap connection' : '测试高德连接'}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Button loading={testing} onClick={() => void handleTest()}>
+              {isEn ? 'Test AMap connection' : '测试高德连接'}
+            </Button>
+            {hasSavedKey ? (
+              <Button danger onClick={handleClear}>
+                {isEn ? 'Clear key' : '清除已保存 Key'}
               </Button>
             ) : null}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <Button onClick={onClose}>{isEn ? 'Cancel' : '取消'}</Button>
             <Button type="primary" onClick={handleSave}>
-              {draft.enabled
-                ? isCurrentlyGeoMode
-                  ? isEn
-                    ? 'Save & switch to AMap'
-                    : '保存并立即切换高德底图'
-                  : isEn
-                    ? 'Save & enable AMap basemap'
-                    : '保存并开启高德地理底图'
+              {isCurrentlyGeoMode
+                ? isEn
+                  ? 'Save & reload AMap'
+                  : '保存并立即生效'
                 : isEn
-                  ? 'Save & use built-in tiles'
-                  : '保存并切回内置瓦片'}
+                  ? 'Save & enable AMap basemap'
+                  : '保存并开启高德地理底图'}
             </Button>
           </div>
         </div>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <ElasticCapsuleTabs<'tile' | 'amap'>
-          block
-          ariaLabel={isEn ? 'Basemap rendering engine' : '地理底图渲染引擎'}
-          value={draft.enabled ? 'amap' : 'tile'}
-          onChange={(mode) => {
-            setTestResult(null);
-            const nextEnabled = mode === 'amap';
-            setDraft((prev) => {
-              const updated = { ...prev, enabled: nextEnabled };
-              if (!nextEnabled || prev.apiKey.trim().length >= 16) {
-                saveCustomAmapConfig(updated);
-                message.success(
-                  nextEnabled
-                    ? isEn
-                      ? 'Switched to AMap vector basemap'
-                      : '已一键切换为高德矢量底图引擎'
-                    : isEn
-                      ? 'Switched back to built-in tile basemap'
-                      : '已一键切回内置免配置瓦片底图'
-                );
-              }
-              return updated;
-            });
-          }}
-          options={[
-            { value: 'tile', label: isEn ? 'Built-in tile basemap' : '内置免配瓦片底图' },
-            {
-              value: 'amap',
-              label: keyReady
-                ? isEn
-                  ? 'AMap Vector (Ready)'
-                  : '高德矢量底图（已就绪）'
-                : isEn
-                  ? 'AMap Vector (Custom Key)'
-                  : '高德矢量底图（自有 Key）'
-            }
-          ]}
-        />
-
-        {!draft.enabled ? (
-          <div
-            style={{
-              padding: '14px 16px',
-              borderRadius: 14,
-              background: 'var(--color-surface-subtle, #f8fafc)',
-              border: '1px solid var(--color-border, #e2e8f0)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              fontSize: 13,
-              lineHeight: 1.65
-            }}
-          >
-            <div style={{ fontWeight: 700, fontSize: 14 }}>
-              <CompassOutlined style={{ marginRight: 6 }} />
-              {isEn
-                ? 'Active: Built-in public tile basemap (OpenStreetMap / CARTO)'
-                : '当前正在使用：内置免配置公开瓦片底图（OpenStreetMap / CARTO）'}
-            </div>
-            <div style={{ color: 'var(--color-text-muted, #64748b)' }}>
-              {isEn ? (
-                <>
-                  Works out of the box with global city coverage and direct video export—no account required. For sharper{' '}
-                  <strong>native AMap WebGL vector roads, waterways, and light/dark palettes</strong> in Chinese cities,
-                  switch to "AMap Vector" above and enter a free personal key.
-                </>
-              ) : (
-                <>
-                  优点是无需注册任何账号开箱即用、支持全球城市与直接合成导出视频；如果你希望在国内城市获得更干净锐利的
-                  <strong>高德原版 WebGL 矢量道路、水系与雅士灰/幻影黑配色</strong>，只需切换到上方「高德矢量底图」按引导免费领一个个人
-                  Key 填入即可。
-                </>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
             <div
               style={{
                 padding: '11px 13px',
@@ -445,8 +368,6 @@ const AmapApiSettingsModal: React.FC<AmapApiSettingsModalProps> = ({
                 </span>
               )}
             </div>
-          </div>
-        )}
       </div>
     </DraggableModal>
   );

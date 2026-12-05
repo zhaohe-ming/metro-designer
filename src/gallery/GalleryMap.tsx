@@ -5,6 +5,8 @@ import Canvas from '../components/Canvas';
 import {Graph} from './api';
 import {AppAction} from '../lib/commandParser';
 import {migrateLegacyGcj02MapToWgs84} from '../lib/coordTransform';
+import {isCustomAmapActive} from '../lib/amapCustomConfig';
+import {lngLatToWorldPx} from '../lib/geoTileMap';
 import {normalizeMapSettings} from '../types';
 const noop=()=>{};
 export default function GalleryMap({
@@ -25,6 +27,40 @@ export default function GalleryMap({
       sections:graph.sections||[],
       mapSettings:normalizeMapSettings(graph.mapSettings)
     });
+    // 未配置个人高德 Key 时，广场只读预览自动按经纬度相对位置投影至纯净示意图，确保访客零门槛流畅浏览线网
+    if (migrated.mapSettings.baseMap.mode === 'amap' && !isCustomAmapActive()) {
+      const z = migrated.mapSettings.baseMap.amap?.zoom || 12;
+      const toPt = (item: { x: number; y: number; lng?: number; lat?: number }) =>
+        typeof item.lng === 'number' && typeof item.lat === 'number'
+          ? lngLatToWorldPx(item.lng, item.lat, z)
+          : { x: item.x, y: item.y };
+      const allPts = [
+        ...migrated.stations.map(toPt),
+        ...migrated.sections.flatMap((s) => (s.waypoints || []).map(toPt))
+      ];
+      const cx = allPts.length ? (Math.min(...allPts.map((p) => p.x)) + Math.max(...allPts.map((p) => p.x))) / 2 : 0;
+      const cy = allPts.length ? (Math.min(...allPts.map((p) => p.y)) + Math.max(...allPts.map((p) => p.y))) / 2 : 0;
+      const stations = migrated.stations.map((st) => {
+        const p = toPt(st);
+        return { ...st, x: p.x - cx + 640, y: p.y - cy + 360 };
+      });
+      const sections = migrated.sections.map((sec) => ({
+        ...sec,
+        waypoints: (sec.waypoints || []).map((wp) => {
+          const p = toPt(wp);
+          return { ...wp, x: p.x - cx + 640, y: p.y - cy + 360 };
+        })
+      }));
+      return {
+        ...graph,
+        stations,
+        sections,
+        mapSettings: normalizeMapSettings({
+          ...migrated.mapSettings,
+          baseMap: { ...migrated.mapSettings.baseMap, mode: 'plain' }
+        })
+      };
+    }
     return {...graph,stations:migrated.stations,sections:migrated.sections,mapSettings:migrated.mapSettings};
   },[graph]);
   useEffect(()=>{

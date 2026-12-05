@@ -1,7 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const ai = require('./lib/ai');
-const { createTileProxyHandler } = require('./lib/tileProxy');
 
 test('resolveAiEndpointConfig normalizes valid HTTPS providers and rejects SSRF / private / HTTP targets', () => {
   // Auto-adds /v1 for OpenAI / SiliconFlow / Moonshot root domains & strips /chat/completions
@@ -92,47 +91,6 @@ test('email strict delivery does not silently pretend ok in production when Rese
     process.env.NODE_ENV = prevEnv;
     delete require.cache[require.resolve('./lib/email')];
   }
-});
-
-test('tileProxy caches valid tiles and sets CORS headers for untainted Canvas export', async () => {
-  let upstreamCalls = 0;
-  const handler = createTileProxyHandler({
-    fetchImpl: async () => {
-      upstreamCalls += 1;
-      return {
-        ok: true,
-        headers: { get: () => 'image/png' },
-        arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer
-      };
-    }
-  });
-
-  const makeRes = () => ({
-    code: 200,
-    headers: {},
-    body: null,
-    status(c) { this.code = c; return this; },
-    setHeader(k, v) { this.headers[k] = v; },
-    json(b) { this.body = b; return this; },
-    send(b) { this.body = b; return this; }
-  });
-
-  const res1 = makeRes();
-  await handler({ params: { style: 'dark', z: '11', x: '1685', y: '775.png' } }, res1);
-  assert.equal(res1.code, 200);
-  assert.equal(res1.headers['Access-Control-Allow-Origin'], '*');
-  assert.equal(res1.headers['X-Tile-Cache'], 'MISS');
-  assert.equal(upstreamCalls, 1);
-
-  const res2 = makeRes();
-  await handler({ params: { style: 'dark', z: '11', x: '1685', y: '775.png' } }, res2);
-  assert.equal(res2.code, 200);
-  assert.equal(res2.headers['X-Tile-Cache'], 'HIT');
-  assert.equal(upstreamCalls, 1);
-
-  const badRes = makeRes();
-  await handler({ params: { style: 'normal', z: '2', x: '99', y: '0' } }, badRes);
-  assert.equal(badRes.code, 400);
 });
 
 test('server normalizeMapSettings preserves light-city features and hideWaypoints', () => {

@@ -128,7 +128,7 @@ function buildRoundedRouteSvgPath(pts, radii, defaultR) {
   d.push(`L ${last.x.toFixed(2)} ${last.y.toFixed(2)}`);
   return d.join(' ');
 }
-function artwork(work, baseImage, baseAttribution = '© OpenStreetMap') {
+function artwork(work, baseImage, baseAttribution = '© 高德地图') {
   const graph = work.snapshot, dark = graph.mapSettings.canvasTheme === 'dark';
   const geo = graph.mapSettings.baseMap.mode === 'amap';
   const points = [...graph.stations, ...graph.sections.flatMap(edge => edge.waypoints || [])];

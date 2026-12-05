@@ -1,6 +1,8 @@
-import { GeoBounds, GeoPixel, GeoTileMap } from './lib/geoTileMap';
+import { GeoBounds, GeoPixel } from './lib/geoTileMap';
 import { gcj02ToWgs84, wgs84ToGcj02 } from './lib/coordTransform';
 import { isCustomAmapActive, loadCustomAmapConfig } from './lib/amapCustomConfig';
+
+export const AMAP_KEY_REQUIRED_ERROR = 'AMAP_KEY_REQUIRED';
 
 export interface GeoBaseMapSDK {
   Map: any;
@@ -8,19 +10,13 @@ export interface GeoBaseMapSDK {
   Bounds: any;
 }
 
-const BUILTIN_TILE_SDK: GeoBaseMapSDK = {
-  Map: GeoTileMap,
-  Pixel: GeoPixel,
-  Bounds: GeoBounds
-};
-
 let cachedScriptKey = '';
 let cachedRealAMap: any = null;
 let inflightLoadPromise: Promise<any> | null = null;
 
 /**
  * 将高德 JS API 2.0 原生 GCJ-02 地图实例透明包装为统一 WGS-84 接口，
- * 使内置标准瓦片与用户自配高德矢量底图来回一键切换时，车站与线路坐标零偏移、无需改存档。
+ * 保证既有 WGS-84 经纬度线网存档零偏移对齐显示。
  */
 class AmapWgs84AdapterMap {
   private realMap: any;
@@ -168,10 +164,6 @@ function loadOfficialAmapJsSdk(apiKey: string, securityJsCode: string): Promise<
   }
   cachedRealAMap = null;
   delete (window as any).__metroRealAMap;
-  // 清理内置瓦片挂载在 window.AMap 上的占位对象，让高德官方脚本正常注入
-  if ((window as any).AMap === BUILTIN_TILE_SDK) {
-    delete (window as any).AMap;
-  }
 
   cachedScriptKey = compositeKey;
   inflightLoadPromise = new Promise((resolve, reject) => {
@@ -189,7 +181,7 @@ function loadOfficialAmapJsSdk(apiKey: string, securityJsCode: string): Promise<
       window.clearTimeout(timer);
       inflightLoadPromise = null;
       const injected = (window as any).AMap;
-      if (injected && typeof injected.Map === 'function' && injected.Map !== GeoTileMap) {
+      if (injected && typeof injected.Map === 'function') {
         cachedRealAMap = injected;
         (window as any).__metroRealAMap = injected;
         resolve(injected);
@@ -219,31 +211,27 @@ export const getAmapConfig = () => {
     };
   }
   return {
-    key: 'open-tile-builtin',
-    securityCode: 'open-tile-builtin'
+    key: '',
+    securityCode: ''
   };
 };
 
 export const loadAmap = async (): Promise<GeoBaseMapSDK> => {
-  if (isCustomAmapActive()) {
-    const cfg = loadCustomAmapConfig();
-    const RealAMap = await loadOfficialAmapJsSdk(cfg.apiKey, cfg.securityJsCode);
-    const wrappedSdk: GeoBaseMapSDK = {
-      Map: AmapWgs84AdapterMap,
-      Pixel: GeoPixel,
-      Bounds: GeoBounds
-    };
-    if (typeof window !== 'undefined') {
-      (window as any).__metroRealAMap = RealAMap;
-      (window as any).AMap = wrappedSdk;
-    }
-    return wrappedSdk;
+  if (!isCustomAmapActive()) {
+    throw new Error(AMAP_KEY_REQUIRED_ERROR);
   }
-
+  const cfg = loadCustomAmapConfig();
+  const RealAMap = await loadOfficialAmapJsSdk(cfg.apiKey, cfg.securityJsCode);
+  const wrappedSdk: GeoBaseMapSDK = {
+    Map: AmapWgs84AdapterMap,
+    Pixel: GeoPixel,
+    Bounds: GeoBounds
+  };
   if (typeof window !== 'undefined') {
-    (window as any).AMap = BUILTIN_TILE_SDK;
+    (window as any).__metroRealAMap = RealAMap;
+    (window as any).AMap = wrappedSdk;
   }
-  return BUILTIN_TILE_SDK;
+  return wrappedSdk;
 };
 
 /**

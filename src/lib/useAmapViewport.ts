@@ -1,5 +1,5 @@
 import { RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { getAmapConfig, loadAmap } from '../amapLoader';
+import { AMAP_KEY_REQUIRED_ERROR, getAmapConfig, loadAmap } from '../amapLoader';
 import { CUSTOM_AMAP_CHANGED_EVENT } from './amapCustomConfig';
 import { AmapBaseMapSettings } from '../types';
 
@@ -169,7 +169,7 @@ export function useAmapViewport(options: Options) {
     }
     if (!key) {
       clearTimers();
-      setState({ readyKey: null, error: '地理底图初始化配置无效' });
+      setState({ readyKey: null, error: AMAP_KEY_REQUIRED_ERROR });
       return;
     }
     let disposed = false;

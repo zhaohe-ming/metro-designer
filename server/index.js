@@ -8,7 +8,6 @@ const zlib = require('zlib');
 const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
 const ai = require('./lib/ai');
-const { createTileProxyHandler } = require('./lib/tileProxy');
 const { hasResendKey, APP_BASE_URL, sendFeedbackNotificationEmail } = require('./lib/email');
 const { DEFAULT_MAP_SETTINGS } = require('./lib/mapSettings');
 const { createStorage } = require('./lib/storage');
@@ -387,11 +386,10 @@ const amapLimiter = buildLimiter({
   max: 60,
   keyGenerator: (req) => req.userId || clientKey(req)
 });
-// 全局兜底：每个 IP 每 5 分钟最多 300 次（跳过独立受 tileLimiter 管控的开源地图瓦片路由，避免缩放地图误伤限流）
+// 全局兜底：每个 IP 每 5 分钟最多 300 次
 const globalLimiter = buildLimiter({
   windowMs: 5 * 60 * 1000,
-  max: 300,
-  skip: (req) => req.path.startsWith('/api/basemap/tile/')
+  max: 300
 });
 // 跨设备验证轮询：前端每 5 秒查一次"我这个会话验证好了没"，所以 1 分钟里有上限 12 次正常请求。
 // 设 60/min/IP 给点裕量；触发限流照样记 violation。
@@ -450,22 +448,12 @@ app.get('/api/health', asyncHandler(async (_req, res) => {
       galleryModeration: require('./lib/galleryAccess').resolveGalleryAdmins(process.env.GALLERY_ADMIN_EMAILS).size > 0,
       worksGallery: true,
       guestDraftImport: true,
-      openTileProxy: true,
       officialAi: ai.hasKey(),
       customAiByok: true,
       amapStaticMap: Boolean(AMAP_WEB_SERVICE_KEY)
     }
   });
 }));
-
-// 免 Key 开源地理底图瓦片缓存代理（每 IP/用户 15 分钟内允许充足的瓦片浏览请求）
-const tileLimiter = buildLimiter({
-  windowMs: 5 * 60 * 1000,
-  max: 900,
-  keyGenerator: (req) => clientKey(req)
-});
-const tileProxyHandler = createTileProxyHandler();
-app.get('/api/basemap/tile/:style/:z/:x/:y', tileLimiter, asyncHandler(tileProxyHandler));
 
 app.get('/api/amap/static-map', auth, amapLimiter, asyncHandler(async (req, res) => {
   if (!AMAP_WEB_SERVICE_KEY) {

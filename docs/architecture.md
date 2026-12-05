@@ -21,14 +21,13 @@ flowchart TB
 
   subgraph Backend["后端服务（Render · api.transitcanvas.com）"]
     API["Express API<br/>server/index.js + routes/*"]
-    Tile["开源底图瓦片代理<br/>server/lib/tileProxy.js"]
   end
 
   subgraph DataAnd3P["持久化与第三方服务"]
     Neon["Neon PostgreSQL（17 张表）<br/>本地开发自动回退 db.json"]
     Resend["Resend 邮件<br/>mail.transitcanvas.com"]
     AI["DeepSeek / 用户 BYOK<br/>SSE 流式工具调用"]
-    Maps["OSM / CARTO / 高德静态图"]
+    Maps["高德开放平台（可选个人 BYOK Key）"]
   end
 
   Web --> Vercel
@@ -44,8 +43,7 @@ flowchart TB
   API --> Neon
   API --> Resend
   API --> AI
-  Tile --> Maps
-  API --> Tile
+  Web -.->|可选自填 Key 直连| Maps
 ```
 
 ### 线上基础设施一览
@@ -130,8 +128,8 @@ flowchart TB
 
 GitHub Actions 工作流（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）在每次推送 `main` 时自动执行：
 1. `npm run typecheck` — TypeScript 全量严格类型检查
-2. `npm run test:ci` — **45 套 / 285 项** Jest 前端单元与组件测试（几何算法、工程生命周期护栏、Pro Ops 时刻表与客流、视频片头与视觉模型、画布加载、多语言等）
-3. `npm run test:node` — **76 项** Node 原生测试（覆盖 JSON 模式与 PostgreSQL 接口替身：后端安全/原子用户更新/AI IP 绑定与流大小上限/密码吊销、PG `updateMap` 正常提交与并发乐观锁、草稿幂等、反馈中心完整闭环与安全过滤、会员与邀请码、管理员统计按日去重活跃与鉴权、17 表搬库及 8 表逐主键同键异值演练、桌面端原子保存保护与离线协议；真实外部 Neon PostgreSQL 端到端写入由部署后冒烟验证覆盖）
+2. `npm run test:ci` — **46 套 / 287 项** Jest 前端单元与组件测试（几何算法、工程生命周期护栏、Pro Ops 时刻表与客流、AI Markdown 排版、视频片头与视觉模型、画布加载、多语言等）
+3. `npm run test:node` — **75 项** Node 原生测试（覆盖 JSON 模式与 PostgreSQL 接口替身：后端安全/原子用户更新/AI IP 绑定与流大小上限/密码吊销、PG `updateMap` 正常提交与并发乐观锁、草稿幂等、反馈中心完整闭环与安全过滤、会员与邀请码、管理员统计按日去重活跃与鉴权、17 表搬库及 8 表逐主键同键异值演练、桌面端原子保存保护与离线协议；真实外部 Neon PostgreSQL 端到端写入由部署后冒烟验证覆盖）
 4. `npm run test:gallery` — 隔离数据库端到端作品广场集成测试
 5. `npm run build` + 零 `.map` 源码映射泄露断言
 

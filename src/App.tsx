@@ -51,8 +51,7 @@ import { markCanvasOnboardingSeen } from './components/CanvasOnboardingModal';
 import {
   CUSTOM_AMAP_CHANGED_EVENT,
   hasConfiguredCustomAmapKey,
-  isCustomAmapActive,
-  setCustomAmapEngineEnabled
+  isCustomAmapActive
 } from './lib/amapCustomConfig';
 import {
   AI_CONFIG_CHANGED_EVENT,
@@ -1819,7 +1818,7 @@ const App: React.FC = () => {
 
     if (nextMode === 'amap') {
       if (!isOnline) {
-        message.info('在线地理底图需要联网加载瓦片，离线状态下可使用纯画布或轻城市底图自由绘制');
+        message.info('高德地理底图需要联网加载，离线状态下可使用纯画布或轻城市底图自由绘制');
         return;
       }
       let style = mapSettings.baseMap.amap?.style || 'normal';
@@ -4490,6 +4489,13 @@ const App: React.FC = () => {
                   setIsMobileSidebarOpen(false);
                   handleBaseMapModeChange('amap');
                 }}
+                onOpenAmapSettings={() => setAmapApiSettingsOpen(true)}
+                onSwitchToPlainBaseMap={() => {
+                  pushHistory();
+                  setMapSettings((prev) =>
+                    normalizeMapSettings({ ...prev, baseMap: { ...prev.baseMap, mode: 'plain' } })
+                  );
+                }}
                 externalOpenTerrainSculptSeq={openTerrainSculptSeq}
                 currentLineId={currentLineId}
                 lines={lines}
@@ -5414,43 +5420,34 @@ const App: React.FC = () => {
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
-                            marginBottom: 8,
-                            gap: 8
+                            gap: 8,
+                            flexWrap: 'wrap'
                           }}
                         >
-                          <div className="metro-settings-label" style={{ marginBottom: 0 }}>
-                            {language === 'en-US' ? 'Basemap Engine' : '地理底图引擎（一键切换）'}
+                          <div>
+                            <div className="metro-settings-label" style={{ marginBottom: 2 }}>
+                              {language === 'en-US' ? 'AMap Web (JS API) Key' : '高德地理底图（自有 Key）'}
+                            </div>
+                            <div style={{ fontSize: 12, color: 'var(--color-text-muted, #64748b)' }}>
+                              {customAmapActive && customAmapHasKey
+                                ? language === 'en-US'
+                                  ? 'Personal AMap key active (stored locally only)'
+                                  : '已启用本机个人高德 Key（仅保存在当前浏览器）'
+                                : language === 'en-US'
+                                  ? 'Configure your personal AMap Web (JS API) key to render the map'
+                                  : '请先配置个人高德 Web 端（JS API）Key 后加载矢量底图'}
+                            </div>
                           </div>
                           <Button size="small" type="primary" ghost onClick={() => setAmapApiSettingsOpen(true)}>
                             {customAmapHasKey
                               ? language === 'en-US'
-                                ? 'Amap Key…'
+                                ? 'Manage AMap Key…'
                                 : '管理高德 Key'
                               : language === 'en-US'
-                                ? 'Setup Amap Key…'
+                                ? 'Setup AMap Key…'
                                 : '配置高德 Key（附引导）'}
                           </Button>
                         </div>
-                        <ElasticCapsuleTabs<'tile' | 'amap'>
-                          ariaLabel="地理底图引擎切换"
-                          value={customAmapActive ? 'amap' : 'tile'}
-                          onChange={(nextEngine) => {
-                            if (nextEngine === 'amap' && !customAmapHasKey) {
-                              setAmapApiSettingsOpen(true);
-                              return;
-                            }
-                            setCustomAmapEngineEnabled(nextEngine === 'amap');
-                            message.success(
-                              nextEngine === 'amap'
-                                ? '已一键切换为高德矢量底图引擎'
-                                : '已一键切换为内置免配置瓦片底图'
-                            );
-                          }}
-                          options={[
-                            { value: 'tile', label: language === 'en-US' ? 'Built-in Tiles' : '内置免配瓦片' },
-                            { value: 'amap', label: language === 'en-US' ? 'Amap Vector (BYOK)' : '高德矢量底图' }
-                          ]}
-                        />
                       </section>
                     )}
 
@@ -5596,7 +5593,8 @@ const App: React.FC = () => {
               onClose={() => setAmapApiSettingsOpen(false)}
               isCurrentlyGeoMode={mapSettings.baseMap.mode === 'amap'}
               onActivateGeoMode={() => {
-                if (mapSettings.baseMap.mode !== 'amap') {
+                const chosenStyle = baseMapPickerStyle || mapSettings.baseMap.amap?.style || 'normal';
+                if (mapSettings.baseMap.mode !== 'amap' || baseMapPickerStyle) {
                   pushHistory();
                   setMapSettings((prev) =>
                     normalizeMapSettings({
@@ -5604,11 +5602,16 @@ const App: React.FC = () => {
                       baseMap: {
                         ...prev.baseMap,
                         mode: 'amap',
-                        amap: prev.baseMap.amap || DEFAULT_MAP_SETTINGS.baseMap.amap!
+                        amap: {
+                          ...(prev.baseMap.amap || DEFAULT_MAP_SETTINGS.baseMap.amap!),
+                          style: chosenStyle
+                        }
                       }
                     })
                   );
                 }
+                setBaseMapPickerStyle(null);
+                setSettingsVisible(false);
               }}
             />
           </React.Suspense>

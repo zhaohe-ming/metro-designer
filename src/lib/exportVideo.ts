@@ -2661,7 +2661,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       drawChronicleBottomHud(stats);
     }
 
-    if (isAmapVideo) {
+    if (isAmapVideo && (amapImages.length > 0 || isPreviewPlaceholderMap)) {
       ctx.save();
       const attrPx = Math.max(10, Math.round(12 * uiScale));
       ctx.font = `500 ${attrPx}px ${SANS_STACK}`;
@@ -2670,7 +2670,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       ctx.lineWidth = 3;
       ctx.strokeStyle = textHalo;
       ctx.fillStyle = secondaryText;
-      const attrText = isPreviewPlaceholderMap ? '预览示意网格（导出时自动加载高清地理底图）' : '© 地图数据 · 静态底图';
+      const attrText = isPreviewPlaceholderMap ? '预览示意网格（导出时叠加线网动画）' : '© 高德地图 · 静态底图';
       ctx.strokeText(attrText, width - Math.round(18 * uiScale), height - Math.round(10 * uiScale));
       ctx.fillText(attrText, width - Math.round(18 * uiScale), height - Math.round(10 * uiScale));
       ctx.restore();
@@ -2864,8 +2864,9 @@ export async function exportVideoFromStage(opts: ExportVideoOptions): Promise<Bl
       if (mapError) throw mapError;
     } catch (error) {
       releaseMaps();
+      amapImages.length = 0;
       throwIfVideoAborted(signal);
-      throw new Error(`地理底图加载失败，已停止导出：${error instanceof Error ? error.message : '请检查网络后重试'}`);
+      opts.onWarn?.('当前未启用静态地理底图导出服务，已使用纯净底板导出完整动态线网');
     } finally {
       signal?.removeEventListener('abort', abortMaps);
     }

@@ -5,8 +5,7 @@ import DraggableModal from './DraggableModal';
 import {
   CUSTOM_AMAP_CHANGED_EVENT,
   hasConfiguredCustomAmapKey,
-  isCustomAmapActive,
-  setCustomAmapEngineEnabled
+  isCustomAmapActive
 } from '../lib/amapCustomConfig';
 
 const styles: { value: AmapStyle; zh: string; en: string; hint: string; hintEn: string }[] = [
@@ -50,20 +49,72 @@ const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
     return () => window.removeEventListener(CUSTOM_AMAP_CHANGED_EVENT, sync);
   }, []);
   const en = language === 'en-US';
+  const ready = amapActive && hasKey;
+
+  const handlePrimaryClick = () => {
+    if (!ready) {
+      onOpenAmapSettings?.();
+      return;
+    }
+    onConfirm(selected);
+  };
+
   return (
-    <DraggableModal open={open} title={en ? 'Choose a basemap style' : '选择底图风格'}
-      onCancel={onCancel} width={580} className="metro-basemap-picker" wrapClassName="metro-basemap-wrap" destroyOnHidden
-      footer={<><Button onClick={onCancel}>{en ? 'Cancel' : '取消'}</Button>
-        <Button type="primary" onClick={() => onConfirm(selected)}>{en ? 'Start drawing' : '开始绘制'}</Button></>}>
-      <p className="metro-basemap-intro">{en ? 'Choose a look. You can change it in Settings → Map.' : '选一种喜欢的风格，之后可在“设置 → 地图”中切换。'}</p>
-      {hasContent && <p className="metro-basemap-intro">{en ? 'Existing lines and stations will automatically map onto the city view and scale with the map.' : '当前画布线网将自动映射到所选地图视野并跟随底图平移缩放，也可框选整片拖动对齐。'}</p>}
+    <DraggableModal
+      open={open}
+      title={en ? 'Choose an AMap basemap style' : '选择高德地理底图风格'}
+      onCancel={onCancel}
+      width={580}
+      className="metro-basemap-picker"
+      wrapClassName="metro-basemap-wrap"
+      destroyOnHidden
+      footer={
+        <>
+          <Button onClick={onCancel}>{en ? 'Cancel' : '取消'}</Button>
+          <Button type="primary" onClick={handlePrimaryClick}>
+            {ready
+              ? en
+                ? 'Start drawing'
+                : '开始绘制'
+              : en
+                ? 'Configure AMap Key first'
+                : '先配置个人高德 Key'}
+          </Button>
+        </>
+      }
+    >
+      <p className="metro-basemap-intro">
+        {en
+          ? 'Choose a look. You can change it in Settings → Map.'
+          : '选一种喜欢的风格，之后可在“设置 → 地图”中切换。'}
+      </p>
+      {hasContent && (
+        <p className="metro-basemap-intro">
+          {en
+            ? 'Existing lines and stations will automatically map onto the city view and scale with the map.'
+            : '当前画布线网将自动映射到所选地图视野并跟随底图平移缩放，也可框选整片拖动对齐。'}
+        </p>
+      )}
       <div className="metro-basemap-options" role="radiogroup" aria-label={en ? 'Basemap style' : '底图风格'}>
-        {styles.map(style => <label key={style.value} className={`metro-basemap-option${selected === style.value ? ' is-selected' : ''}`}>
-          <img src={`${process.env.PUBLIC_URL}/map-previews/${style.value}.png`} alt="" width={400} height={256} />
-          <span className="metro-basemap-option__label"><input type="radio" name="amap-style" value={style.value}
-            checked={selected === style.value} onChange={() => setSelected(style.value)} />{en ? style.en : style.zh}</span>
-          <span className="metro-basemap-option__hint">{en ? style.hintEn : style.hint}</span>
-        </label>)}
+        {styles.map((style) => (
+          <label
+            key={style.value}
+            className={`metro-basemap-option${selected === style.value ? ' is-selected' : ''}`}
+          >
+            <img src={`${process.env.PUBLIC_URL}/map-previews/${style.value}.png`} alt="" width={400} height={256} />
+            <span className="metro-basemap-option__label">
+              <input
+                type="radio"
+                name="amap-style"
+                value={style.value}
+                checked={selected === style.value}
+                onChange={() => setSelected(style.value)}
+              />
+              {en ? style.en : style.zh}
+            </span>
+            <span className="metro-basemap-option__hint">{en ? style.hintEn : style.hint}</span>
+          </label>
+        ))}
       </div>
       <div
         style={{
@@ -81,25 +132,25 @@ const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
         }}
       >
         <span>
-          {amapActive
-            ? '当前渲染引擎：高德矢量底图（自有 Key 已启用）'
-            : '当前渲染引擎：内置免配置公开瓦片（OpenStreetMap / CARTO）'}
+          {ready
+            ? en
+              ? 'AMap Web (JS API) personal key is ready (stored locally only)'
+              : '已配置本机个人高德 Web 端（JS API）Key（仅存于本机浏览器）'
+            : en
+              ? 'Real geographic basemap requires your own personal AMap Web (JS API) Key'
+              : '真实地理底图仅支持自填个人高德 Web 端（JS API）Key（免费申请，不上传服务器）'}
         </span>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {hasKey ? (
-            <Button
-              size="small"
-              onClick={() => setCustomAmapEngineEnabled(!amapActive)}
-            >
-              {amapActive ? '切回内置瓦片' : '一键切至高德底图'}
-            </Button>
-          ) : null}
-          {onOpenAmapSettings ? (
-            <Button size="small" type="primary" ghost onClick={onOpenAmapSettings}>
-              {hasKey ? '修改高德 Key' : '配置个人高德 Key（更清晰）'}
-            </Button>
-          ) : null}
-        </div>
+        {onOpenAmapSettings ? (
+          <Button size="small" type="primary" ghost onClick={onOpenAmapSettings}>
+            {ready
+              ? en
+                ? 'Edit AMap Key'
+                : '修改高德 Key'
+              : en
+                ? 'Setup AMap Key'
+                : '配置高德 Key（附引导）'}
+          </Button>
+        ) : null}
       </div>
     </DraggableModal>
   );

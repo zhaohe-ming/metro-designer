@@ -1,6 +1,5 @@
 // 本地自有高德 Web 端（JS API 2.0）密钥持久化管理：
-// 密钥仅保存在用户当前浏览器/客户端 localStorage 中，绝不写入服务端数据库，
-// 支持随时与内置免配置瓦片底图一键无缝切换。
+// 密钥仅保存在用户当前浏览器/客户端 localStorage 中，绝不写入服务端数据库。
 
 export interface CustomAmapConfig {
   enabled: boolean;
@@ -26,7 +25,7 @@ export function loadCustomAmapConfig(): CustomAmapConfig {
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_CUSTOM_AMAP_CONFIG };
     const apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
     const securityJsCode = typeof parsed.securityJsCode === 'string' ? parsed.securityJsCode.trim() : '';
-    const enabled = Boolean(parsed.enabled && apiKey.length >= 16);
+    const enabled = apiKey.length >= 16;
     return { enabled, apiKey, securityJsCode };
   } catch {
     return { ...DEFAULT_CUSTOM_AMAP_CONFIG };
@@ -34,20 +33,30 @@ export function loadCustomAmapConfig(): CustomAmapConfig {
 }
 
 export function saveCustomAmapConfig(next: CustomAmapConfig): CustomAmapConfig {
+  const apiKey = next.apiKey.trim();
+  const securityJsCode = next.securityJsCode.trim();
   const clean: CustomAmapConfig = {
-    enabled: Boolean(next.enabled && next.apiKey.trim().length >= 16),
-    apiKey: next.apiKey.trim(),
-    securityJsCode: next.securityJsCode.trim()
+    enabled: Boolean(next.enabled && apiKey.length >= 16),
+    apiKey: next.enabled ? apiKey : '',
+    securityJsCode: next.enabled ? securityJsCode : ''
   };
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+      if (clean.apiKey) {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+      } else {
+        window.localStorage.removeItem(STORAGE_KEY);
+      }
     } catch {
       /* ignore quota errors */
     }
     window.dispatchEvent(new CustomEvent(CUSTOM_AMAP_CHANGED_EVENT, { detail: clean }));
   }
   return clean;
+}
+
+export function clearCustomAmapConfig(): CustomAmapConfig {
+  return saveCustomAmapConfig({ ...DEFAULT_CUSTOM_AMAP_CONFIG });
 }
 
 export function hasConfiguredCustomAmapKey(cfg = loadCustomAmapConfig()): boolean {
@@ -61,8 +70,9 @@ export function isCustomAmapActive(): boolean {
 
 export function setCustomAmapEngineEnabled(enabled: boolean): CustomAmapConfig {
   const cur = loadCustomAmapConfig();
+  if (!enabled) return clearCustomAmapConfig();
   return saveCustomAmapConfig({
     ...cur,
-    enabled: Boolean(enabled && cur.apiKey.trim().length >= 16)
+    enabled: cur.apiKey.trim().length >= 16
   });
 }
