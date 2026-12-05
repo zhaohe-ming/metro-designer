@@ -2473,7 +2473,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       }
     };
 
-    // 4. 绘制 promo-v3 电影级片头（多色彩条分割线 + 呼吸感暗影蒙版）
+    // 4. 绘制电影级片头（呼吸感暗影蒙版 + 舒展排版）
     const drawCinematicIntro = (introFrame: number) => {
       renderNetworkAtFrame(0, true);
 
@@ -2524,60 +2524,56 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       ctx.globalAlpha = alpha;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const liftY = (1 - enterU) * 14 * uiScale;
-
-      // 顶部等宽英文导语（Kicker）
-      const kickerPx = Math.max(11, Math.round(14 * uiScale));
-      ctx.font = `600 ${kickerPx}px ${MONO_STACK}`;
       ctx.lineJoin = 'round';
       ctx.strokeStyle = textHalo;
-      ctx.lineWidth = Math.max(3, 5 * uiScale);
-      ctx.strokeText('URBAN RAIL TRANSIT CHRONICLE', width / 2, height / 2 - Math.round(74 * uiScale) + liftY);
-      ctx.fillStyle = kickerColor;
-      ctx.fillText('URBAN RAIL TRANSIT CHRONICLE', width / 2, height / 2 - Math.round(74 * uiScale) + liftY);
+      const liftY = (1 - enterU) * 14 * uiScale;
+      const maxTitleW = width - Math.round(112 * uiScale);
 
-      // 主标题
+      // 先测算主标题与副标题字号，以字高为基准拉开舒展的垂直留白
+      const kickerPx = Math.max(11, Math.round(14 * uiScale));
       let mainFontSize = Math.max(30, Math.round((isPortrait ? 64 : 84) * uiScale));
       ctx.font = `800 ${mainFontSize}px ${SANS_STACK}`;
-      const maxTitleW = width - Math.round(112 * uiScale);
       const measuredMain = ctx.measureText(titleText).width;
       if (measuredMain > maxTitleW) {
         mainFontSize = Math.max(24, Math.floor((mainFontSize * maxTitleW) / measuredMain));
-        ctx.font = `800 ${mainFontSize}px ${SANS_STACK}`;
-      }
-      ctx.lineWidth = Math.max(4, 10 * uiScale);
-      ctx.strokeText(titleText, width / 2, height / 2 - Math.round(12 * uiScale) + liftY);
-      ctx.fillStyle = primaryText;
-      ctx.fillText(titleText, width / 2, height / 2 - Math.round(12 * uiScale) + liftY);
-
-      // promo-v3 标志性多色轨道横条组（取当前地图真实线路色）
-      const uniqueColors = Array.from(new Set(segmentPlans.map((p) => p.line.color))).slice(0, 5);
-      if (uniqueColors.length > 0) {
-        const barH = Math.max(4, Math.round(6 * uiScale));
-        const barW = Math.round(52 * uiScale * (0.6 + 0.4 * enterU));
-        const barGap = Math.round(10 * uiScale);
-        const totalBarsW = uniqueColors.length * barW + (uniqueColors.length - 1) * barGap;
-        const barY = height / 2 + Math.round(38 * uiScale) + liftY;
-        uniqueColors.forEach((col, i) => {
-          ctx.fillStyle = col;
-          roundRect(ctx, width / 2 - totalBarsW / 2 + i * (barW + barGap), barY, barW, barH, barH / 2);
-          ctx.fill();
-        });
       }
 
-      // 副标题（用户自定义或自动生成的年代里程摘要）
+      let subFontSize = Math.max(14, Math.round((isPortrait ? 21 : 25) * uiScale));
       if (effectiveSubtitle) {
-        let subFontSize = Math.max(14, Math.round((isPortrait ? 21 : 25) * uiScale));
         ctx.font = `500 ${subFontSize}px ${SANS_STACK}`;
         const measuredSub = ctx.measureText(effectiveSubtitle).width;
         if (measuredSub > maxTitleW) {
           subFontSize = Math.max(13, Math.floor((subFontSize * maxTitleW) / measuredSub));
-          ctx.font = `500 ${subFontSize}px ${SANS_STACK}`;
         }
+      }
+
+      const mainY = height / 2 - Math.round((effectiveSubtitle ? (isPortrait ? 18 : 20) : 6) * uiScale) + liftY;
+      const kickerGap = Math.round((isPortrait ? 26 : 30) * uiScale);
+      const kickerY = mainY - Math.round(mainFontSize * 0.5) - kickerGap - Math.round(kickerPx * 0.5);
+      const subtitleGap = Math.round((isPortrait ? 46 : 58) * uiScale);
+      const subY = mainY + Math.round(mainFontSize * 0.5) + subtitleGap + Math.round(subFontSize * 0.5);
+
+      // 顶部等宽英文导语（Kicker）
+      ctx.font = `600 ${kickerPx}px ${MONO_STACK}`;
+      ctx.lineWidth = Math.max(3, 5 * uiScale);
+      ctx.strokeText('URBAN RAIL TRANSIT CHRONICLE', width / 2, kickerY);
+      ctx.fillStyle = kickerColor;
+      ctx.fillText('URBAN RAIL TRANSIT CHRONICLE', width / 2, kickerY);
+
+      // 主标题
+      ctx.font = `800 ${mainFontSize}px ${SANS_STACK}`;
+      ctx.lineWidth = Math.max(4, 10 * uiScale);
+      ctx.strokeText(titleText, width / 2, mainY);
+      ctx.fillStyle = primaryText;
+      ctx.fillText(titleText, width / 2, mainY);
+
+      // 副标题（用户自定义或自动生成的年代里程摘要）
+      if (effectiveSubtitle) {
+        ctx.font = `500 ${subFontSize}px ${SANS_STACK}`;
         ctx.lineWidth = Math.max(3, 6 * uiScale);
-        ctx.strokeText(effectiveSubtitle, width / 2, height / 2 + Math.round(78 * uiScale) + liftY);
+        ctx.strokeText(effectiveSubtitle, width / 2, subY);
         ctx.fillStyle = secondaryText;
-        ctx.fillText(effectiveSubtitle, width / 2, height / 2 + Math.round(78 * uiScale) + liftY);
+        ctx.fillText(effectiveSubtitle, width / 2, subY);
       }
 
       ctx.restore();
