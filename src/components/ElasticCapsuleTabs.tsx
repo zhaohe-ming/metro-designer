@@ -374,6 +374,15 @@ export function ElasticCapsuleTabs<T extends string | number>({
       }
     };
 
+    // 移动端触摸轻点顺序：pointerdown → touchstart → pointerup → touchend → 合成 mousedown/click。
+    // pointerup 若立即切换 Tab 导致底部弹窗高度收缩，紧随其后的合成 click 会穿透落到背后蒙层（.ant-modal-wrap）误关弹窗；
+    // 既然本次触摸已由 pointerup 消费，在 touchend 上阻止合成鼠标事件即可彻底杜绝穿透。
+    const onTouchEnd = (event: TouchEvent) => {
+      if (event.cancelable && performance.now() < suppressClickUntil) {
+        event.preventDefault();
+      }
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && pointer) {
         cancel();
@@ -433,6 +442,7 @@ export function ElasticCapsuleTabs<T extends string | number>({
     element.addEventListener('pointerup', onPointerUp);
     element.addEventListener('pointercancel', onPointerLost);
     element.addEventListener('lostpointercapture', onPointerLost);
+    element.addEventListener('touchend', onTouchEnd, { passive: false });
     element.addEventListener('click', onClickCapture, true);
     element.addEventListener('keydown', onKeyDown);
     window.addEventListener('blur', cancel);
@@ -452,6 +462,7 @@ export function ElasticCapsuleTabs<T extends string | number>({
       element.removeEventListener('pointerup', onPointerUp);
       element.removeEventListener('pointercancel', onPointerLost);
       element.removeEventListener('lostpointercapture', onPointerLost);
+      element.removeEventListener('touchend', onTouchEnd);
       element.removeEventListener('click', onClickCapture, true);
       element.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('blur', cancel);

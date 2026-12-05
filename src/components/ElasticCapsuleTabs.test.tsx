@@ -197,4 +197,17 @@ describe('ElasticCapsuleTabs', () => {
     // Capsule stays smoothly at target ('dark', x=53px) instead of bouncing back to 'light' (x=3px)
     expect(tray.style.getPropertyValue('--capsule-x')).toBe('53.00px');
   });
+
+  test('cancels follow-up touchend to block ghost synthetic clicks onto shifted modal backdrop on mobile', () => {
+    const tray = getTray();
+    firePointer('pointerdown', 80);
+    firePointer('pointerup', 80);
+    expect(onChangeSpy).toHaveBeenCalledWith('dark');
+
+    const touchEnd = new Event('touchend', { bubbles: true, cancelable: true });
+    act(() => {
+      tray.dispatchEvent(touchEnd);
+    });
+    expect(touchEnd.defaultPrevented).toBe(true);
+  });
 });

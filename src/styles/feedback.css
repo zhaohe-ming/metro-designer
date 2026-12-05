@@ -6,6 +6,7 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 460px;
 }
 
 .metro-fb-tabs-row {
@@ -335,6 +336,12 @@
   background: #2563eb;
   border-color: #3b82f6;
   color: #ffffff;
+}
+
+@media (max-width: 768px) {
+  .metro-fb-root {
+    min-height: min(68dvh, 520px);
+  }
 }
 
 @media (max-width: 640px) {
