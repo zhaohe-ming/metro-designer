@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button } from 'antd';
-import { MailOutlined, UserOutlined } from '@ant-design/icons';
+import { MailOutlined, MessageOutlined, UserOutlined } from '@ant-design/icons';
 import { androidVersion } from '../lib/androidClient';
 import { desktopVersion } from '../lib/desktopClient';
 import DraggableModal from './DraggableModal';
@@ -10,9 +10,10 @@ interface AboutPanelProps {
   language: 'zh-CN' | 'en-US';
   onClose: () => void;
   onOpenProfile: () => void;
+  onOpenFeedback?: () => void;
 }
 
-const AboutPanel: React.FC<AboutPanelProps> = ({ open = true, language, onClose, onOpenProfile }) => {
+const AboutPanel: React.FC<AboutPanelProps> = ({ open = true, language, onClose, onOpenProfile, onOpenFeedback }) => {
   const en = language === 'en-US';
   return <DraggableModal open={open} title={en ? 'About TransitCanvas' : '关于我们'} onCancel={onClose}
     width={560} className="metro-about" footer={<Button onClick={onClose}>{en ? 'Close' : '关闭'}</Button>}>
@@ -32,6 +33,12 @@ const AboutPanel: React.FC<AboutPanelProps> = ({ open = true, language, onClose,
       <a href="/privacy.html" target="_blank" rel="noopener noreferrer">{en ? 'Privacy & data' : '隐私与数据说明'}<span aria-hidden="true">↗</span></a>
       <a href="/terms.html" target="_blank" rel="noopener noreferrer">{en ? 'Terms & your work' : '用户协议与作品说明'}<span aria-hidden="true">↗</span></a>
       <a href="/third-party.html" target="_blank" rel="noopener noreferrer">{en ? 'Third-party services & licenses' : '第三方服务与开源许可'}<span aria-hidden="true">↗</span></a>
+      {onOpenFeedback ? (
+        <button type="button" onClick={onOpenFeedback}>
+          <span><MessageOutlined /> {en ? 'Feedback Center' : '反馈中心（报错与建议）'}</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      ) : null}
       <button type="button" onClick={onOpenProfile}><span><UserOutlined /> {en ? 'Account & data' : '账号与数据'}</span><span aria-hidden="true">→</span></button>
     </nav>
     <div className="metro-about__contact"><MailOutlined /><a href="mailto:3855166698@qq.com">3855166698@qq.com</a></div>

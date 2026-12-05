@@ -69,15 +69,17 @@ function escape(value) {
   })[ch]);
 }
 
-function brandedShell(title, body) {
+function brandedShell(title, body, footerHtml) {
+  const foot =
+    footerHtml ||
+    '如果不是你本人操作，请忽略此邮件，密码不会变化。<br/>链接将在 15 分钟后失效。';
   return `<!doctype html><html><body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
   <div style="max-width:520px;margin:32px auto;background:#ffffff;border-radius:14px;padding:32px 32px 28px;box-shadow:0 8px 24px rgba(15,23,42,.06)">
     <div style="font-size:14px;letter-spacing:.04em;color:#2563eb;font-weight:700;margin-bottom:18px">TRANSITCANVAS · 轨道工坊</div>
     <h1 style="font-size:20px;line-height:1.35;color:#0f172a;margin:0 0 16px">${escape(title)}</h1>
     ${body}
     <div style="margin-top:28px;padding-top:18px;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;line-height:1.6">
-      如果不是你本人操作，请忽略此邮件，密码不会变化。<br/>
-      链接将在 15 分钟后失效。
+      ${foot}
     </div>
   </div>
 </body></html>`;
@@ -145,9 +147,57 @@ async function sendPasswordResetEmail({ to, username, token }, fetchImpl = fetch
   return deliverOrFallback('reset', { to, subject, html, text }, fetchImpl);
 }
 
+const FEEDBACK_CATEGORY_CN = {
+  bug: 'Bug 报错',
+  feature: '功能建议',
+  experience: '交互与性能',
+  other: '其他反馈'
+};
+
+async function sendFeedbackNotificationEmail({ to, feedback }, fetchImpl = fetch) {
+  if (!to || !feedback) return { ok: false, reason: 'missing_params' };
+  const catLabel = FEEDBACK_CATEGORY_CN[feedback.category] || feedback.category || '其他反馈';
+  const subject = `[TransitCanvas 反馈 · ${catLabel}] ${String(feedback.title || '').slice(0, 60)}`;
+  const diagEntries = Object.entries(feedback.diagnostics || {}).map(([k, v]) => `${k}: ${v}`);
+  const text = [
+    `收到一条新的站内反馈（${catLabel}）：`,
+    '',
+    `标题：${feedback.title}`,
+    `提交人：${feedback.username || '游客'}${feedback.contactEmail ? ` (${feedback.contactEmail})` : ''}`,
+    `是否附带截图：${feedback.screenshotDataUrl ? '是（请登录站内管理员收件箱查看）' : '否'}`,
+    '',
+    '详细描述：',
+    feedback.description,
+    '',
+    diagEntries.length > 0 ? `环境诊断：\n${diagEntries.join('\n')}` : '环境诊断：未附带',
+    '',
+    `前往处理：${APP_BASE_URL}`
+  ].join('\n');
+  const html = brandedShell(
+    `新反馈 · ${catLabel}`,
+    `<p style="font-size:14px;color:#334155;line-height:1.6;margin:0 0 12px">
+      <strong>标题：</strong>${escape(feedback.title)}<br/>
+      <strong>提交人：</strong>${escape(feedback.username || '游客')}${feedback.contactEmail ? `（${escape(feedback.contactEmail)}）` : ''}<br/>
+      <strong>截图：</strong>${feedback.screenshotDataUrl ? '已附带截图（请登录站内反馈收件箱查看）' : '未附带'}
+    </p>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;font-size:14px;color:#0f172a;line-height:1.65;white-space:pre-wrap;margin:0 0 14px">${escape(feedback.description)}</div>
+    ${
+      diagEntries.length > 0
+        ? `<p style="font-size:12px;color:#64748b;line-height:1.6;margin:0 0 14px"><strong>环境诊断：</strong><br/>${diagEntries.map((line) => escape(line)).join('<br/>')}</p>`
+        : ''
+    }
+    <p style="margin:0">
+      <a href="${APP_BASE_URL}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:14px">打开工作台处理反馈</a>
+    </p>`,
+    '这是一封由 TransitCanvas 反馈中心自动触发的管理员提醒邮件，请登录站内「问题反馈 → 收件箱」直接回复用户。'
+  );
+  return deliverOrFallback('feedback', { to, subject, html, text }, fetchImpl);
+}
+
 module.exports = {
   sendVerificationEmail,
   sendPasswordResetEmail,
+  sendFeedbackNotificationEmail,
   isStrictEmailDelivery,
   APP_BASE_URL,
   EMAIL_FROM,

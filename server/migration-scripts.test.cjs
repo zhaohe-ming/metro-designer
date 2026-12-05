@@ -145,6 +145,10 @@ function makeMockPgPool(initialTables = {}) {
           const uIds = new Set((tables.get('users') || []).map((u) => u.id));
           return { rows: [{ c: (tables.get('analytics_daily_active_users') || []).filter((a) => !uIds.has(a.user_id)).length }] };
         }
+        if (/FROM user_feedback f LEFT JOIN users u/i.test(sql)) {
+          const uIds = new Set((tables.get('users') || []).map((u) => u.id));
+          return { rows: [{ c: (tables.get('user_feedback') || []).filter((f) => f.user_id != null && !uIds.has(f.user_id)).length }] };
+        }
       }
 
       if (/GROUP BY 1 HAVING COUNT\(\*\) > 1/i.test(sql)) {
@@ -198,7 +202,7 @@ test('migration manifest covers 100% of Postgres tables defined across server/',
   const manifestSorted = [...MIGRATION_ORDER].sort();
   assert.deepEqual(manifestSorted, serverTables);
   assert.deepEqual([...CRITICAL_TABLES, ...EPHEMERAL_TABLES].sort(), serverTables);
-  assert.equal(serverTables.length, 16);
+  assert.equal(serverTables.length, 17);
 });
 
 test('migration and verification both fail explicitly when an unknown table exists', async () => {
@@ -220,7 +224,7 @@ test('migration and verification both fail explicitly when an unknown table exis
   assert.ok(verifyRes.issues.some((msg) => msg.includes('surprise_ledger')));
 });
 
-test('full account recovery drill migrates and verifies all 16 tables idempotently and catches same-PK value drift', async () => {
+test('full account recovery drill migrates and verifies all 17 tables idempotently and catches same-PK value drift', async () => {
   const oldPool = makeMockPgPool({
     users: [{ id: 'u1', email: 'builder@example.com', email_verified: true, username: 'Builder', password_hash: 'h', token_version: 2 }],
     email_tokens: [{ id: 'et1', user_id: 'u1', type: 'verify', token_hash: 'th1' }],
@@ -237,12 +241,13 @@ test('full account recovery drill migrates and verifies all 16 tables idempotent
     bans: [{ id: 'b1', key: '9.9.9.9', reason: 'abuse' }],
     ai_daily_usage: [{ usage_date: '2026-12-04', kind: 'edit', subject_key: 'u1', used_count: 3 }],
     analytics_daily_events: [{ event_date: '2026-12-05', event_key: 'export_video', dimension: 'mp4_1080p', event_count: 2 }],
-    analytics_daily_active_users: [{ activity_date: '2026-12-05', user_id: 'u1' }]
+    analytics_daily_active_users: [{ activity_date: '2026-12-05', user_id: 'u1' }],
+    user_feedback: [{ id: 'fb_1', user_id: 'u1', category: 'bug', title: '测试反馈', description: '详细描述内容', status: 'open', diagnostics: {} }]
   });
   const newPool = makeMockPgPool({});
 
   const firstRun = await runMigration(oldPool, newPool, { log: () => {} });
-  assert.equal(firstRun.summary.length, 16);
+  assert.equal(firstRun.summary.length, 17);
   assert.equal(newPool.tables.get('maps')[0].revision, 4);
   assert.equal(newPool.tables.get('users')[0].token_version, 2);
   assert.equal(newPool.tables.get('map_pro_ops').length, 1);

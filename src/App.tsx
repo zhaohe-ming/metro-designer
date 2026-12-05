@@ -19,7 +19,8 @@ import {
   MoreOutlined,
   PlaySquareOutlined,
   CrownOutlined,
-  BarChartOutlined
+  BarChartOutlined,
+  MessageOutlined
 } from '@ant-design/icons';
 import {
   api,
@@ -125,6 +126,7 @@ import { createEmptyProOpsDocument, normalizeProOpsDocument } from './pro-ops/ty
 import { getSectionDistanceTable } from './pro-ops/distance';
 import type { ProCanvasBridge, ProUndoBridge } from './pro-ops/ProWorkspace';
 import type { MembershipModalTab } from './components/MembershipModal';
+import type { FeedbackModalTab } from './components/FeedbackModal';
 import {
   applyPngCornerWatermark,
   DEFAULT_UNRESTRICTED_MEMBERSHIP,
@@ -156,6 +158,7 @@ const LightCityPickerModal = React.lazy(() =>
 const AboutPanel = React.lazy(() => import('./components/AboutPanel'));
 const MembershipModal = React.lazy(() => import('./components/MembershipModal'));
 const AdminStatsModal = React.lazy(() => import('./components/AdminStatsModal'));
+const FeedbackModal = React.lazy(() => import('./components/FeedbackModal'));
 
 // 头像 dataURL 体积阈值：超过即认为是"需要压缩的大头像"。
 // 后端 PUT /api/me 给的硬上限是 200_000；这里取 60KB 作为"还能再瘦一点"的软阈值。
@@ -724,6 +727,14 @@ const App: React.FC = () => {
   const membershipModalMounted = useLazyMount(membershipModalOpen);
   const [adminStatsOpen, setAdminStatsOpen] = useState(false);
   const adminStatsMounted = useLazyMount(adminStatsOpen);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [feedbackModalTab, setFeedbackModalTab] = useState<FeedbackModalTab>('submit');
+  const feedbackModalMounted = useLazyMount(feedbackModalOpen);
+
+  const openFeedbackModal = useCallback((tab: FeedbackModalTab = 'submit') => {
+    setFeedbackModalTab(tab);
+    setFeedbackModalOpen(true);
+  }, []);
 
   const openMembershipModal = useCallback((reason?: string | null, tab: MembershipModalTab = 'plans') => {
     if (reason) {
@@ -3754,6 +3765,7 @@ const App: React.FC = () => {
     { key: 'settings', icon: <SettingOutlined />, label: language === 'en-US' ? 'Settings' : '设置', onClick: () => setSettingsVisible(true) },
     ...(!isAndroidClient && !isDesktopClient ? [{ key: 'download-client', icon: <DownloadOutlined />,
       label: <a href={isAndroidDevice ? '/android.html' : '/downloads.html'} target="_blank" rel="noopener noreferrer">{language === 'en-US' ? 'Download app' : '下载客户端'}</a> }] : []),
+    { key: 'feedback', icon: <MessageOutlined />, label: language === 'en-US' ? 'Feedback Center' : '反馈中心', onClick: () => openFeedbackModal('submit') },
     { key: 'about', icon: <InfoCircleOutlined />, label: language === 'en-US' ? 'About us' : '关于我们', onClick: () => setAboutVisible(true) }
   ];
   const guestBackupMenuItems = guestStorageError ? [
@@ -4545,6 +4557,23 @@ const App: React.FC = () => {
               language={language}
               onClose={() => setAdminStatsOpen(false)}
               onOpenModeration={() => navigatePublic('/gallery?view=admin')}
+              onOpenFeedbackAdmin={() => openFeedbackModal('admin')}
+            />
+          </React.Suspense>
+        )}
+
+        {feedbackModalMounted && (
+          <React.Suspense fallback={null}>
+            <FeedbackModal
+              open={feedbackModalOpen}
+              initialTab={feedbackModalTab}
+              onClose={() => setFeedbackModalOpen(false)}
+              language={language}
+              isSignedIn={Boolean(userProfile)}
+              isAdmin={membership.isAdmin}
+              userEmail={userProfile?.email || ''}
+              workspaceMode={workspaceMode}
+              baseMapMode={mapSettings.baseMap.mode}
             />
           </React.Suspense>
         )}
@@ -4849,8 +4878,13 @@ const App: React.FC = () => {
 
         {aboutModalMounted && (
           <React.Suspense fallback={null}>
-            <AboutPanel open={aboutVisible} language={language} onClose={() => setAboutVisible(false)}
-              onOpenProfile={() => { setAboutVisible(false); setProfileVisible(true); }} />
+            <AboutPanel
+              open={aboutVisible}
+              language={language}
+              onClose={() => setAboutVisible(false)}
+              onOpenProfile={() => { setAboutVisible(false); setProfileVisible(true); }}
+              onOpenFeedback={() => { setAboutVisible(false); openFeedbackModal('submit'); }}
+            />
           </React.Suspense>
         )}
 
@@ -5632,7 +5666,7 @@ const App: React.FC = () => {
             </div>
 
             <p className="metro-about__foot">{language === 'en-US' ? 'For account deletion or data requests, contact us using your registered email: ' : '账号注销、数据导出或删除申请，请通过注册邮箱联系：'}
-              <a href="mailto:3855166698@qq.com?subject=Metro%20Designer%20账号与数据申请">3855166698@qq.com</a>
+              <a href="mailto:3855166698@qq.com?subject=TransitCanvas%20账号与数据申请">3855166698@qq.com</a>
             </p>
             <div className="metro-profile-actions">
               <Button onClick={() => setProfileVisible(false)}>{text.profileCancel}</Button>

@@ -26,6 +26,7 @@ export interface AdminStatsModalProps {
   open: boolean;
   onClose: () => void;
   onOpenModeration?: () => void;
+  onOpenFeedbackAdmin?: () => void;
   language?: 'zh-CN' | 'en-US';
 }
 
@@ -328,7 +329,12 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
   );
 };
 
-const AdminStatsModal: React.FC<AdminStatsModalProps> = ({ open, onClose, onOpenModeration }) => {
+const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
+  open,
+  onClose,
+  onOpenModeration,
+  onOpenFeedbackAdmin
+}) => {
   const [rangeDays, setRangeDays] = useState<AdminStatsRangeDays>(30);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -461,26 +467,40 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({ open, onClose, onOpen
 
         {data ? (
           <>
-            {data.gallery.pendingReview > 0 || data.gallery.unresolvedReports > 0 ? (
+            {data.gallery.pendingReview > 0 || data.gallery.unresolvedReports > 0 || (data.feedback?.pending || 0) > 0 ? (
               <div className="metro-as-alert">
                 <span className="metro-as-alert__text">
                   <ExclamationCircleOutlined />
                   <span>
-                    广场待处理：待审核作品 {data.gallery.pendingReview} 个 · 未处理举报 {data.gallery.unresolvedReports} 条
+                    站内待处理：待审核作品 {data.gallery.pendingReview} 个 · 未处理举报 {data.gallery.unresolvedReports} 条 · 待处理反馈 {data.feedback?.pending || 0} 条
                   </span>
                 </span>
-                {onOpenModeration ? (
-                  <Button
-                    size="small"
-                    type="primary"
-                    onClick={() => {
-                      onClose();
-                      onOpenModeration();
-                    }}
-                  >
-                    前往作品审核 →
-                  </Button>
-                ) : null}
+                <div style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
+                  {(data.feedback?.pending || 0) > 0 && onOpenFeedbackAdmin ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      onClick={() => {
+                        onClose();
+                        onOpenFeedbackAdmin();
+                      }}
+                    >
+                      处理反馈 →
+                    </Button>
+                  ) : null}
+                  {(data.gallery.pendingReview > 0 || data.gallery.unresolvedReports > 0) && onOpenModeration ? (
+                    <Button
+                      size="small"
+                      type={(data.feedback?.pending || 0) > 0 ? 'default' : 'primary'}
+                      onClick={() => {
+                        onClose();
+                        onOpenModeration();
+                      }}
+                    >
+                      前往作品审核 →
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 

@@ -214,7 +214,8 @@ async function runVerification(newPool, oldPool = null, { log = console.log } = 
     ['孤儿 gallery_reactions（work 不存在）', 'gallery_reactions', 'gallery_works', 'SELECT COUNT(*)::int AS c FROM gallery_reactions r LEFT JOIN gallery_works w ON r.work_id = w.id WHERE w.id IS NULL'],
     ['孤儿 gallery_reports（work 不存在）', 'gallery_reports', 'gallery_works', 'SELECT COUNT(*)::int AS c FROM gallery_reports r LEFT JOIN gallery_works w ON r.work_id = w.id WHERE w.id IS NULL'],
     ['孤儿 gallery_works（作者 user 不存在）', 'gallery_works', 'users', 'SELECT COUNT(*)::int AS c FROM gallery_works w LEFT JOIN users u ON w.owner_id = u.id WHERE w.owner_id IS NOT NULL AND u.id IS NULL'],
-    ['孤儿 analytics_daily_active_users（user 不存在）', 'analytics_daily_active_users', 'users', 'SELECT COUNT(*)::int AS c FROM analytics_daily_active_users a LEFT JOIN users u ON a.user_id = u.id WHERE u.id IS NULL']
+    ['孤儿 analytics_daily_active_users（user 不存在）', 'analytics_daily_active_users', 'users', 'SELECT COUNT(*)::int AS c FROM analytics_daily_active_users a LEFT JOIN users u ON a.user_id = u.id WHERE u.id IS NULL'],
+    ['孤儿 user_feedback（user 不存在）', 'user_feedback', 'users', 'SELECT COUNT(*)::int AS c FROM user_feedback f LEFT JOIN users u ON f.user_id = u.id WHERE f.user_id IS NOT NULL AND u.id IS NULL']
   ];
   for (const [label, t1, t2, sql] of fkChecks) {
     if (!newTableSet.has(t1) || !newTableSet.has(t2)) continue;

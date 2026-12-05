@@ -88,7 +88,8 @@ function createAnalyticsService({
   readJsonDb,
   writeJsonDb,
   membership,
-  galleryStore
+  galleryStore,
+  feedbackService
 } = {}) {
   let schemaPromise = null;
   const seenDailyActiveCache = new Set(); // `${day}:${userId}` 内存去重，每用户每日最多落库 1 次
@@ -440,11 +441,13 @@ function createAnalyticsService({
     let activeHistoryStartDate = null;
     let activeBans = 0;
     let violations24h = 0;
+    let feedbackCounts = { total: 0, open: 0, inProgress: 0, pending: 0 };
 
     if (pgPool) {
       await ensureSchema();
       if (membership && typeof membership.ensureSchema === 'function') await membership.ensureSchema();
       if (galleryStore && typeof galleryStore.ensureSchema === 'function') await galleryStore.ensureSchema();
+      if (feedbackService && typeof feedbackService.ensureSchema === 'function') await feedbackService.ensureSchema();
 
       const [
         usersRes,
@@ -562,6 +565,19 @@ function createAnalyticsService({
       activeHistoryStartDate = earliestActiveRes.rows[0]?.earliest ? String(earliestActiveRes.rows[0].earliest) : null;
       activeBans = Number(bansRes.rows[0]?.cnt || 0);
       violations24h = Number(violRes.rows[0]?.cnt || 0);
+      if (feedbackService && typeof feedbackService.getSummaryCounts === 'function') {
+        try {
+          const fc = await feedbackService.getSummaryCounts();
+          feedbackCounts = {
+            total: Number(fc.total || 0),
+            open: Number(fc.open || 0),
+            inProgress: Number(fc.inProgress || 0),
+            pending: Number(fc.pending || 0)
+          };
+        } catch {
+          /* ignore */
+        }
+      }
     } else if (typeof readJsonDb === 'function') {
       const db = readJsonDb();
       users = (db.users || [])
@@ -656,6 +672,15 @@ function createAnalyticsService({
       activeBans = (db.bans || []).filter((b) => Date.parse(b.unbanAt || 0) > nowMs).length;
       const violationsList = Array.isArray(db.rate_violations) ? db.rate_violations : (Array.isArray(db.rateViolations) ? db.rateViolations : []);
       violations24h = violationsList.filter((v) => Date.parse(v.occurredAt || 0) >= cutoff24hMs).length;
+      const fbList = Array.isArray(db.user_feedback) ? db.user_feedback : [];
+      const fbOpen = fbList.filter((f) => f.status === 'open').length;
+      const fbInProg = fbList.filter((f) => f.status === 'in_progress').length;
+      feedbackCounts = {
+        total: fbList.length,
+        open: fbOpen,
+        inProgress: fbInProg,
+        pending: fbOpen + fbInProg
+      };
     }
 
     // 1. 地图聚合 & 映射到用户
@@ -922,6 +947,7 @@ function createAnalyticsService({
         unresolvedReports,
         totalReports: galleryReports.length
       },
+      feedback: feedbackCounts,
       aiAndSecurity: {
         todayEdit,
         todayTranslate,

@@ -7,8 +7,9 @@ const { createMembershipService } = require('../server/lib/membership');
 const createGalleryStore = require('../server/lib/galleryStore');
 const { createAiUsageStore } = require('../server/lib/abuseGuard');
 const { createAnalyticsService } = require('../server/lib/analytics');
+const { createFeedbackService } = require('../server/lib/feedback');
 
-// 按外键依赖拓扑排序的全部业务表清单（共 16 张表）。
+// 按外键依赖拓扑排序的全部业务表清单（共 17 张表）。
 // 新增任何 PostgreSQL 表时必须同步登记到此清单，否则搬库/校验脚本会主动报错中止。
 const MIGRATION_ORDER = [
   'users',
@@ -26,7 +27,8 @@ const MIGRATION_ORDER = [
   'bans',
   'ai_daily_usage',
   'analytics_daily_events',
-  'analytics_daily_active_users'
+  'analytics_daily_active_users',
+  'user_feedback'
 ];
 
 // 核心业务数据表：迁移校验时目标库行数必须 >= 源库行数，缺一行即判定失败。
@@ -42,7 +44,8 @@ const CRITICAL_TABLES = [
   'gallery_reports',
   'gallery_origins',
   'analytics_daily_events',
-  'analytics_daily_active_users'
+  'analytics_daily_active_users',
+  'user_feedback'
 ];
 
 // 易变/带 TTL 自动清理的表：线上会周期清理过期记录，行数少于源库属正常现象。
@@ -90,6 +93,9 @@ async function ensureAllPgSchemas(pgPool) {
 
   const analytics = createAnalyticsService({ pgPool, ensurePgSchema });
   await analytics.ensureSchema();
+
+  const feedback = createFeedbackService({ pgPool, ensurePgSchema });
+  await feedback.ensureSchema();
 }
 
 module.exports = {

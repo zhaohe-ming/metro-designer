@@ -131,6 +131,12 @@ export interface AdminStatsOverview {
     unresolvedReports: number;
     totalReports: number;
   };
+  feedback?: {
+    total: number;
+    open: number;
+    inProgress: number;
+    pending: number;
+  };
   aiAndSecurity: {
     todayEdit: number;
     todayTranslate: number;

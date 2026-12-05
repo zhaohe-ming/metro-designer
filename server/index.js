@@ -9,7 +9,7 @@ const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
 const ai = require('./lib/ai');
 const { createTileProxyHandler } = require('./lib/tileProxy');
-const { hasResendKey, APP_BASE_URL } = require('./lib/email');
+const { hasResendKey, APP_BASE_URL, sendFeedbackNotificationEmail } = require('./lib/email');
 const { DEFAULT_MAP_SETTINGS } = require('./lib/mapSettings');
 const { createStorage } = require('./lib/storage');
 const { buildPgSslConfig } = require('./lib/pgSsl');
@@ -17,11 +17,13 @@ const { resolveGalleryAdmins } = require('./lib/galleryAccess');
 const { createMembershipService } = require('./lib/membership');
 const { createEmailSendGuard, createAiUsageStore } = require('./lib/abuseGuard');
 const { createAnalyticsService } = require('./lib/analytics');
+const { createFeedbackService } = require('./lib/feedback');
 const registerAuthRoutes = require('./routes/auth');
 const registerAiRoutes = require('./routes/ai');
 const registerMapRoutes = require('./routes/maps');
 const registerMembershipRoutes = require('./routes/membership');
 const registerAnalyticsRoutes = require('./routes/analytics');
+const registerFeedbackRoutes = require('./routes/feedback');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -415,6 +417,8 @@ const mapWriteLimiter = buildLimiter({
 });
 // 轻量聚合埋点上报频控：60 次 / 分钟 / IP，防止异常刷计数
 const analyticsLimiter = buildLimiter({ windowMs: 60 * 1000, max: 60 });
+// 反馈提交频控：每 IP / 10 分钟最多 5 条，防止垃圾反馈灌库
+const feedbackLimiter = buildLimiter({ windowMs: 10 * 60 * 1000, max: 5 });
 const emailSendGuard = createEmailSendGuard();
 const aiUsageStore = createAiUsageStore({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb });
 
@@ -586,13 +590,21 @@ const galleryService = require('./lib/galleryRoutes')(app, {
   membership
 });
 
+const feedbackService = createFeedbackService({
+  pgPool,
+  ensurePgSchema,
+  readJsonDb,
+  writeJsonDb
+});
+
 const analytics = createAnalyticsService({
   pgPool,
   ensurePgSchema,
   readJsonDb,
   writeJsonDb,
   membership,
-  galleryStore: galleryService
+  galleryStore: galleryService,
+  feedbackService
 });
 
 const aiService = registerAiRoutes(app, {
@@ -634,6 +646,18 @@ registerAnalyticsRoutes(app, {
   membership,
   analytics,
   analyticsLimiter
+});
+
+registerFeedbackRoutes(app, {
+  auth,
+  asyncHandler,
+  storage,
+  membership,
+  feedbackService,
+  feedbackLimiter,
+  JWT_SECRET,
+  verifyLoginPayload,
+  sendFeedbackNotificationEmail
 });
 
 app.use((error, req, res, _next) => {
