@@ -486,8 +486,8 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                   <ul className="metro-mm-plan-list">
                     <li><CheckOutlined /><span><strong>Founding 席位一次激活，无需续费</strong>，包含完整 Pro 专业功能</span></li>
                     <li><CheckOutlined /><span>无水印 <strong>4× PNG、全网 SVG</strong> 与单线站台导视图矢量直出</span></li>
-                    <li><CheckOutlined /><span><strong>1080P 60fps</strong> 无水印商用级 MP4 演进视频导出</span></li>
-                    <li><CheckOutlined /><span>无限交路运行图 + 完整四阶段客流预测与拥堵诊断</span></li>
+                    <li><CheckOutlined /><span>最高 <strong>1080p</strong>、目标 <strong>60 fps</strong> 无水印演进视频导出（按本机编码能力输出 MP4 或 WebM）</span></li>
+                    <li><CheckOutlined /><span>每份工程最多保存 <strong>200 条运营交路</strong> + 完整四阶段客流预测与拥堵诊断</span></li>
                     <li><CheckOutlined /><span><strong>当前包含最多 100 张云端地图</strong> · 创始编号徽章 · Web / Win / Android 云端同步（Windows 支持本地离线绘图）</span></li>
                     <li><CheckOutlined /><span>每日 15 次官方 AI 额度；自有 API Key 不占官方每日额度（需联网并受频率限制）</span></li>
                   </ul>
@@ -579,9 +579,9 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
 
                   <ul className="metro-mm-plan-list">
                     <li><CheckOutlined /><span>无水印 <strong>4× PNG & 全网无损 SVG</strong></span></li>
-                    <li><CheckOutlined /><span><strong>1080P 60fps</strong> 无水印商用 MP4 视频</span></li>
+                    <li><CheckOutlined /><span>最高 <strong>1080p</strong>、目标 <strong>60 fps</strong> 无水印演进视频导出（MP4 / WebM）</span></li>
                     <li><CheckOutlined /><span>单线站台 / 车厢导视图矢量 SVG 直出</span></li>
-                    <li><CheckOutlined /><span>无限交路运行图 + 完整客流拥堵诊断</span></li>
+                    <li><CheckOutlined /><span>每份工程最多保存 <strong>200 条运营交路</strong> + 完整客流拥堵诊断</span></li>
                     <li><CheckOutlined /><span>云端存档 50 张 · 广场无限发布</span></li>
                     <li><CheckOutlined /><span>官方 AI 每日 30 次绘图 / 120 次翻译</span></li>
                   </ul>

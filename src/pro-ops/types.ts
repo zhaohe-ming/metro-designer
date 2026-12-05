@@ -495,6 +495,8 @@ export const ROLLING_STOCK_PRESETS: Record<
   }
 };
 
+export const MAX_PRO_OPS_SERVICE_PATTERNS = 200;
+
 export const DEFAULT_PRO_SCALE_CONFIG: ProScaleConfig = {
   metersPerUnit: 25,
   useGeoDistanceWhenAvailable: true
@@ -925,7 +927,7 @@ export function normalizeProOpsDocument(raw: unknown): ProOpsDocument | undefine
   const usedSvcIds = new Set<string>();
   const servicePatterns: ProServicePattern[] = [];
   if (Array.isArray(src.servicePatterns)) {
-    src.servicePatterns.slice(0, 200).forEach((item: any, idx: number) => {
+    src.servicePatterns.slice(0, MAX_PRO_OPS_SERVICE_PATTERNS).forEach((item: any, idx: number) => {
       if (!item || typeof item !== 'object' || !Array.isArray(item.routeSteps)) return;
       let id = cleanStr(item.id, 96) || `svc_${idx + 1}`;
       while (usedSvcIds.has(id)) id += '_c';

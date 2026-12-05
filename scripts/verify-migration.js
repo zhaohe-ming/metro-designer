@@ -2,11 +2,13 @@
  * 迁移校验脚本（只读，纯 Node，只依赖项目已有的 pg）。
  * 只执行 SELECT，绝不写库，可安全反复运行。
  *
- * 覆盖全部 14 张业务表：
+ * 覆盖全部登记业务表（见 scripts/db-migration-manifest.js）：
  *   - 校验源库/新库是否存在未登记的未知业务表（遇到未知表直接失败）；
  *   - 校验目标库是否缺少任意登记业务表；
- *   - 逐表对比核心业务表行数（用户、地图、专业运营、会员权益、邀请码、兑换记录、作品广场及互动/举报/来源）；
- *   - 校验全库外键完整性、邮箱唯一性及 JSONB 内容非空。
+ *   - 逐表对比核心业务表行数；
+ *   - 校验全库外键完整性、邮箱唯一性及 JSONB 内容非空；
+ *   - 提供旧库时，对 users / maps / map_pro_ops / user_entitlements 逐主键核对版本或内容摘要，发现缺键或同键异值立即报错。
+ *   - 正式切换建议使用一致的只读/冻结源库快照。
  *
  * 用法（Windows PowerShell）：
  *   # 完整对比（推荐）：同时给旧库和新库
@@ -23,6 +25,7 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const { Pool } = require('pg');
 const { buildPgSslConfig } = require('../server/lib/pgSsl');
 const {
@@ -36,6 +39,103 @@ const countTable = async (pool, table) => {
   const { rows } = await pool.query(`SELECT COUNT(*)::int AS c FROM "${table}"`);
   return rows[0].c;
 };
+
+function parseJsonValue(val) {
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}
+
+function canonicalizeValue(val) {
+  if (val === null || val === undefined) return null;
+  if (val instanceof Date) return val.toISOString();
+  if (Array.isArray(val)) return val.map(canonicalizeValue);
+  if (typeof val === 'object') {
+    const out = {};
+    for (const key of Object.keys(val).sort()) {
+      if (val[key] === undefined) continue;
+      out[key] = canonicalizeValue(val[key]);
+    }
+    return out;
+  }
+  return val;
+}
+
+function digestCanonical(val) {
+  return crypto.createHash('sha256').update(JSON.stringify(canonicalizeValue(val))).digest('hex').slice(0, 16);
+}
+
+function normalizeTimestampMs(val) {
+  if (!val) return null;
+  const ms = val instanceof Date ? val.getTime() : Date.parse(String(val));
+  return Number.isFinite(ms) ? ms : String(val);
+}
+
+function buildRowSignature(table, row) {
+  if (table === 'users') {
+    return {
+      pk: String(row.id),
+      summary: `email=${String(row.email || '').toLowerCase()} tv=${Number(row.token_version ?? 1)}`,
+      digest: digestCanonical({
+        email: String(row.email || '').toLowerCase(),
+        email_verified: Boolean(row.email_verified),
+        username: String(row.username || ''),
+        password_hash: String(row.password_hash || ''),
+        token_version: Number(row.token_version ?? 1)
+      })
+    };
+  }
+  if (table === 'maps') {
+    const rev = Number(row.revision ?? 1);
+    const contentDigest = digestCanonical({
+      lines: parseJsonValue(row.lines ?? []),
+      stations: parseJsonValue(row.stations ?? []),
+      sections: parseJsonValue(row.sections ?? []),
+      map_settings: parseJsonValue(row.map_settings ?? {})
+    });
+    return {
+      pk: String(row.id),
+      summary: `rev=${rev} content=${contentDigest}`,
+      digest: digestCanonical({
+        user_id: String(row.user_id || ''),
+        name: String(row.name || ''),
+        revision: rev,
+        contentDigest
+      })
+    };
+  }
+  if (table === 'map_pro_ops') {
+    const schemaVer = Number(row.schema_version ?? 1);
+    const docDigest = digestCanonical(parseJsonValue(row.pro_ops ?? {}));
+    return {
+      pk: String(row.map_id),
+      summary: `schema=${schemaVer} doc=${docDigest}`,
+      digest: digestCanonical({ schema_version: schemaVer, docDigest })
+    };
+  }
+  if (table === 'user_entitlements') {
+    const tier = String(row.tier || 'free');
+    const foundingNum = row.founding_number == null ? null : Number(row.founding_number);
+    const expMs = normalizeTimestampMs(row.expires_at);
+    return {
+      pk: String(row.user_id),
+      summary: `tier=${tier} founding=${foundingNum ?? '-'} exp=${expMs ?? '-'}`,
+      digest: digestCanonical({
+        tier,
+        source: String(row.source || 'default'),
+        founding_number: foundingNum,
+        expires_at: expMs,
+        pending_invite_code: row.pending_invite_code ? String(row.pending_invite_code) : null
+      })
+    };
+  }
+  return null;
+}
 
 async function runVerification(newPool, oldPool = null, { log = console.log } = {}) {
   let failed = false;
@@ -77,9 +177,9 @@ async function runVerification(newPool, oldPool = null, { log = console.log } = 
     log(`  ✓ 已覆盖全部 ${MIGRATION_ORDER.length} 张业务表，无未登记未知表`);
   }
 
-  // ── 1. 行数对比（全部 14 张表）──────────────────────────────────────────────
+  // ── 1. 行数对比（全部登记业务表）────────────────────────────────────────────
   log('\n① 行数对比');
-  log('  表'.padEnd(22) + (oldPool ? '旧库'.padEnd(8) : '') + '新库'.padEnd(8) + '判定');
+  log('  表'.padEnd(30) + (oldPool ? '旧库'.padEnd(8) : '') + '新库'.padEnd(8) + '判定');
   const criticalSet = new Set(CRITICAL_TABLES);
   for (const t of MIGRATION_ORDER) {
     if (!newTableSet.has(t)) continue;
@@ -98,7 +198,7 @@ async function runVerification(newPool, oldPool = null, { log = console.log } = 
       verdict = n <= o ? '✓（易变表/清理后，正常）' : 'ℹ 新>旧（线上新增）';
     }
     log(
-      '  ' + t.padEnd(20) + (oldPool ? String(o).padEnd(8) : '') + String(n).padEnd(8) + verdict
+      '  ' + t.padEnd(28) + (oldPool ? String(o).padEnd(8) : '') + String(n).padEnd(8) + verdict
     );
   }
 
@@ -113,7 +213,8 @@ async function runVerification(newPool, oldPool = null, { log = console.log } = 
     ['孤儿 invite_redemptions（code 不存在）', 'invite_redemptions', 'invite_codes', 'SELECT COUNT(*)::int AS c FROM invite_redemptions r LEFT JOIN invite_codes c ON r.code = c.code WHERE c.code IS NULL'],
     ['孤儿 gallery_reactions（work 不存在）', 'gallery_reactions', 'gallery_works', 'SELECT COUNT(*)::int AS c FROM gallery_reactions r LEFT JOIN gallery_works w ON r.work_id = w.id WHERE w.id IS NULL'],
     ['孤儿 gallery_reports（work 不存在）', 'gallery_reports', 'gallery_works', 'SELECT COUNT(*)::int AS c FROM gallery_reports r LEFT JOIN gallery_works w ON r.work_id = w.id WHERE w.id IS NULL'],
-    ['孤儿 gallery_works（作者 user 不存在）', 'gallery_works', 'users', 'SELECT COUNT(*)::int AS c FROM gallery_works w LEFT JOIN users u ON w.owner_id = u.id WHERE w.owner_id IS NOT NULL AND u.id IS NULL']
+    ['孤儿 gallery_works（作者 user 不存在）', 'gallery_works', 'users', 'SELECT COUNT(*)::int AS c FROM gallery_works w LEFT JOIN users u ON w.owner_id = u.id WHERE w.owner_id IS NOT NULL AND u.id IS NULL'],
+    ['孤儿 analytics_daily_active_users（user 不存在）', 'analytics_daily_active_users', 'users', 'SELECT COUNT(*)::int AS c FROM analytics_daily_active_users a LEFT JOIN users u ON a.user_id = u.id WHERE u.id IS NULL']
   ];
   for (const [label, t1, t2, sql] of fkChecks) {
     if (!newTableSet.has(t1) || !newTableSet.has(t2)) continue;
@@ -185,6 +286,52 @@ async function runVerification(newPool, oldPool = null, { log = console.log } = 
         (SELECT COUNT(*)::int FROM invite_redemptions) AS redemptions
     `)).rows[0];
     log(`  会员与兑换: 非免费权益用户 ${mAgg.paid_users} 人，兑换记录 ${mAgg.redemptions} 条`);
+  }
+
+  // ── 5. 核心表逐主键版本与内容摘要核对（防止 ON CONFLICT DO NOTHING 跳过旧版本产生假成功）──
+  if (oldPool) {
+    log('\n⑤ 核心表逐主键版本与内容摘要核对（旧库 vs 新库）');
+    const pkCompareTables = ['users', 'maps', 'map_pro_ops', 'user_entitlements'];
+    for (const table of pkCompareTables) {
+      if (!oldTableSet.has(table) || !newTableSet.has(table)) continue;
+      const [{ rows: oldRows }, { rows: newRows }] = await Promise.all([
+        oldPool.query(`SELECT * FROM "${table}"`),
+        newPool.query(`SELECT * FROM "${table}"`)
+      ]);
+      const newByPk = new Map();
+      for (const r of newRows) {
+        const sig = buildRowSignature(table, r);
+        if (sig) newByPk.set(sig.pk, sig);
+      }
+      const missingKeys = [];
+      const driftEntries = [];
+      for (const r of oldRows) {
+        const oldSig = buildRowSignature(table, r);
+        if (!oldSig) continue;
+        const targetSig = newByPk.get(oldSig.pk);
+        if (!targetSig) {
+          missingKeys.push(oldSig.pk);
+        } else if (targetSig.digest !== oldSig.digest) {
+          driftEntries.push(`${oldSig.pk}（旧: ${oldSig.summary} vs 新: ${targetSig.summary}）`);
+        }
+      }
+      if (missingKeys.length === 0 && driftEntries.length === 0) {
+        log(`  ✓ ${table.padEnd(20)} 已逐主键核对 ${oldRows.length} 行，版本与内容摘要完全一致`);
+      } else {
+        if (missingKeys.length > 0) {
+          const sample = missingKeys.slice(0, 5).join(', ');
+          const msg = `${table} 在新库缺失 ${missingKeys.length} 条源主键（示例: ${sample}）`;
+          log(`  ✗ ${msg}`);
+          recordFailure(msg);
+        }
+        if (driftEntries.length > 0) {
+          const sample = driftEntries.slice(0, 5).join('; ');
+          const msg = `${table} 发现 ${driftEntries.length} 条同键异值（${sample}）`;
+          log(`  ✗ ${msg}`);
+          recordFailure(msg);
+        }
+      }
+    }
   }
 
   return { ok: !failed, issues };

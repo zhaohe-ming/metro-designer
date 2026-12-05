@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { extractProjectArg, createProjectController } = require('./projectIo.cjs');
+const { extractProjectArg, writeFileAtomic, createProjectController } = require('./projectIo.cjs');
 
 test('extractProjectArg picks existing .metro or .json path and ignores flags', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metro-arg-test-'));
@@ -105,6 +105,57 @@ test('projectController enforces dialog authorization before silent in-place ove
     assert.equal(exp.canceled, false);
     assert.equal(fs.readFileSync(nextSaveTarget).length, 8);
     assert.deepEqual(progressCalls, [2, -1]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('writeFileAtomic preserves existing project file intact when temp write or rename fails', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metro-atomic-fail-'));
+  const target = path.join(dir, 'important.metro');
+  const originalContent = JSON.stringify({ format: 'transitcanvas-project', name: '上海地铁', lines: [{ id: 'l1' }] });
+  fs.writeFileSync(target, originalContent, 'utf8');
+
+  try {
+    // 1) Simulate ENOSPC during temporary file write: must reject and NEVER truncate target
+    const enospcFs = {
+      async writeFile(filePath, data, opts) {
+        if (String(filePath).includes('.tmp-')) {
+          const err = new Error('no space left on device');
+          err.code = 'ENOSPC';
+          throw err;
+        }
+        return fs.promises.writeFile(filePath, data, opts);
+      },
+      rename: (...args) => fs.promises.rename(...args),
+      unlink: (...args) => fs.promises.unlink(...args)
+    };
+    await assert.rejects(
+      () => writeFileAtomic(target, '{"lines":[]}', 'utf8', enospcFs),
+      /原工程文件已保留未损坏/
+    );
+    assert.equal(fs.readFileSync(target, 'utf8'), originalContent);
+
+    // 2) Simulate EPERM during rename: must reject, clean up tmp file, and keep original intact
+    let createdTmp = '';
+    const epermFs = {
+      async writeFile(filePath, data, opts) {
+        createdTmp = filePath;
+        return fs.promises.writeFile(filePath, data, opts);
+      },
+      async rename() {
+        const err = new Error('operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      },
+      unlink: (...args) => fs.promises.unlink(...args)
+    };
+    await assert.rejects(
+      () => writeFileAtomic(target, '{"lines":[]}', 'utf8', epermFs),
+      /原工程文件已保留未损坏/
+    );
+    assert.equal(fs.readFileSync(target, 'utf8'), originalContent);
+    assert.ok(createdTmp && !fs.existsSync(createdTmp), 'temporary file must be cleaned up');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -8,6 +8,8 @@
 
 const net = require('node:net');
 const dns = require('node:dns').promises;
+const https = require('node:https');
+const { Readable } = require('node:stream');
 
 const DEEPSEEK_API_KEY = (process.env.DEEPSEEK_API_KEY || '').trim();
 const DEEPSEEK_BASE_URL = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '');
@@ -61,6 +63,7 @@ function isPrivateOrLoopbackHost(hostname) {
 
 /**
  * 发起实际出站连接前对域名执行 DNS 解析校验，防止恶意公网域名指向内网/环回/云元数据 IP（DNS Rebinding / SSRF）。
+ * 校验通过后返回已验证的 IP 列表与首选地址，供后续出站建连直接绑定，避免二次 DNS 解析产生 TOCTOU 竞态。
  */
 async function assertSafeResolvedHost(rawUrl, { lookupImpl = dns.lookup } = {}) {
   let parsed;
@@ -76,27 +79,232 @@ async function assertSafeResolvedHost(rawUrl, { lookupImpl = dns.lookup } = {}) 
   if (isPrivateOrLoopbackHost(hostname)) {
     return { ok: false, reason: 'forbidden_base_url', message: '不允许使用内网或本地环回地址作为自定义接口地址' };
   }
-  if (net.isIP(hostname) === 0) {
-    let records;
-    try {
-      records = await lookupImpl(hostname, { all: true, verbatim: true });
-    } catch {
-      return { ok: false, reason: 'dns_lookup_failed', message: '无法解析自定义接口域名，请检查 Base URL 是否正确' };
-    }
-    if (!Array.isArray(records) || records.length === 0) {
-      return { ok: false, reason: 'dns_lookup_failed', message: '无法解析自定义接口域名，请检查 Base URL 是否正确' };
-    }
-    for (const rec of records) {
-      if (!rec?.address || isPrivateOrLoopbackHost(rec.address)) {
-        return {
-          ok: false,
-          reason: 'forbidden_resolved_ip',
-          message: '自定义接口域名解析到内网或受保护地址，已拒绝连接'
-        };
-      }
-    }
+  const literalFamily = net.isIP(hostname);
+  if (literalFamily !== 0) {
+    return {
+      ok: true,
+      hostname,
+      address: hostname,
+      family: literalFamily,
+      addresses: [{ address: hostname, family: literalFamily }]
+    };
   }
-  return { ok: true };
+  let records;
+  try {
+    records = await lookupImpl(hostname, { all: true, verbatim: true });
+  } catch {
+    return { ok: false, reason: 'dns_lookup_failed', message: '无法解析自定义接口域名，请检查 Base URL 是否正确' };
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    return { ok: false, reason: 'dns_lookup_failed', message: '无法解析自定义接口域名，请检查 Base URL 是否正确' };
+  }
+  const validated = [];
+  for (const rec of records) {
+    if (!rec?.address || isPrivateOrLoopbackHost(rec.address)) {
+      return {
+        ok: false,
+        reason: 'forbidden_resolved_ip',
+        message: '自定义接口域名解析到内网或受保护地址，已拒绝连接'
+      };
+    }
+    const fam = rec.family === 6 || rec.address.includes(':') ? 6 : 4;
+    validated.push({ address: rec.address, family: fam });
+  }
+  return {
+    ok: true,
+    hostname,
+    address: validated[0].address,
+    family: validated[0].family,
+    addresses: validated
+  };
+}
+
+/**
+ * 自定义 AI 端点专用 HTTPS 出站连接器：
+ * 1) 通过自定义 lookup 强绑定至 assertSafeResolvedHost 本次验证通过的公网 IP，彻底杜绝 DNS Rebinding；
+ * 2) 保留原始 hostname 作为 Host 请求头与 TLS SNI（servername），维持完整 HTTPS 证书校验；
+ * 3) 不自动跟随 3xx 重定向，流式与非流式共用同一套出站通道。
+ */
+function pinnedHttpsRequest({
+  url,
+  method = 'POST',
+  headers = {},
+  body = '',
+  signal,
+  resolvedIp,
+  resolvedFamily,
+  httpsRequestImpl = https.request
+}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+    const isIpLiteral = net.isIP(hostname) !== 0;
+    const payload = Buffer.from(String(body || ''), 'utf8');
+    const reqHeaders = {
+      ...headers,
+      Host: parsed.host,
+      'Content-Length': String(payload.byteLength)
+    };
+    const family = resolvedFamily === 6 || String(resolvedIp).includes(':') ? 6 : 4;
+
+    let settled = false;
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(val);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      reject(err);
+    };
+
+    const req = httpsRequestImpl(
+      {
+        protocol: 'https:',
+        hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers: reqHeaders,
+        servername: isIpLiteral ? undefined : hostname,
+        rejectUnauthorized: true,
+        lookup: (_host, opts, cb) => {
+          const callback = typeof opts === 'function' ? opts : cb;
+          const wantsAll = typeof opts === 'object' && opts !== null && Boolean(opts.all);
+          if (wantsAll) {
+            callback(null, [{ address: resolvedIp, family }]);
+          } else {
+            callback(null, resolvedIp, family);
+          }
+        }
+      },
+      (res) => {
+        const status = Number(res.statusCode) || 0;
+        const ok = status >= 200 && status < 300;
+        let consumed = false;
+        const collectBuffer = () =>
+          new Promise((resBuf, rejBuf) => {
+            const chunks = [];
+            res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+            res.on('end', () => resBuf(Buffer.concat(chunks)));
+            res.on('error', rejBuf);
+          });
+        let webBody = null;
+        const getWebBody = () => {
+          if (!webBody) {
+            webBody = Readable.toWeb(res);
+          }
+          return webBody;
+        };
+        if (signal) {
+          const abortStream = () => {
+            try { res.destroy(Object.assign(new Error('Aborted'), { name: 'AbortError' })); } catch { /* ignore */ }
+          };
+          signal.addEventListener('abort', abortStream, { once: true });
+          res.once('end', () => signal.removeEventListener('abort', abortStream));
+          res.once('close', () => signal.removeEventListener('abort', abortStream));
+        }
+        finishResolve({
+          status,
+          ok,
+          headers: res.headers,
+          get body() {
+            return getWebBody();
+          },
+          async text() {
+            if (consumed) return '';
+            consumed = true;
+            const buf = await collectBuffer();
+            return buf.toString('utf8');
+          },
+          async json() {
+            const txt = await this.text();
+            return JSON.parse(txt);
+          }
+        });
+      }
+    );
+
+    const onAbort = () => {
+      const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      try { req.destroy(abortErr); } catch { /* ignore */ }
+      finishReject(abortErr);
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    req.on('error', (err) => {
+      if (signal?.aborted) {
+        finishReject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+      } else {
+        finishReject(err);
+      }
+    });
+    req.end(payload);
+  });
+}
+
+async function dispatchAiRequest({
+  endpoint,
+  targetUrl,
+  body,
+  signal,
+  fetchImpl,
+  lookupImpl = dns.lookup,
+  httpsRequestImpl
+}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${endpoint.apiKey}`
+  };
+
+  if (endpoint.isCustom) {
+    const dnsCheck = await assertSafeResolvedHost(targetUrl, { lookupImpl });
+    if (!dnsCheck.ok) {
+      return { ok: false, reason: dnsCheck.reason, message: dnsCheck.message };
+    }
+    // 生产默认路径（未注入测试用 fetchImpl）走 IP 强绑定 https.request，彻底避免二次 DNS 解析。
+    if (!fetchImpl) {
+      const response = await pinnedHttpsRequest({
+        url: targetUrl,
+        method: 'POST',
+        headers,
+        body,
+        signal,
+        resolvedIp: dnsCheck.address,
+        resolvedFamily: dnsCheck.family,
+        httpsRequestImpl: httpsRequestImpl || https.request
+      });
+      return { ok: true, response };
+    }
+    const response = await fetchImpl(targetUrl, {
+      method: 'POST',
+      redirect: 'manual',
+      headers,
+      body,
+      signal
+    });
+    return { ok: true, response };
+  }
+
+  const caller = fetchImpl || fetch;
+  const response = await caller(targetUrl, {
+    method: 'POST',
+    redirect: 'follow',
+    headers,
+    body,
+    signal
+  });
+  return { ok: true, response };
 }
 
 /**
@@ -229,8 +437,9 @@ async function chatCompletion({
   maxTokens,
   timeoutMs = 30_000,
   customConfig,
-  fetchImpl = fetch,
-  lookupImpl = dns.lookup
+  fetchImpl,
+  lookupImpl = dns.lookup,
+  httpsRequestImpl
 }) {
   const endpoint = resolveAiEndpointConfig(customConfig);
   if (!endpoint.ok) {
@@ -238,33 +447,31 @@ async function chatCompletion({
   }
 
   const targetUrl = `${endpoint.baseUrl}/chat/completions`;
-  if (endpoint.isCustom) {
-    const dnsCheck = await assertSafeResolvedHost(targetUrl, { lookupImpl });
-    if (!dnsCheck.ok) {
-      return { ok: false, reason: dnsCheck.reason, message: dnsCheck.message };
-    }
-  }
+  const payloadStr = JSON.stringify({
+    model: endpoint.model,
+    messages,
+    ...(tools ? { tools } : {}),
+    ...(toolChoice ? { tool_choice: toolChoice } : {}),
+    ...(typeof temperature === 'number' ? { temperature } : {}),
+    ...(typeof maxTokens === 'number' ? { max_tokens: maxTokens } : {})
+  });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(targetUrl, {
-      method: 'POST',
-      redirect: endpoint.isCustom ? 'manual' : 'follow',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${endpoint.apiKey}`
-      },
-      body: JSON.stringify({
-        model: endpoint.model,
-        messages,
-        ...(tools ? { tools } : {}),
-        ...(toolChoice ? { tool_choice: toolChoice } : {}),
-        ...(typeof temperature === 'number' ? { temperature } : {}),
-        ...(typeof maxTokens === 'number' ? { max_tokens: maxTokens } : {})
-      }),
-      signal: controller.signal
+    const dispatched = await dispatchAiRequest({
+      endpoint,
+      targetUrl,
+      body: payloadStr,
+      signal: controller.signal,
+      fetchImpl,
+      lookupImpl,
+      httpsRequestImpl
     });
+    if (!dispatched.ok) {
+      return { ok: false, reason: dispatched.reason, message: dispatched.message };
+    }
+    const { response } = dispatched;
     if (endpoint.isCustom && response.status >= 300 && response.status < 400) {
       return {
         ok: false,
@@ -315,8 +522,9 @@ async function chatCompletionStream({
   onDelta,
   timeoutMs = 60_000,
   customConfig,
-  fetchImpl = fetch,
-  lookupImpl = dns.lookup
+  fetchImpl,
+  lookupImpl = dns.lookup,
+  httpsRequestImpl
 }) {
   const endpoint = resolveAiEndpointConfig(customConfig);
   if (!endpoint.ok) {
@@ -324,34 +532,32 @@ async function chatCompletionStream({
   }
 
   const targetUrl = `${endpoint.baseUrl}/chat/completions`;
-  if (endpoint.isCustom) {
-    const dnsCheck = await assertSafeResolvedHost(targetUrl, { lookupImpl });
-    if (!dnsCheck.ok) {
-      return { ok: false, reason: dnsCheck.reason, message: dnsCheck.message };
-    }
-  }
+  const payloadStr = JSON.stringify({
+    model: endpoint.model,
+    messages,
+    stream: true,
+    ...(tools ? { tools } : {}),
+    ...(toolChoice ? { tool_choice: toolChoice } : {}),
+    ...(typeof temperature === 'number' ? { temperature } : {}),
+    ...(typeof maxTokens === 'number' ? { max_tokens: maxTokens } : {})
+  });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(targetUrl, {
-      method: 'POST',
-      redirect: endpoint.isCustom ? 'manual' : 'follow',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${endpoint.apiKey}`
-      },
-      body: JSON.stringify({
-        model: endpoint.model,
-        messages,
-        stream: true,
-        ...(tools ? { tools } : {}),
-        ...(toolChoice ? { tool_choice: toolChoice } : {}),
-        ...(typeof temperature === 'number' ? { temperature } : {}),
-        ...(typeof maxTokens === 'number' ? { max_tokens: maxTokens } : {})
-      }),
-      signal: controller.signal
+    const dispatched = await dispatchAiRequest({
+      endpoint,
+      targetUrl,
+      body: payloadStr,
+      signal: controller.signal,
+      fetchImpl,
+      lookupImpl,
+      httpsRequestImpl
     });
+    if (!dispatched.ok) {
+      return { ok: false, reason: dispatched.reason, message: dispatched.message };
+    }
+    const { response } = dispatched;
     if (endpoint.isCustom && response.status >= 300 && response.status < 400) {
       return {
         ok: false,
@@ -438,6 +644,7 @@ module.exports = {
   hasKey,
   isPrivateOrLoopbackHost,
   assertSafeResolvedHost,
+  pinnedHttpsRequest,
   resolveAiEndpointConfig,
   chatCompletion,
   chatCompletionStream,

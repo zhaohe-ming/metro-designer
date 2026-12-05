@@ -25,7 +25,7 @@
 |---|---|
 | 前端 | React 18 + TypeScript + Konva（Canvas 渲染）+ Ant Design 5 |
 | 后端 | Node.js + Express + JWT + bcryptjs + `helmet` + `express-rate-limit` |
-| 存储 | Neon PostgreSQL（15 张表，生产） / `server/data/db.json`（本地开发自动回退） |
+| 存储 | Neon PostgreSQL（16 张表，生产） / `server/data/db.json`（本地开发自动回退） |
 | 邮件 / AI | Resend（`mail.transitcanvas.com`） / DeepSeek（OpenAI 兼容，支持 BYOK） |
 | 客户端 | Electron 45（Windows NSIS） + AndroidX WebKit（Android 8.0+） |
 | 部署与分发 | Vercel（前端）+ Render（`api.transitcanvas.com` 后端）+ Cloudflare R2（Windows 安装包与更新源） |
@@ -36,8 +36,8 @@
 npm install
 npm run dev          # 同时启动前端 :3000 与后端 :4000（零环境变量即可本地运行）
 npm run typecheck    # TypeScript 全量检查
-npm run test:ci      # 前端 Jest 全量测试（44 套 / 276 项）
-npm run test:node    # 后端 + 桌面端 Node 单元测试（64 项，含 15 表搬库演练）
+npm run test:ci      # 前端 Jest 全量测试（45 套 / 281 项）
+npm run test:node    # 后端 + 桌面端 Node 单元测试（69 项，含 16 表搬库与逐主键校验演练）
 npm run test:gallery # 作品广场隔离端到端集成测试
 npm run build        # 生产构建（关闭 sourcemap）
 ```

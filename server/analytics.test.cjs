@@ -80,8 +80,8 @@ test('analytics service aggregates all core metrics accurately in JSON mode with
         mapSettings: { baseMap: { mode: 'amap' } }
       }
     ],
-    proOpsByMapId: {
-      m1: { version: 1, servicePatterns: [{ id: 'sp1' }] }
+    map_pro_ops: {
+      m1: { schemaVersion: 1, proOps: { schemaVersion: 1, servicePatterns: [{ id: 'sp1' }] } }
     },
     gallery: {
       works: [
@@ -260,4 +260,54 @@ test('storage.touchUserLastActive updates lastActiveAt and throttles repeat writ
   assert.equal(readJsonDb().users[0].lastActiveAt, new Date(t2).toISOString());
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('historical daily active users are never overwritten by later logins, dates before history start are null, and 30d official AI survives ai_daily_usage cleanup', async () => {
+  const dec4Ms = Date.parse('2026-12-04T04:00:00.000Z'); // 2026-12-04 12:00 UTC+8
+  const dec5Ms = Date.parse('2026-12-05T04:00:00.000Z'); // 2026-12-05 12:00 UTC+8
+  const nov15Ms = Date.parse('2026-11-15T04:00:00.000Z'); // 20 days ago
+
+  let db = {
+    users: [
+      { id: 'u1', username: 'Alice', email: 'alice@example.com', emailVerified: true, createdAt: '2026-11-01T00:00:00.000Z', lastActiveAt: '2026-12-04T04:00:00.000Z' }
+    ],
+    maps: [],
+    map_pro_ops: {},
+    gallery: { works: [], reactions: [], reports: [], origins: [] },
+    ai_daily_usage: {} // pruned: contains NO old rows!
+  };
+
+  const analytics = createAnalyticsService({
+    readJsonDb: () => db,
+    writeJsonDb: (next) => { db = next; }
+  });
+
+  // 1) Record official AI call 20 days ago (only stored in analytics_daily_events, NOT ai_daily_usage)
+  await analytics.recordEvent('ai_official_use', 'edit', 5, nov15Ms);
+
+  // 2) Public client endpoint must NOT be able to spoof server-only events
+  const spoofed = await analytics.recordEvent('ai_official_use', 'edit', 10, dec5Ms, { allowServerOnly: false });
+  assert.equal(spoofed, false);
+
+  // 3) User u1 is active on Dec 4
+  await analytics.recordDailyActiveUser('u1', dec4Ms);
+  const beforeDec5 = await analytics.getAdminOverview({ days: 7, nowMs: dec5Ms });
+  assert.equal(beforeDec5.activeHistoryStartDate, '2026-12-04');
+  const byDateBefore = new Map(beforeDec5.trends.map((t) => [t.date, t]));
+  assert.equal(byDateBefore.get('2026-12-03').activeUsers, null); // before tracking began
+  assert.equal(byDateBefore.get('2026-12-04').activeUsers, 1);
+  assert.equal(byDateBefore.get('2026-12-05').activeUsers, 0);
+
+  // 4) User u1 logs in AGAIN on Dec 5 -> Dec 4 MUST remain 1 (NOT rewritten to 0!)
+  db.users[0].lastActiveAt = new Date(dec5Ms).toISOString();
+  await analytics.recordDailyActiveUser('u1', dec5Ms);
+  const afterDec5 = await analytics.getAdminOverview({ days: 30, nowMs: dec5Ms });
+  const byDateAfter = new Map(afterDec5.trends.map((t) => [t.date, t]));
+  assert.equal(byDateAfter.get('2026-12-03').activeUsers, null);
+  assert.equal(byDateAfter.get('2026-12-04').activeUsers, 1);
+  assert.equal(byDateAfter.get('2026-12-05').activeUsers, 1);
+
+  // 5) 30-day official AI trend retains Nov 15 count even though ai_daily_usage is empty
+  assert.equal(byDateAfter.get('2026-11-15').aiOfficial, 5);
+  assert.equal(afterDec5.aiAndSecurity.last30dEdit, 5);
 });

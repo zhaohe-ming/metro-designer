@@ -102,6 +102,11 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
     return crypto.randomBytes(32).toString('hex');
   }
 
+  function buildGuestDraftMapId(userId, clientDraftId) {
+    if (!clientDraftId) return null;
+    return `guest_${crypto.createHash('sha256').update(`${userId}:${clientDraftId}`).digest('hex')}`;
+  }
+
   function normalizeRevision(value) {
     const n = Number(value);
     return Number.isInteger(n) && n >= 1 ? n : 1;
@@ -300,27 +305,41 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
     async updateUser(userId, updates) {
       if (pgPool) {
         await ensurePgSchema();
-        const current = await this.findUserById(userId);
-        if (!current) return null;
-        const nextTokenVersion = updates.bumpTokenVersion
-          ? normalizeRevision(current.tokenVersion) + 1
-          : updates.tokenVersion !== undefined
-            ? normalizeRevision(updates.tokenVersion)
-            : normalizeRevision(current.tokenVersion);
-        const next = {
-          username: updates.username ?? current.username,
-          avatar: updates.avatar ?? current.avatar,
-          passwordHash: updates.passwordHash ?? current.passwordHash,
-          email: updates.email !== undefined ? normalizeEmail(updates.email) : (current.email || ''),
-          emailVerified: updates.emailVerified !== undefined ? !!updates.emailVerified : !!current.emailVerified,
-          tokenVersion: nextTokenVersion
+        const setClauses = [];
+        const params = [userId];
+        const pushParam = (val) => {
+          params.push(val);
+          return `$${params.length}`;
         };
+        if (updates.username !== undefined) {
+          setClauses.push(`username = ${pushParam(updates.username)}`);
+        }
+        if (updates.avatar !== undefined) {
+          setClauses.push(`avatar = ${pushParam(updates.avatar)}`);
+        }
+        if (updates.passwordHash !== undefined) {
+          setClauses.push(`password_hash = ${pushParam(updates.passwordHash)}`);
+        }
+        if (updates.email !== undefined) {
+          setClauses.push(`email = ${pushParam(normalizeEmail(updates.email))}`);
+        }
+        if (updates.emailVerified !== undefined) {
+          setClauses.push(`email_verified = ${pushParam(!!updates.emailVerified)}`);
+        }
+        if (updates.bumpTokenVersion) {
+          setClauses.push('token_version = COALESCE(token_version, 1) + 1');
+        } else if (updates.tokenVersion !== undefined) {
+          setClauses.push(`token_version = ${pushParam(normalizeRevision(updates.tokenVersion))}`);
+        }
+        if (setClauses.length === 0) {
+          return this.findUserById(userId);
+        }
         const { rows } = await pgPool.query(
           `UPDATE users
-           SET username = $2, avatar = $3, password_hash = $4, email = $5, email_verified = $6, token_version = $7
+           SET ${setClauses.join(', ')}
            WHERE id = $1
            RETURNING *`,
-          [userId, next.username, next.avatar, next.passwordHash, next.email, next.emailVerified, next.tokenVersion]
+          params
         );
         return rowToUser(rows[0]);
       }
@@ -397,14 +416,17 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       if (pgPool) {
         await ensurePgSchema();
         const { rows } = await pgPool.query(
-          'SELECT * FROM email_tokens WHERE token_hash = $1 AND type = $2 LIMIT 1',
+          `UPDATE email_tokens
+           SET used_at = NOW()
+           WHERE token_hash = $1
+             AND type = $2
+             AND used_at IS NULL
+             AND expires_at >= NOW()
+           RETURNING user_id, type`,
           [tokenHash, type]
         );
         const row = rows[0];
         if (!row) return null;
-        if (row.used_at) return null;
-        if (toIsoDate(row.expires_at) < now) return null;
-        await pgPool.query('UPDATE email_tokens SET used_at = NOW() WHERE id = $1', [row.id]);
         return { userId: String(row.user_id), type: row.type };
       }
       const db = readJsonDb();
@@ -514,6 +536,40 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         : null;
     },
 
+    async findMapByClientDraftId(userId, clientDraftId) {
+      const importId = buildGuestDraftMapId(userId, clientDraftId);
+      if (!importId) return null;
+      if (pgPool) {
+        await ensurePgSchema();
+        const { rows } = await pgPool.query(
+          `SELECT id, name, created_at, updated_at, COALESCE(revision, 1) AS revision
+           FROM maps
+           WHERE id = $1 AND user_id = $2
+           LIMIT 1`,
+          [importId, userId]
+        );
+        const row = rows[0];
+        if (!row) return null;
+        return {
+          id: String(row.id),
+          name: row.name,
+          createdAt: toIsoDate(row.created_at),
+          updatedAt: toIsoDate(row.updated_at),
+          revision: normalizeRevision(row.revision)
+        };
+      }
+      const db = readJsonDb();
+      const existing = db.maps.find(map => map.id === importId && map.userId === userId);
+      if (!existing) return null;
+      return {
+        id: existing.id,
+        name: existing.name,
+        createdAt: existing.createdAt,
+        updatedAt: existing.updatedAt,
+        revision: normalizeRevision(existing.revision)
+      };
+    },
+
     async createMap(userId, { name, lines, stations, sections, mapSettings, clientDraftId, proOps, copyProOpsFromMapId }) {
       const now = new Date().toISOString();
       const normalizedMapSettings = normalizeMapSettings(mapSettings || DEFAULT_MAP_SETTINGS);
@@ -523,9 +579,7 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
           ? normalizeProOpsDocument(proOps)
           : null;
       // A guest draft has one stable, account-scoped ID across retries and reloads.
-      const importId = clientDraftId
-        ? `guest_${crypto.createHash('sha256').update(`${userId}:${clientDraftId}`).digest('hex')}`
-        : null;
+      const importId = buildGuestDraftMapId(userId, clientDraftId);
 
       if (pgPool) {
         await ensurePgSchema();
@@ -549,15 +603,11 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
               }
             }
           }
-          const { rows } = await client.query(
+          // 首次创建严格幂等：相同 clientDraftId 重试时绝不覆写其他设备后续编辑，直接返回已有记录。
+          const inserted = await client.query(
             `INSERT INTO maps (id, user_id, name, lines, stations, sections, map_settings, revision, created_at, updated_at)
              VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, 1, $8, $9)
-             ON CONFLICT (id) DO UPDATE SET
-               name = EXCLUDED.name, lines = EXCLUDED.lines, stations = EXCLUDED.stations,
-               sections = EXCLUDED.sections, map_settings = EXCLUDED.map_settings,
-               revision = COALESCE(maps.revision, 1) + 1,
-               updated_at = EXCLUDED.updated_at
-             WHERE maps.user_id = EXCLUDED.user_id
+             ON CONFLICT (id) DO NOTHING
              RETURNING id, name, created_at, updated_at, revision`,
             [
               id,
@@ -571,15 +621,26 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
               now
             ]
           );
-          const row = rows[0];
-          if (proOpsToWrite) {
+          let row = inserted.rows[0];
+          const didInsert = Boolean(row);
+          if (!row) {
+            const existingRes = await client.query(
+              `SELECT id, name, created_at, updated_at, COALESCE(revision, 1) AS revision
+               FROM maps
+               WHERE id = $1 AND user_id = $2
+               LIMIT 1`,
+              [id, userId]
+            );
+            row = existingRes.rows[0];
+            if (!row) {
+              throw new Error('创建地图时发生标识冲突，请重试');
+            }
+          }
+          if (didInsert && proOpsToWrite) {
             await client.query(
               `INSERT INTO map_pro_ops (map_id, schema_version, pro_ops, updated_at)
                VALUES ($1, 1, $2::jsonb, $3)
-               ON CONFLICT (map_id) DO UPDATE SET
-                 schema_version = 1,
-                 pro_ops = EXCLUDED.pro_ops,
-                 updated_at = EXCLUDED.updated_at`,
+               ON CONFLICT (map_id) DO NOTHING`,
               [String(row.id), JSON.stringify(proOpsToWrite), now]
             );
           }
@@ -600,6 +661,16 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       }
 
       const db = readJsonDb();
+      const existing = importId ? db.maps.find(map => map.id === importId && map.userId === userId) : null;
+      if (existing) {
+        return {
+          id: existing.id,
+          name: existing.name,
+          createdAt: existing.createdAt,
+          updatedAt: existing.updatedAt,
+          revision: normalizeRevision(existing.revision)
+        };
+      }
       let proOpsToWrite = explicitProOps;
       if (!proOpsToWrite && copyProOpsFromMapId) {
         const srcOwned = db.maps.some(m => m.id === copyProOpsFromMapId && m.userId === userId);
@@ -607,30 +678,6 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         if (srcRecord?.proOps) {
           proOpsToWrite = normalizeProOpsDocument(srcRecord.proOps);
         }
-      }
-      const existing = importId ? db.maps.find(map => map.id === importId && map.userId === userId) : null;
-      if (existing) {
-        const nextRevision = normalizeRevision(existing.revision) + 1;
-        Object.assign(existing, {
-          name: mapName,
-          lines,
-          stations,
-          sections,
-          mapSettings: normalizedMapSettings,
-          revision: nextRevision,
-          updatedAt: now
-        });
-        if (proOpsToWrite) {
-          db.map_pro_ops[existing.id] = { schemaVersion: 1, proOps: proOpsToWrite, updatedAt: now };
-        }
-        writeJsonDb(db);
-        return {
-          id: existing.id,
-          name: existing.name,
-          createdAt: existing.createdAt,
-          updatedAt: now,
-          revision: nextRevision
-        };
       }
       const map = {
         id: importId || String(db.seq.map++),

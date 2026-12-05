@@ -232,6 +232,7 @@ async function auth(req, res, next) {
     }
     req.userId = payload.userId;
     storage.touchUserLastActive(req.userId).catch(() => {});
+    analytics?.recordDailyActiveUser?.(req.userId).catch(() => {});
     next();
   } catch (_e) {
     return res.status(401).json({ message: '登录已过期' });
@@ -250,6 +251,7 @@ function authUpgrade(req, res, next) {
     }
     req.userId = payload.userId;
     storage.touchUserLastActive(req.userId).catch(() => {});
+    analytics?.recordDailyActiveUser?.(req.userId).catch(() => {});
     next();
   } catch (_e) {
     return res.status(401).json({ message: '升级令牌已过期，请重新登录' });

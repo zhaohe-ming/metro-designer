@@ -66,7 +66,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       return {
         ok: false,
         cap,
-        message: `当前网络环境今日官方 AI 体验额度已达上限（${cap} 次），请在「API 设置」填入自有 API Key 继续无限使用`
+        message: `当前网络环境今日官方 AI 体验额度已达上限（${cap} 次）。在「API 设置」填写自有 API Key 可继续调用；费用与额度由所选服务商决定，本站请求频率限制仍适用`
       };
     }
     return { ok: true, cap, remaining: Math.max(0, cap - used) };
@@ -100,6 +100,10 @@ module.exports = function registerAiRoutes(app, ctx) {
       pruneAiUsageIfNeeded(today);
       const k = `${today}:${kind}:${subject}`;
       fallbackDailyUsageMap.set(k, (fallbackDailyUsageMap.get(k) || 0) + 1);
+    }
+    // 同步记入不含账号/IP 的长期每日聚合计数，确保 30/90 天趋势不受短期配额明细清理影响
+    if (analytics && typeof analytics.recordEvent === 'function') {
+      analytics.recordEvent('ai_official_use', kind === 'translate' ? 'translate' : 'edit').catch(() => {});
     }
   }
 
@@ -226,7 +230,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       if (q.remaining <= 0) {
         return res.status(429).json({
           code: 'AI_QUOTA_EXCEEDED',
-          message: `今日官方站名翻译额度（${q.limit} 次）已用完，可在 AI 助手「API 设置」填入自有 API Key 继续无限使用`
+          message: `今日官方站名翻译额度（${q.limit} 次）已用完。在 AI 助手「API 设置」填写自有 API Key 可继续调用；费用与额度由所选服务商决定，本站请求频率限制仍适用`
         });
       }
       const ipCheck = await checkIpDailyCap('translate', ipKey, policy.isAdmin);
@@ -786,7 +790,7 @@ module.exports = function registerAiRoutes(app, ctx) {
       const q = await getAiQuotaRemaining('edit', quotaKey, editLimit);
       if (q.remaining <= 0) {
         return {
-          error: `今日官方 AI 规划额度（${q.limit} 次）已用完，点击右上角「API 设置」填入自有 API Key 即可无限畅享`,
+          error: `今日官方 AI 规划额度（${q.limit} 次）已用完。点击右上角「API 设置」填写自有 API Key 可继续调用；费用与额度由所选服务商决定，本站请求频率限制仍适用`,
           code: 'AI_QUOTA_EXCEEDED',
           status: 429,
           quota: q

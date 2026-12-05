@@ -99,7 +99,7 @@ function buildTrendsCsv(data: AdminStatsOverview): string {
     [
       t.date,
       t.newUsers,
-      t.activeUsers,
+      t.activeUsers === null ? '暂无历史数据' : t.activeUsers,
       t.newMaps,
       t.exportVideo,
       t.exportPng,
@@ -114,6 +114,7 @@ function buildTrendsCsv(data: AdminStatsOverview): string {
 
 interface TrendChartProps {
   title: string;
+  footnote?: string;
   trends: AdminStatsTrendPoint[];
   barKey: 'newUsers' | 'exportVideo';
   barLabel: string;
@@ -128,6 +129,7 @@ interface TrendChartProps {
 
 const MiniTrendChart: React.FC<TrendChartProps> = ({
   title,
+  footnote,
   trends,
   barKey,
   barLabel,
@@ -154,7 +156,8 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
     for (const pt of trends) {
       const b1 = Number(pt[barKey] || 0);
       const b2 = extraBarKey ? Number(pt[extraBarKey] || 0) : 0;
-      const ln = Number(pt[lineKey] || 0);
+      const rawLn = pt[lineKey];
+      const ln = rawLn === null ? 0 : Number(rawLn || 0);
       m = Math.max(m, b1 + b2, ln);
     }
     return m;
@@ -167,16 +170,24 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
 
   const linePath = useMemo(() => {
     if (trends.length === 0) return '';
-    return trends
-      .map((pt, i) => {
-        const x = padL + (i + 0.5) * step;
-        const y = yOf(Number(pt[lineKey] || 0));
-        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
+    const segments: string[] = [];
+    let drawing = false;
+    trends.forEach((pt, i) => {
+      const raw = pt[lineKey];
+      if (raw === null || raw === undefined) {
+        drawing = false;
+        return;
+      }
+      const x = padL + (i + 0.5) * step;
+      const y = yOf(Number(raw || 0));
+      segments.push(`${drawing ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`);
+      drawing = true;
+    });
+    return segments.join(' ');
   }, [trends, step, lineKey, maxVal]);
 
   const activePt = hoverIdx !== null && trends[hoverIdx] ? trends[hoverIdx] : trends[trends.length - 1];
+  const activeLineVal = activePt ? activePt[lineKey] : null;
   const labelIndices =
     trends.length <= 7
       ? trends.map((_, i) => i)
@@ -191,7 +202,7 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
             {activePt.date.slice(5)} · {barLabel} {activePt[barKey]}
             {extraBarKey && extraBarLabel ? ` · ${extraBarLabel} ${activePt[extraBarKey]}` : ''}
             {' · '}
-            {lineLabel} {activePt[lineKey]}
+            {lineLabel} {activeLineVal === null ? '暂无历史数据' : activeLineVal}
           </span>
         ) : null}
       </div>
@@ -289,7 +300,7 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
             <path d={linePath} fill="none" stroke={lineColor} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
           ) : null}
 
-          {hoverIdx !== null && trends[hoverIdx] ? (
+          {hoverIdx !== null && trends[hoverIdx] && trends[hoverIdx][lineKey] !== null ? (
             <circle
               cx={padL + (hoverIdx + 0.5) * step}
               cy={yOf(Number(trends[hoverIdx][lineKey] || 0))}
@@ -312,6 +323,7 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
           })}
         </svg>
       </div>
+      {footnote ? <div className="metro-as-card__hint" style={{ marginTop: 4 }}>{footnote}</div> : null}
     </div>
   );
 };
@@ -583,17 +595,23 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({ open, onClose, onOpen
             {/* 2. 双趋势图 */}
             <div className="metro-as-charts-grid">
               <MiniTrendChart
-                title={`用户增长与活跃趋势（近 ${data.rangeDays} 天）`}
+                title={`用户增长与按日去重活跃趋势（近 ${data.rangeDays} 天）`}
+                footnote={
+                  data.activeHistoryStartDate
+                    ? `按日去重活跃自 ${data.activeHistoryStartDate} 起留存，此前日期标注“暂无历史数据”`
+                    : '按日去重活跃尚未累积历史记录，此前日期标注“暂无历史数据”'
+                }
                 trends={data.trends}
                 barKey="newUsers"
                 barLabel="新增注册"
                 barColor="#3b82f6"
                 lineKey="activeUsers"
-                lineLabel="活跃用户"
+                lineLabel="日活人数"
                 lineColor="#f97316"
               />
               <MiniTrendChart
                 title={`导出产出与官方 AI 趋势（近 ${data.rangeDays} 天）`}
+                footnote="官方 AI 每日总量不含账号与 IP，长期独立留存以支撑 30/90 天趋势"
                 trends={data.trends}
                 barKey="exportVideo"
                 barLabel="视频导出"
@@ -607,13 +625,13 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({ open, onClose, onOpen
               />
             </div>
 
-            {/* 3. 漏斗、分布与转化拆解 */}
+            {/* 3. 各功能累计使用人数、分布与转化拆解 */}
             <div className="metro-as-breakdown-grid">
-              {/* 漏斗 */}
+              {/* 各功能累计使用人数 */}
               <div className="metro-as-card">
                 <div className="metro-as-card__head">
-                  <h4 className="metro-as-card__title">用户核心转化漏斗</h4>
-                  <span className="metro-as-card__hint">全量累计</span>
+                  <h4 className="metro-as-card__title">各功能累计使用人数</h4>
+                  <span className="metro-as-card__hint">独立去重计数（非顺序付费转化）</span>
                 </div>
                 <div className="metro-as-bars">
                   {data.funnel.map((step) => {

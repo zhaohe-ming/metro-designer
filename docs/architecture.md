@@ -1,6 +1,6 @@
 # TransitCanvas 架构与代码全景（2026-12）
 
-本文档梳理 **TransitCanvas（轨道工坊）** 当前线上生产架构、代码模块边界、15 张数据库表结构、多端分发链路、测试基线与后续代码治理优先级。
+本文档梳理 **TransitCanvas（轨道工坊）** 当前线上生产架构、代码模块边界、16 张数据库表结构、多端分发链路、测试基线与后续代码治理优先级。
 
 ---
 
@@ -25,7 +25,7 @@ flowchart TB
   end
 
   subgraph DataAnd3P["持久化与第三方服务"]
-    Neon["Neon PostgreSQL（15 张表）<br/>本地开发自动回退 db.json"]
+    Neon["Neon PostgreSQL（16 张表）<br/>本地开发自动回退 db.json"]
     Resend["Resend 邮件<br/>mail.transitcanvas.com"]
     AI["DeepSeek / 用户 BYOK<br/>SSE 流式工具调用"]
     Maps["OSM / CARTO / 高德静态图"]
@@ -67,7 +67,7 @@ flowchart TB
 | `server/` | 31 | ~10,050 | Express 后端（双存储抽象、鉴权、云图乐观锁、作品广场、AI 代理、会员/邀请码、管理员统计） |
 | `desktop/` | 12 | ~1,620 | Windows Electron 壳层（`localProtocol` 离线拦截、`.metro` 原生文件关联读写、安全策略、增量更新） |
 | `android/app/src/` | 3 | ~395 | Android WebView 壳层（`MainActivity`、域名白名单 `ClientPolicy`、SAF 分块导入/导出、Adaptive Icon） |
-| `scripts/` | 9 | ~600 | 生产构建、开源许可文本生成、15 表搬库与只读核验脚本、Node/画廊测试入口 |
+| `scripts/` | 9 | ~750 | 生产构建、开源许可文本生成、16 表搬库与逐主键内容摘要核验脚本、Node/画廊测试入口 |
 | `public/` | 8 | ~410 | 静态入口、Windows/Android 下载页、隐私/协议/第三方声明、SEO（`sitemap.xml` / `robots.txt`） |
 
 ---
@@ -75,7 +75,7 @@ flowchart TB
 ## 3. 前端模块架构（`src/`）
 
 ### 3.1 顶层与状态归属
-- **`src/App.tsx`（~5,250 行）**：文档单一事实来源（Single Source of Truth），持有 `lines` / `stations` / `sections` / `mapSettings` / `proOps`、50 步快照撤销栈、脏标记与云端乐观锁冲突处理（409）、本地 `.metro` 读写、访客 IndexedDB 草稿、会员状态及所有懒加载弹窗开关。
+- **`src/App.tsx`（~5,660 行）** + **`src/lib/projectLifecycle.ts`**：文档单一事实来源（Single Source of Truth），持有 `lines` / `stations` / `sections` / `mapSettings` / `proOps`、50 步快照撤销栈、统一文档会话票据（`DocumentSession`）、专业运营三态只读加载守卫、`.metro` 完整备份补读守卫、云端乐观锁冲突处理（409）、访客 IndexedDB 草稿、会员状态及所有懒加载弹窗开关。
 - **`src/types/index.ts`**：规范化图数据模型（`Line` / `Station` / `Section` / `MapSettings` / `LightCity`）与防御性归一化函数 `normalizeMapSettings`（与 `server/lib/mapSettings.js` 保持同步）。
 - **`src/api.ts`**：核心业务 API 客户端（含认证会话刷新、流式 SSE AI 编辑 `aiEditStream`、高德静态图拼接）。
 
@@ -111,17 +111,17 @@ flowchart TB
   - `analytics.js`：匿名白名单计数上报 `POST /api/analytics/event`、管理员全站聚合 `GET /api/admin/stats`
   - `server/lib/galleryRoutes.js`：作品广场发布、公开列表/详情、Fork 溯源凭证、点赞/收藏/举报与审核流
 
-### 4.2 PostgreSQL 15 张表全景（登记于 [`scripts/db-migration-manifest.js`](../scripts/db-migration-manifest.js)）
+### 4.2 PostgreSQL 16 张表全景（登记于 [`scripts/db-migration-manifest.js`](../scripts/db-migration-manifest.js)）
 
 | 分组 | 表名 | 用途与关键约束 |
 |---|---|---|
-| **账号与会话** | `users`、`email_tokens` | 邮箱唯一索引、`token_version` 会话吊销、`last_active_at` 活跃追踪；单次 SHA-256 邮件令牌（15 min TTL） |
-| **核心地图资产** | `maps`、`map_pro_ops` | 地图 JSONB + `revision` 乐观锁；专业运营文档旁路表（级联删除，普通绘图零读写） |
+| **账号与会话** | `users`、`email_tokens` | 邮箱唯一索引、字段级原子更新 + `token_version` SQL 原子自增、`last_active_at` 活跃追踪；单次 SHA-256 邮件令牌原子消费（15 min TTL） |
+| **核心地图资产** | `maps`、`map_pro_ops` | 地图 JSONB + `revision` 乐观锁 + 访客草稿 `clientDraftId` 首次创建幂等保护；专业运营文档旁路表（级联删除，普通绘图零读写） |
 | **商业化与邀请** | `user_entitlements`、`invite_codes`、`invite_redemptions` | 档位/到期时间/买断编号/管理员模拟态；码种严格隔离；`(code, user_id)` 唯一防重兑 |
 | **作品广场** | `gallery_works`、`gallery_reactions`、`gallery_reports`、`gallery_origins` | 公开/待审双版本快照 + 乐观版本锁；点赞/收藏复合主键；举报；Fork 原作溯源 |
-| **运营与风控** | `analytics_daily_events`、`ai_daily_usage`、`rate_violations`、`bans` | UTC+8 日聚合埋点；官方 AI 用户+IP 持久化日限额；违规流水与 24h IP 封禁 |
+| **运营与风控** | `analytics_daily_events`、`analytics_daily_active_users`、`ai_daily_usage`、`rate_violations`、`bans` | UTC+8 无 PII 日聚合埋点（含官方 AI 长期日总量）；按日去重活跃用户留存（随用户级联删除）；官方 AI 短期配额明细；违规流水与 24h IP 封禁 |
 
-> 所有业务表均在启动或首次访问时由各模块 `ensureSchema()` 幂等建表/补列，同时保留本地 `db.json` 完整等价实现；搬库脚本 [`scripts/migrate-db.js`](../scripts/migrate-db.js) 与只读核验 [`scripts/verify-migration.js`](../scripts/verify-migration.js) 强制覆盖全部 15 张表。
+> 所有业务表均在启动或首次访问时由各模块 `ensureSchema()` 幂等建表/补列，同时保留本地 `db.json` 完整等价实现；搬库脚本 [`scripts/migrate-db.js`](../scripts/migrate-db.js) 与只读核验 [`scripts/verify-migration.js`](../scripts/verify-migration.js) 强制覆盖全部 16 张表，并对核心表执行逐主键版本与内容摘要核对。
 
 ---
 
@@ -129,8 +129,8 @@ flowchart TB
 
 GitHub Actions 工作流（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）在每次推送 `main` 时自动执行：
 1. `npm run typecheck` — TypeScript 全量严格类型检查
-2. `npm run test:ci` — **44 套 / 276 项** Jest 前端单元与组件测试（几何算法、Pro Ops 时刻表与客流、视频模型、画布加载、多语言等）
-3. `npm run test:node` — **64 项** Node 原生测试（后端安全/SSRF/密码吊销、并发乐观锁、会员与邀请码、管理员统计聚合与鉴权、15 表搬库演练、桌面端离线协议与更新策略）
+2. `npm run test:ci` — **45 套 / 281 项** Jest 前端单元与组件测试（几何算法、工程生命周期护栏、Pro Ops 时刻表与客流、视频模型、画布加载、多语言等）
+3. `npm run test:node` — **69 项** Node 原生测试（后端安全/原子用户更新/AI IP 绑定防 SSRF/密码吊销、并发乐观锁与草稿幂等、会员与邀请码、管理员统计按日去重活跃与鉴权、16 表搬库及逐主键同键异值演练、桌面端原子保存保护与离线协议）
 4. `npm run test:gallery` — 隔离数据库端到端作品广场集成测试
 5. `npm run build` + 零 `.map` 源码映射泄露断言
 
@@ -143,6 +143,6 @@ GitHub Actions 工作流（[`.github/workflows/ci.yml`](../.github/workflows/ci.
 | 优先级 | 对象 | 现状 | 建议整理方式 |
 |---|---|---|---|
 | **P1（高收益低风险）** | [`src/styles.css`](../src/styles.css)（9,328 行） | 历史迭代积累了多段重叠媒体查询与 `!important` 兜底 | 按域拆分为 `tokens.css` / `header.css` / `sidebar.css` / `canvas.css` / `modals.css` / `mobile.css`，消除互相覆盖 |
-| **P2（中收益中风险）** | [`src/App.tsx`](../src/App.tsx)（5,252 行） | 聚合了文档状态、导出编排、云同步、本地工程与弹窗编排 | 按 custom hooks 拆出 `useCloudSync`、`useLocalProject`、`useExportHandlers`、`useAuthLifecycle` |
+| **P2（中收益中风险）** | [`src/App.tsx`](../src/App.tsx)（5,663 行） | 已抽离 `projectLifecycle.ts` 统一工程读写/备份/加载护栏，主体仍聚合多类编排状态 | 按 custom hooks 继续拆出 `useCloudSync`、`useLocalProject`、`useExportHandlers`、`useAuthLifecycle` |
 | **P2（中收益中风险）** | [`src/components/Canvas.tsx`](../src/components/Canvas.tsx)（6,320 行） | Stage 2c 已抽离 HUD/地形/菜单/标签布局，主体仍承载渲染与指针交互 | 下一步可拆出 `useCanvasPointerInteractions` 与线路/站点渲染子层 |
 | **P3（本地卫生）** | 根目录未跟踪历史产物 | 本地残留旧 `metro-dev-*.log` 与 `promo-v3`~`promo-v9` 宣传片目录（已被 `.gitignore` 忽略，不影响仓库） | 确认不再需要旧宣传片草稿后可自行清理释放磁盘空间 |

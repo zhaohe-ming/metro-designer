@@ -30,6 +30,14 @@ module.exports = function registerMapRoutes(app, ctx) {
     if (!name || !Array.isArray(lines) || !Array.isArray(stations) || !Array.isArray(sections)) {
       return res.status(400).json({ message: '地图数据不完整' });
     }
+    // 访客草稿首次建档幂等识别必须在配额校验之前：
+    // 首次保存已成功但网络掉响应时，重试必须认出已有地图直接返回，不能误判超额或覆盖别端后续编辑。
+    if (clientDraftId && typeof storage.findMapByClientDraftId === 'function') {
+      const existingDraftMap = await storage.findMapByClientDraftId(req.userId, clientDraftId);
+      if (existingDraftMap) {
+        return res.json({ map: existingDraftMap, deduplicated: true });
+      }
+    }
     const existingMaps = await storage.listMaps(req.userId);
     const safetyCheck = validateMapSafetyLimits({
       lines,

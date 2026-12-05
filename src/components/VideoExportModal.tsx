@@ -33,6 +33,7 @@ import {
   VideoSegmentInput
 } from '../lib/videoModel';
 import { createVideoSceneRenderer } from '../lib/exportVideo';
+import { DetectedVideoFormat, detectPreferredVideoFormat } from '../lib/recordVideo';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 
@@ -557,6 +558,20 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
   }, [previewScene, isEn]);
 
   const outputDims = computeVideoDimensions(aspectRatio, resolution);
+  const [detectedFormat, setDetectedFormat] = useState<DetectedVideoFormat>({
+    ext: 'mp4',
+    label: 'MP4 / WebM'
+  });
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void detectPreferredVideoFormat(outputDims.width, outputDims.height, fps).then((fmt) => {
+      if (!cancelled) setDetectedFormat(fmt);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, outputDims.width, outputDims.height, fps]);
   const totalSec = previewScene ? previewScene.totalDurationSec : 0;
   const currentSec = previewScene ? previewFrame / previewScene.fps : 0;
   const playheadPct =
@@ -1047,8 +1062,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                       if (maxResolution === '720p' && next === '1080p') {
                         onRequireUpgrade?.(
                           isEn
-                            ? '1080P 60fps watermark-free commercial video export requires Pro / Founding.'
-                            : '1080P 60fps 无水印商用视频导出为 Pro / Founding 会员权益，当前 Free 版支持 720P 30fps 视频导出。'
+                            ? 'Up to 1080p, target 60 fps watermark-free video export requires Pro / Founding.'
+                            : '最高 1080p、目标 60 fps 无水印视频导出为 Pro / Founding 会员权益，当前 Free 版支持 720p 30 fps 视频导出。'
                         );
                         return;
                       }
@@ -1066,8 +1081,8 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
                       if (maxFps === 30 && next === 60) {
                         onRequireUpgrade?.(
                           isEn
-                            ? '60fps smooth commercial video export requires Pro / Founding.'
-                            : '60 fps 丝滑高帧率视频导出为 Pro / Founding 会员权益，当前 Free 版支持 30 fps 导出。'
+                            ? 'Target 60 fps smooth video export requires Pro / Founding.'
+                            : '目标 60 fps 高帧率视频导出为 Pro / Founding 会员权益，当前 Free 版支持 30 fps 导出。'
                         );
                         return;
                       }
@@ -1098,9 +1113,28 @@ const VideoExportModal: React.FC<VideoExportModalProps> = ({
 
           {/* 常驻底部操作栏（1366×768 无需滚动即可看见导出按钮） */}
           <div className="metro-video-footer">
-            <span className="metro-video-footer__meta">
-              {outputDims.width}×{outputDims.height} · {fps}fps · MP4
+            <span
+              className="metro-video-footer__meta"
+              title={
+                isEn
+                  ? 'Actual format depends on device encoder support (MP4 or WebM). Third-party basemap tiles/fonts remain subject to their respective licenses.'
+                  : '实际格式取决于本机编码器支持（MP4 或 WebM）；如包含第三方地理底图或字体素材，请同时遵守对应提供方许可条款。'
+              }
+            >
+              {outputDims.width}×{outputDims.height} · {fps}fps ·{' '}
+              {detectedFormat.ext === 'unsupported'
+                ? (isEn ? 'Unsupported' : '当前浏览器不支持')
+                : detectedFormat.label}
               {totalSec > 0 ? ` · ${totalSec.toFixed(1)}s` : ''}
+              {' · '}
+              <a
+                href="/terms.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'inherit', textDecoration: 'underline', opacity: 0.78 }}
+              >
+                {isEn ? 'Asset license' : '素材许可说明'}
+              </a>
             </span>
             <div className="metro-video-footer__actions">
               <Button size="middle" onClick={handleCloseModal}>

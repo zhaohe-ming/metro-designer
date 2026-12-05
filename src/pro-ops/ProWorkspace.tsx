@@ -80,6 +80,7 @@ import {
   DEFAULT_PRO_TIMETABLE_CONFIG,
   DEFAULT_STATION_TYPE,
   LEGACY_PASSING_STATION_TYPE,
+  MAX_PRO_OPS_SERVICE_PATTERNS,
   normalizeProOpsDocument,
   ProDemandZone,
   ProDemandZoneKind,
@@ -119,6 +120,9 @@ export interface ProWorkspaceProps {
   mapDisplayName: string;
   language?: ProLanguage;
   initialProOps: ProOpsDocument | null;
+  loadStatus?: 'ready' | 'loading' | 'error';
+  loadError?: string | null;
+  onRetryLoad?: () => void;
   isMobileCompact: boolean;
   siderHost: HTMLElement | null;
   stageHost: HTMLElement | null;
@@ -144,6 +148,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   mapDisplayName,
   language = 'zh-CN',
   initialProOps,
+  loadStatus = 'ready',
+  loadError = null,
+  onRetryLoad,
   isMobileCompact,
   siderHost,
   stageHost,
@@ -158,6 +165,9 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   onRequireUpgrade
 }) => {
   const isEn = language === 'en-US';
+  const isLoadLocked = loadStatus === 'loading' || loadStatus === 'error';
+  const loadLockedRef = useRef(isLoadLocked);
+  loadLockedRef.current = isLoadLocked;
   const graph: MapGraph = useMemo(() => ({ lines, stations, sections }), [lines, stations, sections]);
   const isGeoMode = mapSettings.baseMap.mode === 'amap';
 
@@ -187,8 +197,24 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
   const commitDoc = useCallback(
     (updater: ProOpsDocument | ((prev: ProOpsDocument) => ProOpsDocument), recordHistory = true) => {
+      if (loadLockedRef.current) {
+        message.warning(
+          isEn
+            ? 'Pro Ops data is still loading or failed to load. Editing is temporarily locked to protect your cloud plan.'
+            : '正在读取或未能读取云端专业运营方案，为避免覆盖已有交路，当前暂不支持修改'
+        );
+        return;
+      }
       const prev = docRef.current;
       const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+      if (rawNext.servicePatterns.length > MAX_PRO_OPS_SERVICE_PATTERNS) {
+        message.warning(
+          isEn
+            ? `Each project can store up to ${MAX_PRO_OPS_SERVICE_PATTERNS} service patterns. Please remove unused patterns first.`
+            : `每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路，请先删减后再新增`
+        );
+        return;
+      }
       const reconciled = reconcileProOps(graph, rawNext).proOps;
       if (recordHistory) {
         pastRef.current = [...pastRef.current.slice(-(MAX_PRO_HISTORY - 1)), cloneProOpsDocument(prev)];
@@ -200,10 +226,11 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       lastInitialRef.current = reconciled;
       onProOpsChange(reconciled);
     },
-    [graph, onProOpsChange]
+    [graph, isEn, onProOpsChange]
   );
 
   const handleProUndo = useCallback(() => {
+    if (loadLockedRef.current) return;
     if (pastRef.current.length === 0) return;
     const previous = pastRef.current[pastRef.current.length - 1];
     pastRef.current = pastRef.current.slice(0, -1);
@@ -217,6 +244,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   }, [graph, onProOpsChange]);
 
   const handleProRedo = useCallback(() => {
+    if (loadLockedRef.current) return;
     if (futureRef.current.length === 0) return;
     const next = futureRef.current[0];
     futureRef.current = futureRef.current.slice(1);
@@ -1130,17 +1158,32 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       }
       return;
     }
-    const allowedBatch =
-      maxPatterns !== null
-        ? created.slice(0, Math.max(0, maxPatterns - reconciledState.proOps.servicePatterns.length))
-        : created;
-    if (maxPatterns !== null && allowedBatch.length === 0) {
-      onRequireUpgrade?.(
+    const existingCount = reconciledState.proOps.servicePatterns.length;
+    const hardRemaining = Math.max(0, MAX_PRO_OPS_SERVICE_PATTERNS - existingCount);
+    if (hardRemaining === 0) {
+      message.warning(
         isEn
-          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for unlimited timetables.`
-          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 可解锁无限交路与全网运行图仿真。`
+          ? `Reached the ${MAX_PRO_OPS_SERVICE_PATTERNS}-pattern project limit. Delete unused patterns before generating more.`
+          : `已达每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路的上限，请先清理后再生成`
       );
       return;
+    }
+    const effectiveLimit = maxPatterns !== null ? Math.min(maxPatterns, MAX_PRO_OPS_SERVICE_PATTERNS) : MAX_PRO_OPS_SERVICE_PATTERNS;
+    const allowedBatch = created.slice(0, Math.max(0, effectiveLimit - existingCount));
+    if (maxPatterns !== null && existingCount >= maxPatterns) {
+      onRequireUpgrade?.(
+        isEn
+          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for up to ${MAX_PRO_OPS_SERVICE_PATTERNS} patterns per project.`
+          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 每份工程最多可保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路与全网运行图仿真。`
+      );
+      return;
+    }
+    if (allowedBatch.length < created.length && maxPatterns === null) {
+      message.warning(
+        isEn
+          ? `Only added ${allowedBatch.length} patterns due to the ${MAX_PRO_OPS_SERVICE_PATTERNS}-pattern per-project limit.`
+          : `受每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路限制，本次仅补齐前 ${allowedBatch.length} 条`
+      );
     }
     const firstSectionStep = allowedBatch[0].routeSteps.find((s) => s.kind === 'section');
     const firstLineId =
@@ -1172,11 +1215,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
   const handleAddLocalPattern = () => {
     if (!targetLineId) return;
+    if (reconciledState.proOps.servicePatterns.length >= MAX_PRO_OPS_SERVICE_PATTERNS) {
+      message.warning(
+        isEn
+          ? `Each project can store up to ${MAX_PRO_OPS_SERVICE_PATTERNS} service patterns.`
+          : `每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路，当前已达上限`
+      );
+      return;
+    }
     if (maxPatterns !== null && reconciledState.proOps.servicePatterns.length >= maxPatterns) {
       onRequireUpgrade?.(
         isEn
-          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for unlimited timetables.`
-          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 可解锁无限交路与跨线贯通运行。`
+          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for up to ${MAX_PRO_OPS_SERVICE_PATTERNS} patterns per project.`
+          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 每份工程最多可保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路与跨线贯通运行。`
       );
       return;
     }
@@ -1193,11 +1244,19 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
   const handleAddExpressPattern = () => {
     if (!targetLineId) return;
+    if (reconciledState.proOps.servicePatterns.length >= MAX_PRO_OPS_SERVICE_PATTERNS) {
+      message.warning(
+        isEn
+          ? `Each project can store up to ${MAX_PRO_OPS_SERVICE_PATTERNS} service patterns.`
+          : `每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路，当前已达上限`
+      );
+      return;
+    }
     if (maxPatterns !== null && reconciledState.proOps.servicePatterns.length >= maxPatterns) {
       onRequireUpgrade?.(
         isEn
-          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for unlimited timetables.`
-          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 可解锁无限交路与快慢车越行。`
+          ? `Free plan supports up to ${maxPatterns} service patterns. Upgrade to Pro / Founding for up to ${MAX_PRO_OPS_SERVICE_PATTERNS} patterns per project.`
+          : `当前 Free 免费版最多创建 ${maxPatterns} 条运营交路，升级 Pro / Founding 每份工程最多可保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路与快慢车越行。`
       );
       return;
     }
@@ -1207,8 +1266,8 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     if (maxExpressPatterns !== null && existingExpressCount >= maxExpressPatterns) {
       onRequireUpgrade?.(
         isEn
-          ? `Free plan supports up to ${maxExpressPatterns} express pattern. Upgrade to Pro / Founding for unlimited express services.`
-          : `当前 Free 免费版最多配置 ${maxExpressPatterns} 条快车交路，升级 Pro / Founding 可解锁无限快慢车混跑仿真。`
+          ? `Free plan supports up to ${maxExpressPatterns} express pattern. Upgrade to Pro / Founding for multi-tier express timetables (up to ${MAX_PRO_OPS_SERVICE_PATTERNS} patterns per project).`
+          : `当前 Free 免费版最多配置 ${maxExpressPatterns} 条快车交路，升级 Pro / Founding 可解锁多级快慢车混跑仿真（每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路）。`
       );
       return;
     }
@@ -1704,7 +1763,46 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
               />
             </div>
 
-            <div className="pro-sider-body">
+            {isLoadLocked ? (
+              <div
+                style={{
+                  margin: '8px 10px 0',
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  border: loadStatus === 'error' ? '1px solid #f59e0b' : '1px solid #93c5fd',
+                  background: loadStatus === 'error' ? 'rgba(254, 243, 199, 0.92)' : 'rgba(239, 246, 255, 0.92)',
+                  color: loadStatus === 'error' ? '#92400e' : '#1e40af',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6
+                }}
+              >
+                <span>
+                  {loadStatus === 'loading'
+                    ? (isEn
+                        ? 'Loading cloud Pro Ops plan… You can browse the map; editing unlocks once loaded.'
+                        : '正在读取云端专业运营方案…读取期间可浏览线网，确认方案后再开放修改。')
+                    : (loadError || (isEn
+                        ? 'Failed to load cloud Pro Ops plan. Editing is locked to prevent overwriting existing services.'
+                        : '读取云端专业运营方案失败。为防止空白方案覆盖已有交路，已暂时锁定修改。'))}
+                </span>
+                {loadStatus === 'error' && onRetryLoad ? (
+                  <div>
+                    <button type="button" className="pro-btn pro-btn--primary pro-btn--sm" onClick={onRetryLoad}>
+                      {isEn ? 'Retry loading' : '重试读取'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div
+              className="pro-sider-body"
+              aria-disabled={isLoadLocked}
+              style={isLoadLocked ? { pointerEvents: 'none', opacity: 0.55 } : undefined}
+            >
               {activeTab === 'services' && (
                 <ServicesPanel
                   lines={lines}
@@ -2031,6 +2129,31 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         )
       : null;
 
+  // ==================== 画布顶部：专业运营云端加载/失败只读保护条（桌面+移动端共用） ====================
+  const stageLoadGuardHud =
+    isLoadLocked && stageHost
+      ? createPortal(
+          <div className="pro-stage-top-hud">
+            <span style={{ fontWeight: 700, color: loadStatus === 'error' ? '#d97706' : 'var(--color-primary-600)' }}>
+              {loadStatus === 'loading'
+                ? (isEn ? 'Loading Pro Ops…' : '正在读取云端运营方案…')
+                : (isEn ? 'Pro Ops load failed' : '云端运营方案读取失败')}
+            </span>
+            <span>
+              {loadStatus === 'loading'
+                ? (isEn ? 'Read-only browsing until loaded' : '读取完成前仅可浏览线网，已锁定编辑')
+                : (isEn ? 'Editing locked to protect existing services' : '已锁定编辑防止覆盖已有交路')}
+            </span>
+            {loadStatus === 'error' && onRetryLoad ? (
+              <button type="button" className="pro-btn pro-btn--primary pro-btn--sm" onClick={onRetryLoad}>
+                {isEn ? 'Retry' : '重试'}
+              </button>
+            ) : null}
+          </div>,
+          stageHost
+        )
+      : null;
+
   // ==================== 底部双视图面板（一维导乘图 + 斜线运行图 + 实时列车回放） ====================
   const bottomDockContent = dockHost
     ? createPortal(
@@ -2093,6 +2216,7 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   return (
     <>
       {siderContent}
+      {stageLoadGuardHud}
       {stageRulerHud}
       {stageRidershipHud}
       {bottomDockContent}

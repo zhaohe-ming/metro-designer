@@ -10,6 +10,7 @@ import { compileServiceSegments, findLineStationPath } from './throughService';
 import {
   applyTurnbackMode,
   FAST_SERVICE_CATEGORIES,
+  MAX_PRO_OPS_SERVICE_PATTERNS,
   ProOpsDocument,
   ProRouteStep,
   ProServiceCategory,
@@ -290,6 +291,14 @@ const ServicePatternModals = forwardRef<ServicePatternModalsHandle, ServicePatte
         autoOvertake: true,
         bidirectional: true
       };
+      if (proOps.servicePatterns.length >= MAX_PRO_OPS_SERVICE_PATTERNS) {
+        message.warning(
+          isEn
+            ? `Each project can store up to ${MAX_PRO_OPS_SERVICE_PATTERNS} service patterns.`
+            : `每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路，当前已达上限`
+        );
+        return;
+      }
       const withTurnback = (prof: ProOpsDocument['stationProfiles'][string] | undefined) =>
         resolveStationCapability(prof).turnback === 'none' ? applyTurnbackMode(prof, 'rear') : prof || {};
       onCommitDoc((prev) => ({
@@ -444,6 +453,14 @@ const ServicePatternModals = forwardRef<ServicePatternModalsHandle, ServicePatte
         segments: segs
       };
 
+      if (proOps.servicePatterns.length >= MAX_PRO_OPS_SERVICE_PATTERNS) {
+        message.warning(
+          isEn
+            ? `Each project can store up to ${MAX_PRO_OPS_SERVICE_PATTERNS} service patterns.`
+            : `每份工程最多保存 ${MAX_PRO_OPS_SERVICE_PATTERNS} 条运营交路，当前已达上限`
+        );
+        return;
+      }
       onCommitDoc((prev) => ({
         ...prev,
         servicePatterns: [...prev.servicePatterns, pattern]

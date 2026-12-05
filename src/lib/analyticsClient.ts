@@ -40,7 +40,7 @@ export interface AdminStatsInviteBatchRow {
 export interface AdminStatsTrendPoint {
   date: string;
   newUsers: number;
-  activeUsers: number;
+  activeUsers: number | null;
   newMaps: number;
   exportVideo: number;
   exportPng: number;
@@ -66,6 +66,7 @@ export interface AdminStatsOverview {
   generatedAt: string;
   rangeDays: AdminStatsRangeDays;
   storageMode: 'postgres' | 'json';
+  activeHistoryStartDate?: string | null;
   users: {
     total: number;
     verified: number;

@@ -49,6 +49,7 @@ function makeMockPgPool(initialTables = {}) {
     if (table === 'gallery_reactions') return `${row.work_id}:${row.user_id}:${row.kind}`;
     if (table === 'ai_daily_usage') return `${row.usage_date}:${row.kind}:${row.subject_key}`;
     if (table === 'analytics_daily_events') return `${row.event_date}:${row.event_key}:${row.dimension}`;
+    if (table === 'analytics_daily_active_users') return `${row.activity_date}:${row.user_id}`;
     return String(row.id);
   }
 
@@ -140,6 +141,10 @@ function makeMockPgPool(initialTables = {}) {
           const uIds = new Set((tables.get('users') || []).map((u) => u.id));
           return { rows: [{ c: (tables.get('gallery_works') || []).filter((w) => w.owner_id != null && !uIds.has(w.owner_id)).length }] };
         }
+        if (/FROM analytics_daily_active_users a LEFT JOIN users u/i.test(sql)) {
+          const uIds = new Set((tables.get('users') || []).map((u) => u.id));
+          return { rows: [{ c: (tables.get('analytics_daily_active_users') || []).filter((a) => !uIds.has(a.user_id)).length }] };
+        }
       }
 
       if (/GROUP BY 1 HAVING COUNT\(\*\) > 1/i.test(sql)) {
@@ -193,7 +198,7 @@ test('migration manifest covers 100% of Postgres tables defined across server/',
   const manifestSorted = [...MIGRATION_ORDER].sort();
   assert.deepEqual(manifestSorted, serverTables);
   assert.deepEqual([...CRITICAL_TABLES, ...EPHEMERAL_TABLES].sort(), serverTables);
-  assert.equal(serverTables.length, 15);
+  assert.equal(serverTables.length, 16);
 });
 
 test('migration and verification both fail explicitly when an unknown table exists', async () => {
@@ -215,13 +220,13 @@ test('migration and verification both fail explicitly when an unknown table exis
   assert.ok(verifyRes.issues.some((msg) => msg.includes('surprise_ledger')));
 });
 
-test('full account recovery drill migrates and verifies all 15 tables idempotently', async () => {
+test('full account recovery drill migrates and verifies all 16 tables idempotently and catches same-PK value drift', async () => {
   const oldPool = makeMockPgPool({
     users: [{ id: 'u1', email: 'builder@example.com', email_verified: true, username: 'Builder', password_hash: 'h', token_version: 2 }],
     email_tokens: [{ id: 'et1', user_id: 'u1', type: 'verify', token_hash: 'th1' }],
-    maps: [{ id: 'm1', user_id: 'u1', name: 'Shanghai Pro', revision: 4, lines: [{ id: 'l1' }], stations: [{ id: 's1' }], sections: [] }],
-    map_pro_ops: [{ map_id: 'm1', pro_ops: { version: 1, servicePatterns: [{ id: 'sp1' }] } }],
-    user_entitlements: [{ user_id: 'u1', tier: 'founding', source: 'paid_code', founding_number: 7 }],
+    maps: [{ id: 'm1', user_id: 'u1', name: 'Shanghai Pro', revision: 4, lines: [{ id: 'l1' }], stations: [{ id: 's1' }], sections: [], map_settings: {} }],
+    map_pro_ops: [{ map_id: 'm1', schema_version: 1, pro_ops: { version: 1, servicePatterns: [{ id: 'sp1' }] } }],
+    user_entitlements: [{ user_id: 'u1', tier: 'founding', source: 'paid_code', founding_number: 7, expires_at: null }],
     invite_codes: [{ code: 'FOUNDING-007', kind: 'founding_paid', grant_tier: 'founding', used_count: 1 }],
     invite_redemptions: [{ id: 'ir1', code: 'FOUNDING-007', user_id: 'u1', granted_tier: 'founding' }],
     gallery_works: [{ id: 'gw1', owner_id: 'u1', source_map_id: 'm1', version: 1, payload: { visibility: 'public' } }],
@@ -231,12 +236,13 @@ test('full account recovery drill migrates and verifies all 15 tables idempotent
     rate_violations: [{ id: 'rv1', scope: 'login_fail', key: '1.2.3.4' }],
     bans: [{ id: 'b1', key: '9.9.9.9', reason: 'abuse' }],
     ai_daily_usage: [{ usage_date: '2026-12-04', kind: 'edit', subject_key: 'u1', used_count: 3 }],
-    analytics_daily_events: [{ event_date: '2026-12-05', event_key: 'export_video', dimension: 'mp4_1080p', event_count: 2 }]
+    analytics_daily_events: [{ event_date: '2026-12-05', event_key: 'export_video', dimension: 'mp4_1080p', event_count: 2 }],
+    analytics_daily_active_users: [{ activity_date: '2026-12-05', user_id: 'u1' }]
   });
   const newPool = makeMockPgPool({});
 
   const firstRun = await runMigration(oldPool, newPool, { log: () => {} });
-  assert.equal(firstRun.summary.length, 15);
+  assert.equal(firstRun.summary.length, 16);
   assert.equal(newPool.tables.get('maps')[0].revision, 4);
   assert.equal(newPool.tables.get('users')[0].token_version, 2);
   assert.equal(newPool.tables.get('map_pro_ops').length, 1);
@@ -244,16 +250,33 @@ test('full account recovery drill migrates and verifies all 15 tables idempotent
   assert.equal(newPool.tables.get('invite_redemptions').length, 1);
   assert.equal(newPool.tables.get('ai_daily_usage').length, 1);
   assert.equal(newPool.tables.get('analytics_daily_events').length, 1);
+  assert.equal(newPool.tables.get('analytics_daily_active_users').length, 1);
 
-  // Idempotent second run writes 0 duplicate rows
+  // Idempotent second run writes 0 duplicate rows and reports skipped counts
   const secondRun = await runMigration(oldPool, newPool, { log: () => {} });
   assert.ok(secondRun.summary.every((s) => s.copied === 0));
 
-  // Full verification passes
+  // Full verification passes (row counts + FK + per-PK content digests)
   const verified = await runVerification(newPool, oldPool, { log: () => {} });
   assert.equal(verified.ok, true, `unexpected issues: ${verified.issues.join('; ')}`);
 
-  // Dropping map_pro_ops row in target must cause verification to FAIL
+  // Same row count & same PK, but stale map revision/stations in target -> MUST FAIL with 同键异值!
+  const origTargetMap = { ...newPool.tables.get('maps')[0] };
+  newPool.tables.set('maps', [{ ...origTargetMap, revision: 2, stations: JSON.stringify([{ id: 's_stale' }]) }]);
+  const drifted = await runVerification(newPool, oldPool, { log: () => {} });
+  assert.equal(drifted.ok, false);
+  assert.ok(drifted.issues.some((msg) => msg.includes('maps') && msg.includes('同键异值')));
+
+  // Restore maps, test same-PK drift in user_entitlements -> MUST FAIL
+  newPool.tables.set('maps', [origTargetMap]);
+  const origTargetEnt = { ...newPool.tables.get('user_entitlements')[0] };
+  newPool.tables.set('user_entitlements', [{ ...origTargetEnt, tier: 'free', founding_number: null }]);
+  const entDrifted = await runVerification(newPool, oldPool, { log: () => {} });
+  assert.equal(entDrifted.ok, false);
+  assert.ok(entDrifted.issues.some((msg) => msg.includes('user_entitlements') && msg.includes('同键异值')));
+
+  // Restore entitlements, dropping map_pro_ops row in target must cause verification to FAIL
+  newPool.tables.set('user_entitlements', [origTargetEnt]);
   newPool.tables.set('map_pro_ops', []);
   const broken = await runVerification(newPool, oldPool, { log: () => {} });
   assert.equal(broken.ok, false);

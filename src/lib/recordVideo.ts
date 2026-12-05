@@ -19,6 +19,70 @@ function hasWebCodecsApi(): boolean {
   return typeof g.VideoEncoder === 'function' && typeof g.VideoFrame === 'function';
 }
 
+export interface DetectedVideoFormat {
+  ext: 'mp4' | 'webm' | 'unsupported';
+  label: string;
+}
+
+const WEBCODECS_H264_CANDIDATES = [
+  'avc1.64002a', // High Profile Level 4.2 (1080p60)
+  'avc1.640028', // High Profile Level 4.0 (1080p30)
+  'avc1.4d002a', // Main Profile Level 4.2
+  'avc1.4d0028', // Main Profile Level 4.0
+  'avc1.420028', // Baseline Profile Level 4.0
+  'avc1.42001f'  // Baseline Profile Level 3.1
+];
+
+/**
+ * 异步探测当前浏览器在目标分辨率与帧率下实际可用的导出视频容器格式（MP4 或 WebM），
+ * 用于在导出面板中如实展示本机实际输出格式，避免不支持 H.264 的环境误标 MP4。
+ */
+export async function detectPreferredVideoFormat(
+  width: number,
+  height: number,
+  fps: number
+): Promise<DetectedVideoFormat> {
+  if (hasWebCodecsApi()) {
+    const VideoEncoderCtor = (globalThis as any).VideoEncoder;
+    if (width >= 2 && height >= 2 && typeof VideoEncoderCtor?.isConfigSupported === 'function') {
+      const bitrate = fps >= 60 ? 10_000_000 : 8_000_000;
+      for (const codec of WEBCODECS_H264_CANDIDATES) {
+        try {
+          const support = await VideoEncoderCtor.isConfigSupported({
+            codec,
+            width,
+            height,
+            bitrate,
+            framerate: fps,
+            latencyMode: 'realtime',
+            avc: { format: 'avc' }
+          });
+          if (support && support.supported) {
+            return { ext: 'mp4', label: 'MP4' };
+          }
+        } catch {
+          /* continue to next profile */
+        }
+      }
+    }
+  }
+  if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
+    const mimeType = [
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm'
+    ].find((type) => MediaRecorder.isTypeSupported(type));
+    if (mimeType) {
+      return mimeType.startsWith('video/mp4')
+        ? { ext: 'mp4', label: 'MP4' }
+        : { ext: 'webm', label: 'WebM' };
+    }
+  }
+  return { ext: 'unsupported', label: 'MP4 / WebM' };
+}
+
 export function checkVideoRecordingSupport() {
   if (hasWebCodecsApi()) {
     return 'video/mp4';

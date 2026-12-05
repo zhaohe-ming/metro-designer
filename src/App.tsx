@@ -112,6 +112,13 @@ import {
   serializeMetroProject,
   stripProjectExtension
 } from './lib/projectFile';
+import {
+  hydrateCloudProOpsForBackup,
+  inspectMetroProjectLimits,
+  ProOpsLoadStatus,
+  resolveProOpsLoadGate,
+  shouldClearDirtyAfterLocalSave
+} from './lib/projectLifecycle';
 import { compressImageDataUrl } from './utils/imageCompress';
 import type { ProOpsDocument } from './pro-ops/types';
 import { createEmptyProOpsDocument, normalizeProOpsDocument } from './pro-ops/types';
@@ -788,6 +795,23 @@ const App: React.FC = () => {
   const proOpsDirtyRef = useRef(false);
   const proOpsVersionRef = useRef(0);
   const proOpsLoadedMapIdRef = useRef<string | null>(null);
+  const [proOpsLoadedMapId, setProOpsLoadedMapId] = useState<string | null>(null);
+  const [proOpsFetchState, setProOpsFetchState] = useState<ProOpsLoadStatus>('ready');
+  const [proOpsFetchError, setProOpsFetchError] = useState<string | null>(null);
+  const [proOpsRetrySeq, setProOpsRetrySeq] = useState(0);
+  const setProOpsLoadedMapIdSynced = useCallback((id: string | null) => {
+    proOpsLoadedMapIdRef.current = id;
+    setProOpsLoadedMapId(id);
+  }, []);
+  const effectiveProOpsLoadStatus = resolveProOpsLoadGate({
+    workspaceMode,
+    cloudMapId: currentMap?.id,
+    isSignedIn: Boolean(userProfile),
+    loadedMapId: proOpsLoadedMapId,
+    fetchState: proOpsFetchState
+  });
+  const proOpsLoadLockedRef = useRef(false);
+  proOpsLoadLockedRef.current = effectiveProOpsLoadStatus !== 'ready';
   const [proSiderHost, setProSiderHost] = useState<HTMLDivElement | null>(null);
   const [proStageHost, setProStageHost] = useState<HTMLDivElement | null>(null);
   const [proDockHost, setProDockHost] = useState<HTMLDivElement | null>(null);
@@ -1451,7 +1475,9 @@ const App: React.FC = () => {
     proOpsRef.current = normalizedDraftProOps;
     proOpsVersionRef.current += 1;
     proOpsDirtyRef.current = false;
-    proOpsLoadedMapIdRef.current = null;
+    setProOpsLoadedMapIdSynced(null);
+    setProOpsFetchState('ready');
+    setProOpsFetchError(null);
     resetHistory();
     setGuestReady(true);
   };
@@ -1691,7 +1717,9 @@ const App: React.FC = () => {
       proOpsRef.current = null;
       proOpsVersionRef.current += 1;
       proOpsDirtyRef.current = false;
-      proOpsLoadedMapIdRef.current = null;
+      setProOpsLoadedMapIdSynced(null);
+      setProOpsFetchState('ready');
+      setProOpsFetchError(null);
       setWorkspaceMode('studio');
       setMapSettings({
         ...DEFAULT_MAP_SETTINGS,
@@ -1920,7 +1948,9 @@ const App: React.FC = () => {
     proOpsRef.current = normalizedProOps;
     proOpsVersionRef.current += 1;
     proOpsDirtyRef.current = false;
-    proOpsLoadedMapIdRef.current = null;
+    setProOpsLoadedMapIdSynced(null);
+    setProOpsFetchState('ready');
+    setProOpsFetchError(null);
     resetHistory();
     setGuestReady(true);
     setIsMapOpening(false);
@@ -1933,6 +1963,7 @@ const App: React.FC = () => {
     filePath: string | null,
     skipConfirm = false
   ) => {
+    const limitWarning = inspectMetroProjectLimits(rawText);
     let parsed: MetroProjectData;
     try {
       parsed = parseMetroProjectJson(rawText, filename);
@@ -1940,21 +1971,42 @@ const App: React.FC = () => {
       message.error(err?.message || '工程文件解析失败');
       return;
     }
-    const doApply = () => {
-      applyLoadedProjectData(parsed, filePath);
-      message.success(`已打开本地工程「${parsed.name}」`);
+    const doApply = (preserveOriginalFilePath: boolean) => {
+      // 若原始工程交路数超出 200 条上限，解绑原磁盘路径以防后续 Ctrl+S 覆盖用户原始完整文件
+      applyLoadedProjectData(parsed, preserveOriginalFilePath ? filePath : null);
+      if (limitWarning) {
+        message.warning(
+          `已打开「${parsed.name}」（仅载入前 ${limitWarning.maxServicePatterns} 条交路，原文件未改动，保存时将另存为新文件）`,
+          6
+        );
+      } else {
+        message.success(`已打开本地工程「${parsed.name}」`);
+      }
     };
-    if (!dirtyRef.current || skipConfirm) {
-      doApply();
+    const confirmDirtyAndApply = (preserveOriginalFilePath: boolean) => {
+      if (!dirtyRef.current || skipConfirm) {
+        doApply(preserveOriginalFilePath);
+        return;
+      }
+      Modal.confirm({
+        title: '打开本地工程？',
+        content: '当前画布有尚未保存的修改，打开新工程后将丢失。是否继续？',
+        okText: '继续打开',
+        cancelText: '取消',
+        onOk: () => doApply(preserveOriginalFilePath)
+      });
+    };
+    if (limitWarning) {
+      Modal.confirm({
+        title: `工程交路超出 ${limitWarning.maxServicePatterns} 条上限`,
+        content: `该工程包含 ${limitWarning.rawServicePatternCount} 条运营交路，当前每份工程最多保存 ${limitWarning.maxServicePatterns} 条（超出 ${limitWarning.truncatedCount} 条）。继续导入将仅载入前 ${limitWarning.maxServicePatterns} 条；磁盘上的原始文件会完整保留，不会被直接覆盖。`,
+        okText: `仅载入前 ${limitWarning.maxServicePatterns} 条`,
+        cancelText: '取消导入',
+        onOk: () => confirmDirtyAndApply(false)
+      });
       return;
     }
-    Modal.confirm({
-      title: '打开本地工程？',
-      content: '当前画布有尚未保存的修改，打开新工程后将丢失。是否继续？',
-      okText: '继续打开',
-      cancelText: '取消',
-      onOk: doApply
-    });
+    confirmDirtyAndApply(true);
   };
 
   const handleOpenLocalProject = async () => {
@@ -1984,7 +2036,11 @@ const App: React.FC = () => {
     }
   };
 
-  const handleSaveLocalProject = async (saveAs = false): Promise<boolean> => {
+  const handleSaveLocalProject = async (
+    saveAs = false,
+    options?: { skipProOpsCloudFetch?: boolean }
+  ): Promise<boolean> => {
+    const ticket = documentSessionRef.current.capture();
     const rawTitle =
       mapName.trim() ||
       localProjectRef.current?.name ||
@@ -1992,28 +2048,91 @@ const App: React.FC = () => {
       text.unnamedMap;
     const cleanTitle = stripProjectExtension(rawTitle) || text.unnamedMap;
 
-    // 修复：若当前打开的是云端地图且停留在普通绘制模式尚未懒加载 map_pro_ops，
-    // 另存 .metro 前按需补拉一次云端运营配置，保证导出的备份工程 100% 包含交路与运行图数据。
-    let resolvedProOps = proOpsRef.current;
+    // 默认保住完整备份：普通模式下导出云端工程前必须确认补读 map_pro_ops；
+    // 读取失败时绝不静默丢弃运营数据还提示成功，而是明确提供「重试」与「仅导出当前线网（不含运营数据）」。
     const activeCloudId = currentMapRef.current?.id;
-    if (
+    const hydration = await hydrateCloudProOpsForBackup({
+      session: documentSessionRef.current,
+      ticket,
+      cloudMapId: activeCloudId,
+      isSignedIn: Boolean(userProfile),
+      loadedMapId: proOpsLoadedMapIdRef.current,
+      proOpsDirty: proOpsDirtyRef.current,
+      currentProOps: proOpsRef.current,
+      skipCloudFetch: options?.skipProOpsCloudFetch,
+      fetchProOps: (id) => api.getMapProOps(id)
+    });
+
+    if (hydration.status === 'stale') return false;
+
+    if (hydration.status === 'failed') {
+      const choice = await new Promise<'retry' | 'lines_only' | 'cancel'>((resolve) => {
+        let settled = false;
+        const finish = (val: 'retry' | 'lines_only' | 'cancel') => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const modal = Modal.confirm({
+          title: '无法读取云端专业运营数据',
+          content: (
+            <div>
+              <p style={{ marginBottom: 8 }}>
+                当前工程关联云端存档，但未能拉取专业运营配置（可能网络中断或服务暂时不可用）。
+              </p>
+              <p style={{ marginBottom: 0, color: '#b45309' }}>
+                如果继续仅导出当前线网，生成的 <code>.metro</code> 文件将<strong>不包含</strong>云端交路、时刻表与客流方案。
+              </p>
+            </div>
+          ),
+          okText: '重试读取完整备份',
+          cancelText: '取消',
+          footer: (_, { OkBtn, CancelBtn }) => (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <CancelBtn />
+              <Button
+                onClick={() => {
+                  modal.destroy();
+                  finish('lines_only');
+                }}
+              >
+                仅导出当前线网（不含运营数据）
+              </Button>
+              <OkBtn />
+            </div>
+          ),
+          onOk: () => finish('retry'),
+          onCancel: () => finish('cancel')
+        });
+      });
+      if (choice === 'retry') {
+        return handleSaveLocalProject(saveAs);
+      }
+      if (choice === 'lines_only') {
+        return handleSaveLocalProject(saveAs, { skipProOpsCloudFetch: true });
+      }
+      return false;
+    }
+
+    const exportedWithoutCloudProOps = Boolean(
+      options?.skipProOpsCloudFetch &&
       activeCloudId &&
       userProfile &&
       proOpsLoadedMapIdRef.current !== activeCloudId &&
       !proOpsDirtyRef.current
-    ) {
-      try {
-        const fetched = await api.getMapProOps(activeCloudId);
-        proOpsLoadedMapIdRef.current = activeCloudId;
-        if (fetched.proOps) {
-          proOpsRef.current = fetched.proOps;
-          setProOps(fetched.proOps);
-          resolvedProOps = fetched.proOps;
-        }
-      } catch {
-        /* 离线时使用内存当前状态兜底 */
+    );
+
+    if (hydration.fetchedFromCloud && activeCloudId && documentSessionRef.current.isSameDocument(ticket)) {
+      setProOpsLoadedMapIdSynced(activeCloudId);
+      setProOpsFetchState('ready');
+      setProOpsFetchError(null);
+      if (hydration.proOps && !proOpsDirtyRef.current) {
+        proOpsRef.current = hydration.proOps;
+        setProOps(hydration.proOps);
       }
     }
+
+    const resolvedProOps = hydration.proOps;
 
     const content = serializeMetroProject({
       name: cleanTitle,
@@ -2028,37 +2147,46 @@ const App: React.FC = () => {
 
     if (hasDesktopBridge() && window.metroDesktop) {
       try {
-        const existingPath = localProjectRef.current?.filePath || null;
+        const existingPath = exportedWithoutCloudProOps ? null : (localProjectRef.current?.filePath || null);
+        const suggestedBase = exportedWithoutCloudProOps ? `${cleanTitle}-仅线网` : cleanTitle;
         const result = await window.metroDesktop.saveProjectFile({
           filePath: existingPath,
-          suggestedName: sanitizeProjectFilename(cleanTitle),
+          suggestedName: sanitizeProjectFilename(suggestedBase),
           content,
-          saveAs
+          saveAs: saveAs || exportedWithoutCloudProOps
         });
         if (result.canceled || !result.filePath) return false;
-        const savedName = stripProjectExtension(result.name || cleanTitle) || cleanTitle;
-        const nextLocal = {
-          id: localProjectRef.current?.id || createId(),
-          name: savedName,
-          filePath: result.filePath
-        };
-        localProjectRef.current = nextLocal;
-        setLocalProject(nextLocal);
-        setCurrentMap(null);
-        if (guestDraftIdRef.current) {
-          guestDraftIdRef.current = null;
-          setGuestDraftId(null);
-          setGuestSession(false);
-          setPreviewMode(false);
+        const savedName = stripProjectExtension(result.name || suggestedBase) || cleanTitle;
+        if (documentSessionRef.current.isSameDocument(ticket) && !exportedWithoutCloudProOps) {
+          const nextLocal = {
+            id: localProjectRef.current?.id || createId(),
+            name: savedName,
+            filePath: result.filePath
+          };
+          localProjectRef.current = nextLocal;
+          setLocalProject(nextLocal);
+          setCurrentMap(null);
+          if (guestDraftIdRef.current) {
+            guestDraftIdRef.current = null;
+            setGuestDraftId(null);
+            setGuestSession(false);
+            setPreviewMode(false);
+          }
+          setMapName(savedName);
+          setSaveMapVisible(false);
         }
-        setMapName(savedName);
-        setSaveMapVisible(false);
-        clearDirty();
-        message.success(
-          existingPath && !saveAs
-            ? '已保存最新修改到本机文件'
-            : `已保存本机工程「${savedName}.metro」`
-        );
+        if (shouldClearDirtyAfterLocalSave(documentSessionRef.current, ticket, { exportedWithoutCloudProOps })) {
+          clearDirty();
+        }
+        if (exportedWithoutCloudProOps) {
+          message.warning(`已仅导出当前线网「${savedName}.metro」（不含云端专业运营数据）`, 6);
+        } else {
+          message.success(
+            existingPath && !saveAs
+              ? '已保存最新修改到本机文件'
+              : `已保存本机工程「${savedName}.metro」`
+          );
+        }
         trackEvent('export_metro', 'all');
         return true;
       } catch (err: any) {
@@ -2069,13 +2197,19 @@ const App: React.FC = () => {
 
     // 浏览器环境兜底下载 .metro 工程文件
     try {
-      const filename = `${sanitizeProjectFilename(cleanTitle)}.metro`;
+      const filename = `${sanitizeProjectFilename(exportedWithoutCloudProOps ? `${cleanTitle}-仅线网` : cleanTitle)}.metro`;
       const blob = new Blob([content], { type: 'application/json' });
       if (isAndroidClient) {
         const saved = await saveAndroidExport(blob, filename);
         if (saved) {
-          clearDirty();
-          message.success('工程文件已保存');
+          if (shouldClearDirtyAfterLocalSave(documentSessionRef.current, ticket, { exportedWithoutCloudProOps })) {
+            clearDirty();
+          }
+          if (exportedWithoutCloudProOps) {
+            message.warning(`已仅导出当前线网「${filename}」（不含云端专业运营数据）`, 6);
+          } else {
+            message.success('工程文件已保存');
+          }
           trackEvent('export_metro', 'all');
         }
         return saved;
@@ -2088,9 +2222,17 @@ const App: React.FC = () => {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setSaveMapVisible(false);
-      clearDirty();
-      message.success(`已导出工程文件「${filename}」`);
+      if (documentSessionRef.current.isSameDocument(ticket)) {
+        setSaveMapVisible(false);
+      }
+      if (shouldClearDirtyAfterLocalSave(documentSessionRef.current, ticket, { exportedWithoutCloudProOps })) {
+        clearDirty();
+      }
+      if (exportedWithoutCloudProOps) {
+        message.warning(`已仅导出当前线网「${filename}」（不含云端专业运营数据）`, 6);
+      } else {
+        message.success(`已导出工程文件「${filename}」`);
+      }
       trackEvent('export_metro', 'all');
       return true;
     } catch (err: any) {
@@ -2191,12 +2333,6 @@ const App: React.FC = () => {
             ...(targetMapId ? { sourcePrivateMapId: targetMapId } : {}),
             ...(atomicProOps ? { proOps: atomicProOps } : {})
           });
-      if (atomicProOps) {
-        if (proOpsVersionRef.current === submittedProOpsVersion) {
-          proOpsDirtyRef.current = false;
-        }
-        proOpsLoadedMapIdRef.current = map.id;
-      }
       if (getToken() !== requestToken) {
         message.destroy('save-map');
         return;
@@ -2205,6 +2341,19 @@ const App: React.FC = () => {
       setRemoteUpdateNotice(null);
       upsertSavedMap({ ...map, ...counts });
       if (documentSessionRef.current.isSameDocument(ticket)) {
+        if (atomicProOps) {
+          if (proOpsVersionRef.current === submittedProOpsVersion) {
+            proOpsDirtyRef.current = false;
+          }
+          setProOpsLoadedMapIdSynced(map.id);
+          setProOpsFetchState('ready');
+          setProOpsFetchError(null);
+        } else if (!shouldUpdateExisting) {
+          // 全新云端建档（不含运营配置）确认云端尚无运营数据
+          setProOpsLoadedMapIdSynced(map.id);
+          setProOpsFetchState('ready');
+          setProOpsFetchError(null);
+        }
         if (!shouldUpdateExisting && !isSavingAsCopy && userProfile?.id) {
           migrateDraftAISessions(userProfile.id, savingGuestId || 'draft', map.id, name);
         }
@@ -2294,14 +2443,32 @@ const App: React.FC = () => {
     const openingRequest = ++mapOpeningRequestRef.current;
     setIsMapOpening(true);
     try {
+      let proOpsFetchFailed = false;
+      let proOpsFetchErrMsg = '';
+      const needProOps = workspaceModeRef.current === 'pro';
       const [{ map }, proRes] = await Promise.all([
         api.getMap(mapId),
-        workspaceModeRef.current === 'pro'
-          ? api.getMapProOps(mapId).catch(() => ({ proOps: null, updatedAt: null }))
+        needProOps
+          ? api.getMapProOps(mapId).catch((err: any) => {
+              proOpsFetchFailed = true;
+              proOpsFetchErrMsg = err?.message || '拉取云端专业运营方案失败';
+              return { proOps: null, updatedAt: null };
+            })
           : Promise.resolve({ proOps: null, updatedAt: null })
       ]);
       if (getToken() !== requestToken || !documentSessionRef.current.isLatestLoad(ticket)) return;
       applyLoadedMap({ ...map, ...(proRes?.proOps ? { proOps: proRes.proOps } : {}) });
+      if (needProOps) {
+        if (proOpsFetchFailed) {
+          setProOpsLoadedMapIdSynced(null);
+          setProOpsFetchState('error');
+          setProOpsFetchError(proOpsFetchErrMsg);
+        } else {
+          setProOpsLoadedMapIdSynced(map.id);
+          setProOpsFetchState('ready');
+          setProOpsFetchError(null);
+        }
+      }
       upsertSavedMap({
         id: map.id,
         name: map.name,
@@ -2314,7 +2481,16 @@ const App: React.FC = () => {
       });
       setSaveConflict(null);
       setRemoteUpdateNotice(null);
-      message.success(language === 'en-US' ? 'Loaded latest cloud version' : '已同步云端最新版');
+      if (proOpsFetchFailed) {
+        message.warning(
+          language === 'en-US'
+            ? 'Network geometry updated, but Pro Ops failed to load. Please retry in the Pro Ops panel.'
+            : '线网已同步到云端最新版，但专业运营方案拉取失败，请在运营面板点击重试（已锁定编辑防止覆盖）',
+          6
+        );
+      } else {
+        message.success(language === 'en-US' ? 'Loaded latest cloud version' : '已同步云端最新版');
+      }
     } catch (error: any) {
       if (getToken() === requestToken) {
         message.error(error?.message || '拉取云端最新版失败');
@@ -2444,7 +2620,9 @@ const App: React.FC = () => {
     proOpsRef.current = initialProOps;
     proOpsVersionRef.current += 1;
     proOpsDirtyRef.current = false;
-    proOpsLoadedMapIdRef.current = initialProOps && map.id ? map.id : null;
+    setProOpsLoadedMapIdSynced(initialProOps && map.id ? map.id : null);
+    setProOpsFetchState('ready');
+    setProOpsFetchError(null);
     resetHistory();
     setVideoModalOpen(false);
     try {
@@ -3079,34 +3257,47 @@ const App: React.FC = () => {
     }
   };
 
-  // 仅当用户主动切入「专业运营」模式时，按需拉取云端 map_pro_ops 旁路存档（普通模式零请求）
+  // 仅当用户主动切入「专业运营」模式时，按需拉取云端 map_pro_ops 旁路存档（普通模式零请求）。
+  // 读取完成前严格锁定编辑（只读浏览），读取失败时提供显式重试，绝不让空白初始方案覆盖已有云端交路。
   useEffect(() => {
     if (workspaceMode !== 'pro') return;
     const mapId = currentMap?.id;
     if (!mapId || !userProfile || proOpsLoadedMapIdRef.current === mapId) return;
     let cancelled = false;
+    setProOpsFetchState('loading');
+    setProOpsFetchError(null);
     void api
       .getMapProOps(mapId)
       .then((res) => {
         if (cancelled || currentMapRef.current?.id !== mapId) return;
-        proOpsLoadedMapIdRef.current = mapId;
-        if (res.proOps && !proOpsDirtyRef.current) {
-          const normalized = normalizeProOpsDocument(res.proOps) || null;
-          proOpsRef.current = normalized;
-          proOpsVersionRef.current += 1;
-          setProOps(normalized);
-        }
+        const normalized = res.proOps ? normalizeProOpsDocument(res.proOps) || null : null;
+        proOpsRef.current = normalized;
+        proOpsVersionRef.current += 1;
+        proOpsDirtyRef.current = false;
+        setProOps(normalized);
+        setProOpsLoadedMapIdSynced(mapId);
+        setProOpsFetchState('ready');
+        setProOpsFetchError(null);
       })
-      .catch(() => {
-        /* 离线或尚无旁路存档时保持本地空运营文档 */
+      .catch((err: any) => {
+        if (cancelled || currentMapRef.current?.id !== mapId) return;
+        setProOpsFetchState('error');
+        setProOpsFetchError(err?.message || '读取云端专业运营方案失败，请检查网络后重试');
       });
     return () => {
       cancelled = true;
     };
-  }, [workspaceMode, currentMap?.id, userProfile]);
+  }, [workspaceMode, currentMap?.id, userProfile, proOpsRetrySeq, setProOpsLoadedMapIdSynced]);
+
+  const handleRetryLoadProOps = useCallback(() => {
+    setProOpsFetchState('loading');
+    setProOpsFetchError(null);
+    setProOpsRetrySeq((s) => s + 1);
+  }, []);
 
   const handleProOpsChange = useCallback(
     (nextProOps: ProOpsDocument) => {
+      if (proOpsLoadLockedRef.current) return;
       documentSessionRef.current.edit();
       proOpsRef.current = nextProOps;
       proOpsVersionRef.current += 1;
@@ -4249,6 +4440,9 @@ const App: React.FC = () => {
                     mapDisplayName={mapDisplayName}
                     language={language}
                     initialProOps={proOps}
+                    loadStatus={effectiveProOpsLoadStatus}
+                    loadError={proOpsFetchError}
+                    onRetryLoad={handleRetryLoadProOps}
                     isMobileCompact={isMobileViewport}
                     siderHost={proSiderHost}
                     stageHost={proStageHost}

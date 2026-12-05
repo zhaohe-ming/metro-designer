@@ -285,3 +285,194 @@ test('Password change requires currentPassword and rotates tokenVersion; passwor
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PostgreSQL updateUser only updates provided fields and atomically increments token_version; consumeEmailToken is atomic', async () => {
+  const queries = [];
+  const row = {
+    id: 'u_pg_1',
+    phone: '',
+    email: 'pg@example.com',
+    email_verified: true,
+    username: 'Initial',
+    password_hash: 'hash_v1',
+    avatar: '',
+    token_version: 1,
+    created_at: '2026-12-05T00:00:00.000Z',
+    last_active_at: '2026-12-05T00:00:00.000Z'
+  };
+  let tokenUsed = false;
+
+  const fakePgPool = {
+    async query(sql, params = []) {
+      queries.push({ sql: String(sql).trim(), params });
+      if (/CREATE TABLE/i.test(sql)) return { rows: [], rowCount: 0 };
+      if (/^UPDATE users/i.test(sql.trim())) {
+        // Apply ONLY columns explicitly present in SET clause
+        if (/username = \$(\d+)/.test(sql)) {
+          row.username = params[Number(RegExp.$1) - 1];
+        }
+        if (/avatar = \$(\d+)/.test(sql)) {
+          row.avatar = params[Number(RegExp.$1) - 1];
+        }
+        if (/password_hash = \$(\d+)/.test(sql)) {
+          row.password_hash = params[Number(RegExp.$1) - 1];
+        }
+        if (/token_version = COALESCE\(token_version, 1\) \+ 1/i.test(sql)) {
+          row.token_version += 1;
+        }
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      if (/^UPDATE email_tokens/i.test(sql.trim())) {
+        if (tokenUsed) return { rows: [], rowCount: 0 };
+        tokenUsed = true;
+        return { rows: [{ user_id: 'u_pg_1', type: 'reset' }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+  };
+
+  const { storage } = createStorage({
+    pgPool: fakePgPool,
+    dataDir: os.tmpdir(),
+    dbPath: path.join(os.tmpdir(), 'unused-pg-sec.json'),
+    violationKeepMs: 60_000
+  });
+
+  // 1) Password change atomically updates password_hash & bumps token_version
+  const afterPwd = await storage.updateUser('u_pg_1', {
+    passwordHash: 'hash_v2',
+    bumpTokenVersion: true
+  });
+  assert.equal(afterPwd.passwordHash, 'hash_v2');
+  assert.equal(afterPwd.tokenVersion, 2);
+
+  // 2) Concurrent profile update ONLY touches username & avatar — NEVER reads or overwrites password_hash/token_version
+  const afterProfile = await storage.updateUser('u_pg_1', {
+    username: 'Renamed',
+    avatar: 'data:image/png;base64,abc'
+  });
+  assert.equal(afterProfile.username, 'Renamed');
+  assert.equal(afterProfile.passwordHash, 'hash_v2');
+  assert.equal(afterProfile.tokenVersion, 2);
+
+  const profileSql = queries.filter((q) => /^UPDATE users/i.test(q.sql))[1].sql;
+  assert.doesNotMatch(profileSql, /password_hash/i);
+  assert.doesNotMatch(profileSql, /token_version/i);
+  assert.doesNotMatch(profileSql, /email_verified/i);
+  assert.equal(queries.filter((q) => /^SELECT \* FROM users/i.test(q.sql)).length, 0);
+
+  // 3) consumeEmailToken executes a single atomic UPDATE ... WHERE used_at IS NULL AND expires_at >= NOW()
+  const firstConsume = await storage.consumeEmailToken('raw_reset_tok', 'reset');
+  assert.deepEqual(firstConsume, { userId: 'u_pg_1', type: 'reset' });
+  const secondConsume = await storage.consumeEmailToken('raw_reset_tok', 'reset');
+  assert.equal(secondConsume, null);
+  const consumeSql = queries.find((q) => /^UPDATE email_tokens/i.test(q.sql)).sql;
+  assert.match(consumeSql, /used_at IS NULL/i);
+  assert.match(consumeSql, /expires_at >= NOW\(\)/i);
+});
+
+test('AI custom endpoint pins outbound HTTPS connection to validated IP while preserving TLS SNI hostname (both non-stream & stream)', async () => {
+  const { PassThrough } = require('node:stream');
+  let lookupCalls = 0;
+  const capturedOpts = [];
+
+  const lookupImpl = async () => {
+    lookupCalls += 1;
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+
+  function makeMockHttpsRequest(statusCode, responsePayload) {
+    return (opts, onRes) => {
+      capturedOpts.push(opts);
+      const reqStream = new PassThrough();
+      reqStream.end = () => {
+        const resStream = new PassThrough();
+        resStream.statusCode = statusCode;
+        resStream.headers = { 'content-type': 'application/json' };
+        onRes(resStream);
+        resStream.end(responsePayload);
+      };
+      return reqStream;
+    };
+  }
+
+  // 1) Non-streaming chatCompletion without fetchImpl uses pinnedHttpsRequest
+  const res = await ai.chatCompletion({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig: {
+      apiKey: 'sk-custom-valid-key-123456',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini'
+    },
+    lookupImpl,
+    httpsRequestImpl: makeMockHttpsRequest(200, JSON.stringify({ choices: [{ message: { content: 'OK' } }] }))
+  });
+  assert.equal(res.ok, true);
+  assert.equal(lookupCalls, 1);
+
+  // 2) Streaming chatCompletionStream shares the same pinned outbound path
+  let streamedText = '';
+  const streamRes = await ai.chatCompletionStream({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig: {
+      apiKey: 'sk-custom-valid-key-123456',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini'
+    },
+    onDelta: (t) => { streamedText += t; },
+    lookupImpl,
+    httpsRequestImpl: makeMockHttpsRequest(
+      200,
+      'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: [DONE]\n\n'
+    )
+  });
+  assert.equal(streamRes.ok, true);
+  assert.equal(streamedText, 'Hello');
+  assert.equal(lookupCalls, 2);
+
+  // 3) Verify BOTH requests pinned lookup to 93.184.216.34 AND preserved SNI + cert verification
+  assert.equal(capturedOpts.length, 2);
+  for (const opt of capturedOpts) {
+    assert.equal(opt.hostname, 'api.example.com');
+    assert.equal(opt.servername, 'api.example.com');
+    assert.equal(opt.rejectUnauthorized, true);
+    assert.equal(typeof opt.lookup, 'function');
+
+    // Verify scalar lookup callback returns pinned IP
+    await new Promise((resolve, reject) => {
+      opt.lookup('api.example.com', {}, (err, address, family) => {
+        if (err) return reject(err);
+        try {
+          assert.equal(address, '93.184.216.34');
+          assert.equal(family, 4);
+          resolve();
+        } catch (e) { reject(e); }
+      });
+    });
+
+    // Verify { all: true } lookup callback (Node 20+ autoSelectFamily) returns pinned IP array
+    await new Promise((resolve, reject) => {
+      opt.lookup('api.example.com', { all: true }, (err, list) => {
+        if (err) return reject(err);
+        try {
+          assert.deepEqual(list, [{ address: '93.184.216.34', family: 4 }]);
+          resolve();
+        } catch (e) { reject(e); }
+      });
+    });
+  }
+
+  // 4) 3xx redirect from pinned HTTPS request is blocked
+  const redirRes = await ai.chatCompletion({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig: {
+      apiKey: 'sk-custom-valid-key-123456',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini'
+    },
+    lookupImpl,
+    httpsRequestImpl: makeMockHttpsRequest(302, '')
+  });
+  assert.equal(redirRes.ok, false);
+  assert.equal(redirRes.reason, 'redirect_blocked');
+});

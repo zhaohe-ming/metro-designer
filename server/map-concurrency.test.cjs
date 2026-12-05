@@ -21,7 +21,7 @@ function createTempStorage() {
   };
 }
 
-function createFakeApp(storage) {
+function createFakeApp(storage, { membership = null } = {}) {
   const routes = new Map();
   const app = {
     get(pattern, ...handlers) { routes.set(`GET ${pattern}`, handlers); },
@@ -45,7 +45,7 @@ function createFakeApp(storage) {
     },
     storage,
     galleryService,
-    membership: null,
+    membership,
     mapWriteLimiter: (_req, _res, next) => next()
   });
 
@@ -420,6 +420,85 @@ test('standalone PUT /api/maps/:id/pro-ops enforces expectedRevision and increme
     assert.equal(conflictRes.body.code, 'MAP_VERSION_CONFLICT');
     const savedPro = await storage.getMapProOps('u1', mapId);
     assert.equal(savedPro.proOps.scaleConfig.metersPerUnit, 18);
+  } finally {
+    cleanup();
+  }
+});
+
+test('guest draft clientDraftId retry succeeds at full cloud quota without overwriting edits made on another device', async () => {
+  const { storage, cleanup } = createTempStorage();
+  try {
+    const { invoke } = createFakeApp(storage, {
+      membership: {
+        async resolveUserContext() {
+          return { active: true, limits: { maxCloudMaps: 1 } };
+        }
+      }
+    });
+
+    const draftId = 'guest_draft_retry_0001';
+    // 1. First creation consumes the last quota slot (1/1)
+    const first = await invoke('POST', '/api/maps', {
+      body: {
+        name: '游客草稿初版',
+        clientDraftId: draftId,
+        lines: [{ id: 'l1', name: '1号线', color: '#2563eb' }],
+        stations: [{ id: 's1', name: '起点', x: 0, y: 0, lineIds: ['l1'] }],
+        sections: []
+      }
+    });
+    assert.equal(first.status, 200);
+    const mapId = first.body.map.id;
+    assert.equal(first.body.map.revision, 1);
+
+    // 2. Another device edits the created map -> revision 2
+    const editOther = await invoke('PUT', '/api/maps/:id', {
+      params: { id: mapId },
+      body: {
+        name: '别端已更新版本',
+        lines: [{ id: 'l1', name: '1号线', color: '#2563eb' }],
+        stations: [
+          { id: 's1', name: '起点', x: 0, y: 0, lineIds: ['l1'] },
+          { id: 's2', name: '终点', x: 100, y: 0, lineIds: ['l1'] }
+        ],
+        sections: [],
+        expectedRevision: 1
+      }
+    });
+    assert.equal(editOther.status, 200);
+    assert.equal(editOther.body.map.revision, 2);
+
+    // 3. Network retry replays original POST with same clientDraftId at 1/1 quota:
+    //    MUST NOT fail with 403 MEMBERSHIP_LIMIT_CLOUD_MAPS and MUST NOT overwrite Device B's revision 2!
+    const retry = await invoke('POST', '/api/maps', {
+      body: {
+        name: '游客草稿初版',
+        clientDraftId: draftId,
+        lines: [{ id: 'l1', name: '1号线', color: '#2563eb' }],
+        stations: [{ id: 's1', name: '起点', x: 0, y: 0, lineIds: ['l1'] }],
+        sections: []
+      }
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.deduplicated, true);
+    assert.equal(retry.body.map.id, mapId);
+    assert.equal(retry.body.map.revision, 2);
+
+    const persisted = await storage.getMap('u1', mapId);
+    assert.equal(persisted.name, '别端已更新版本');
+    assert.equal(persisted.stations.length, 2);
+
+    // 4. Genuine new map creation at 1/1 quota is still blocked by membership quota
+    const secondMap = await invoke('POST', '/api/maps', {
+      body: {
+        name: '第二张新图',
+        lines: [],
+        stations: [],
+        sections: []
+      }
+    });
+    assert.equal(secondMap.status, 403);
+    assert.equal(secondMap.body.code, 'MEMBERSHIP_LIMIT_CLOUD_MAPS');
   } finally {
     cleanup();
   }

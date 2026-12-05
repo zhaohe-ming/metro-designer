@@ -59,14 +59,40 @@ function resolveExportFilter(suggestedName, mimeType) {
   return { ext: '.json', filters: [{ name: 'JSON 文件 (*.json)', extensions: ['json'] }] };
 }
 
-async function writeFileAtomic(targetPath, data, encoding) {
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+async function writeFileAtomic(targetPath, data, encoding, fsPromises = fs.promises) {
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   try {
-    await fs.promises.writeFile(tmpPath, data, encoding ? { encoding } : undefined);
-    await fs.promises.rename(tmpPath, targetPath);
-  } catch {
-    try { await fs.promises.unlink(tmpPath); } catch { /* ignore */ }
-    await fs.promises.writeFile(targetPath, data, encoding ? { encoding } : undefined);
+    await fsPromises.writeFile(tmpPath, data, encoding ? { encoding } : undefined);
+    let lastRenameErr = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await fsPromises.rename(tmpPath, targetPath);
+        lastRenameErr = null;
+        break;
+      } catch (err) {
+        lastRenameErr = err;
+        const code = err?.code;
+        if ((code === 'EPERM' || code === 'EBUSY') && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+          continue;
+        }
+        break;
+      }
+    }
+    if (lastRenameErr) {
+      throw lastRenameErr;
+    }
+  } catch (err) {
+    try { await fsPromises.unlink(tmpPath); } catch { /* ignore cleanup error */ }
+    const detail = err?.code === 'ENOSPC'
+      ? '磁盘空间不足'
+      : err?.code === 'EACCES' || err?.code === 'EPERM'
+        ? '文件被占用或缺少写入权限'
+        : (err?.message || '写入异常');
+    const wrapped = new Error(`保存失败（${detail}）。原工程文件已保留未损坏，请重试或使用“另存为”保存到其他位置`);
+    wrapped.code = err?.code || 'ATOMIC_WRITE_FAILED';
+    wrapped.cause = err;
+    throw wrapped;
   }
 }
 
@@ -260,5 +286,6 @@ module.exports = {
   sanitizeFilename,
   isSupportedProjectPath,
   extractProjectArg,
+  writeFileAtomic,
   createProjectController
 };
