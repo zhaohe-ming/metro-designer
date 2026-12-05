@@ -10,6 +10,7 @@ const DraggableModal: React.FC<ModalProps> = ({
   className,
   rootClassName,
   afterClose,
+  centered = true,
   transitionName = 'metro-modal-motion',
   maskTransitionName = 'metro-mask-motion',
   ...rest
@@ -18,20 +19,26 @@ const DraggableModal: React.FC<ModalProps> = ({
   const draggingRef = useRef(false);
   const startRef = useRef({ x: 0, y: 0 });
   const originRef = useRef({ x: 0, y: 0 });
+  const boundsRef = useRef<{ minX: number; maxX: number; minY: number; maxY: number } | null>(null);
   const contentWrapperRef = useRef<HTMLDivElement | null>(null);
   const gestureStartedInsideRef = useRef(false);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
-      setOffset({
-        x: originRef.current.x + (e.clientX - startRef.current.x),
-        y: originRef.current.y + (e.clientY - startRef.current.y)
-      });
+      let nextX = originRef.current.x + (e.clientX - startRef.current.x);
+      let nextY = originRef.current.y + (e.clientY - startRef.current.y);
+      const bounds = boundsRef.current;
+      if (bounds) {
+        nextX = Math.max(bounds.minX, Math.min(bounds.maxX, nextX));
+        nextY = Math.max(bounds.minY, Math.min(bounds.maxY, nextY));
+      }
+      setOffset({ x: nextX, y: nextY });
     };
 
     const handleMouseUp = () => {
       draggingRef.current = false;
+      boundsRef.current = null;
     };
 
     window.addEventListener('mousemove', handleMouseMove);
@@ -84,6 +91,21 @@ const DraggableModal: React.FC<ModalProps> = ({
     draggingRef.current = true;
     startRef.current = { x: e.clientX, y: e.clientY };
     originRef.current = { ...offset };
+    const rect = contentWrapperRef.current?.getBoundingClientRect();
+    if (rect && typeof window !== 'undefined') {
+      const baseLeft = rect.left - offset.x;
+      const baseTop = rect.top - offset.y;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      boundsRef.current = {
+        minX: 120 - rect.width - baseLeft,
+        maxX: vw - 120 - baseLeft,
+        minY: 8 - baseTop,
+        maxY: vh - 56 - baseTop
+      };
+    } else {
+      boundsRef.current = null;
+    }
   };
 
   const draggableTitle = title ? (
@@ -112,6 +134,7 @@ const DraggableModal: React.FC<ModalProps> = ({
     <Modal
       {...rest}
       open={open}
+      centered={centered}
       onCancel={handleCancel}
       title={draggableTitle}
       modalRender={mergedModalRender}

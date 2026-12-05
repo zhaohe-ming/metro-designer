@@ -598,9 +598,6 @@ body {
 .metro-basemap-option__hint { padding: 0 12px 12px; color: var(--color-text-soft); font-size: 13px; line-height: 1.5; }
 .metro-basemap-credit { margin: 12px 0 0; font-size: 12px; color: var(--color-text-muted); }
 .metro-about__brand { display: flex; gap: 14px; align-items: center; margin-bottom: 16px; }
-.metro-about .ant-modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 140px); }
-.metro-about .ant-modal-body { min-height: 0; overflow-y: auto; }
-.metro-about .ant-modal-header, .metro-about .ant-modal-footer { flex-shrink: 0; }
 .metro-about__brand h2 { margin: 0 0 6px; color: var(--color-text); font-size: 24px; line-height: 1.3; }
 .metro-about__brand p, .metro-about__intro { margin: 0; color: var(--color-text-soft); font-size: 14px; line-height: 1.7; }
 .metro-about__versions { margin: 20px 0; }
@@ -1500,6 +1497,91 @@ body[data-interface-theme="dark"] .metro-modal-root :where(.ant-modal-mask) {
   .metro-onboard-dialog {
     animation-duration: 0.01ms !important;
   }
+}
+
+/* ============================================================================
+ * 全站统一弹窗滚动架构：视口锁高 + 顶底固定 + 主体单层平滑滚动
+ * - 禁止外层 .ant-modal-wrap 触发整页/蒙层滚动（注意不加 !important，保留关闭态 inline display:none）
+ * - 短弹窗自然自适应内容高度；长弹窗只在 .ant-modal-body 内部滚动，标题/关闭钮/底栏永不滚走
+ * - 自管分栏工作台弹窗（.metro-modal--fixed-body / 桌面端 .metro-video-modal）由内部子栏滚动，杜绝双滚动条
+ * ========================================================================== */
+body .ant-modal-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+body .ant-modal-wrap.ant-modal-centered::before {
+  display: none;
+}
+
+body .ant-modal-wrap .ant-modal {
+  top: 0 !important;
+  margin: 0 !important;
+  padding-bottom: 0 !important;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 48px);
+}
+
+body .ant-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+}
+
+body .ant-modal .ant-modal-header,
+body .ant-modal .ant-modal-footer {
+  flex-shrink: 0;
+}
+
+body .ant-modal .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.36) transparent;
+}
+
+body .ant-modal .ant-modal-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+body .ant-modal .ant-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body .ant-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 999px;
+}
+
+body .ant-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.52);
+}
+
+body[data-interface-theme="dark"] .ant-modal .ant-modal-body {
+  scrollbar-color: rgba(148, 163, 184, 0.34) transparent;
+}
+
+body[data-interface-theme="dark"] .ant-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+}
+
+body[data-interface-theme="dark"] .ant-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+/* B 类：内部自管分栏滚动的工作台弹窗（如 AI 助手、桌面端视频导出），关闭外层 body 滚动防双滚动条 */
+body .ant-modal.metro-modal--fixed-body .ant-modal-body {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .metro-modal-root :where(.ant-modal-content) {
@@ -4509,29 +4591,34 @@ body[data-android-client="true"] {
     padding: 14px !important; border: 1px solid var(--color-border); border-radius: 18px !important;
     color: var(--color-text) !important; background: var(--color-surface) !important; font-size: 15px !important; }
   .station-context-menu .ant-btn, .section-context-menu .ant-btn, .canvas-context-menu .ant-btn { min-height: 44px; font-size: 14px; }
-  /* 弹窗移动端统一升级为底部圆角抽屉（Bottom Sheet） */
-  .metro-modal-root .ant-modal-wrap { display: flex; align-items: flex-end; }
-  .metro-modal-root .ant-modal {
+  /* 弹窗移动端统一升级为底部圆角抽屉（Bottom Sheet），沿用同一套视口锁高 + 主体内滚模型 */
+  body .metro-modal-root .ant-modal-wrap,
+  body .metro-basemap-wrap {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+  body .metro-modal-root .ant-modal {
     top: auto !important;
     margin: 0 !important;
     padding-bottom: 0 !important;
     width: 100% !important;
     max-width: 100vw !important;
+    max-height: calc(100dvh - 36px - env(safe-area-inset-top, 0px));
   }
-  .metro-modal-root .ant-modal-content {
+  body .metro-modal-root .ant-modal-content {
+    max-height: calc(100dvh - 36px - env(safe-area-inset-top, 0px));
     border-radius: 20px 20px 0 0 !important;
     padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px)) !important;
   }
   .metro-modal-root .ant-input, .metro-modal-root .ant-input-affix-wrapper { font-size: 16px; }
-  .metro-modal-root .ant-modal-body { max-height: calc(100dvh - 168px); overflow-y: auto; overscroll-behavior: contain; }
   .metro-modal-root .ant-modal-footer .ant-btn { min-height: 44px; }
-  .metro-basemap-wrap { display: flex; align-items: flex-end; }
   .metro-basemap-wrap .metro-basemap-picker { top: auto; margin: 0; padding-bottom: 0; width: 100% !important; max-width: 100%; }
   .metro-basemap-picker .ant-modal-content { border-radius: 20px 20px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
-  .metro-basemap-picker .ant-modal-body { max-height: calc(100dvh - 164px); }
   .metro-about { top: auto; padding-bottom: 0; }
-  .metro-about .ant-modal-content { max-height: calc(100dvh - 40px); }
-  .metro-about .ant-modal-body { max-height: calc(100dvh - 160px); }
   .metro-basemap-options { gap: 12px; }
 }
 @media (max-width: 360px) {
@@ -4553,7 +4640,6 @@ body[data-android-client="true"] {
   .metro-basemap-option img { max-height: 90px; }
   .metro-basemap-picker .metro-basemap-intro { margin-bottom: 10px; }
   .metro-basemap-credit { margin-top: 8px; }
-  .metro-basemap-picker .ant-modal-body { max-height: calc(100dvh - 140px); }
   .metro-canvas-start { inset: 80px 16px 70px; }
   .metro-canvas-start__art { width: 104px; height: 46px; margin-bottom: 8px; }
   .metro-canvas-start h1 { font-size: 22px; }
@@ -4810,13 +4896,7 @@ body[data-interface-theme="dark"] .metro-modal-root .ant-input-affix-wrapper inp
   background: var(--color-primary-50);
 }
 
-.metro-guest-auth {
-  top: 64px;
-  padding-bottom: 24px;
-}
 .metro-guest-auth .ant-modal-body {
-  max-height: calc(100dvh - 140px);
-  overflow-y: auto;
   padding: 16px 20px 20px !important;
 }
 .metro-guest-loading {
@@ -5627,13 +5707,16 @@ body[data-interface-theme="dark"] .metro-settings-panel .ant-radio-button-wrappe
 .metro-ai-shell {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
   height: min(560px, calc(100dvh - 130px));
-  min-height: 400px;
+  max-height: 100%;
+  min-height: min(400px, 100%);
   overflow: hidden;
 }
 
 /* 空对话状态由内容自然撑开，不占满大片空白 */
 .metro-ai-shell.is-compact {
+  flex: 0 0 auto;
   height: auto;
   min-height: 0;
 }
@@ -6716,8 +6799,11 @@ body[data-interface-theme="dark"] .metro-ai-send-btn:disabled {
   border-bottom: 1px solid #eef0f3 !important;
 }
 
-.metro-video-modal :where(.ant-modal-body) {
+body .ant-modal.metro-video-modal .ant-modal-body {
   padding: 0 !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .metro-video-header__title {
@@ -6730,8 +6816,10 @@ body[data-interface-theme="dark"] .metro-ai-send-btn:disabled {
 .metro-video-studio {
   display: grid;
   grid-template-columns: 440px minmax(0, 1fr);
-  height: min(650px, calc(100dvh - 88px));
-  min-height: 500px;
+  flex: 1 1 auto;
+  height: min(650px, calc(100dvh - 116px));
+  max-height: 100%;
+  min-height: min(460px, 100%);
 }
 
 /* ── 左栏 ──────────────────────────────────────────────────────────────── */
@@ -7467,11 +7555,17 @@ body[data-interface-theme="dark"] .metro-video-date-picker-btn {
 }
 
 @media (max-width: 860px) {
+  body .ant-modal.metro-video-modal .ant-modal-body {
+    overflow-y: auto;
+    display: block;
+  }
+
   .metro-video-studio {
     grid-template-columns: 1fr;
     height: auto;
-    max-height: calc(100dvh - 104px);
-    overflow-y: auto;
+    max-height: none;
+    min-height: 0;
+    overflow-y: visible;
   }
 
   .metro-video-left {

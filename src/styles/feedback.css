@@ -163,9 +163,6 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 520px;
-  overflow-y: auto;
-  padding-right: 2px;
 }
 
 .metro-fb-card {
@@ -351,8 +348,5 @@
 @media (max-width: 640px) {
   .metro-fb-cat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .metro-fb-list {
-    max-height: 58vh;
   }
 }

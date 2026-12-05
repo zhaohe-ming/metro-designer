@@ -691,7 +691,7 @@ const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
 
   return (
     <DraggableModal
-      className="metro-ai-modal"
+      className="metro-ai-modal metro-modal--fixed-body"
       title={
         <div className="metro-ai-header">
           <div className="metro-ai-header__brand">
