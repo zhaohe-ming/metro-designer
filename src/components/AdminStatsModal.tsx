@@ -1,0 +1,847 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Button, Spin, Tag, message } from 'antd';
+import {
+  BarChartOutlined,
+  CloudOutlined,
+  CrownOutlined,
+  DownloadOutlined,
+  ExclamationCircleOutlined,
+  FireOutlined,
+  ReloadOutlined,
+  TeamOutlined,
+  ThunderboltOutlined,
+  VideoCameraOutlined
+} from '@ant-design/icons';
+import DraggableModal from './DraggableModal';
+import ElasticCapsuleTabs from './ElasticCapsuleTabs';
+import {
+  AdminStatsOverview,
+  AdminStatsRangeDays,
+  AdminStatsTrendPoint,
+  fetchAdminStats
+} from '../lib/analyticsClient';
+import '../styles/adminStats.css';
+
+export interface AdminStatsModalProps {
+  open: boolean;
+  onClose: () => void;
+  onOpenModeration?: () => void;
+  language?: 'zh-CN' | 'en-US';
+}
+
+const PAYWALL_LABELS: Record<string, string> = {
+  svg_export: '矢量 SVG 导出',
+  signage_svg: '单线导视图 SVG',
+  video_hd: '1080P/60fps 去水印视频',
+  cloud_maps: '云端地图超额（>5 张）',
+  pro_ops: '专业运营交路/快慢车上限',
+  ridership: '完整客流仿真分析',
+  ai_quota: '官方 AI 每日额度用尽',
+  gallery_limit: '作品广场公开数上限',
+  other: '其他升级入口'
+};
+
+const INVITE_KIND_LABELS: Record<string, string> = {
+  beta_free: '免费内测码',
+  beta_founding: '早鸟付费买断码',
+  edu: '高校课设码',
+  campaign: '活动批次码',
+  referral: '好友推荐码',
+  single: '单次兑换码'
+};
+
+function fmtNum(n: number): string {
+  return Number(n || 0).toLocaleString('zh-CN');
+}
+
+function fmtPct(part: number, whole: number): string {
+  if (!whole || whole <= 0) return '0%';
+  return `${Math.round((part / whole) * 1000) / 10}%`;
+}
+
+function fmtShortTime(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function downloadTextFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function buildTrendsCsv(data: AdminStatsOverview): string {
+  const header = [
+    'date',
+    'newUsers',
+    'activeUsers',
+    'newMaps',
+    'exportVideo',
+    'exportPng',
+    'exportSvg',
+    'aiOfficial',
+    'aiByok',
+    'paywallHits'
+  ].join(',');
+  const lines = data.trends.map((t) =>
+    [
+      t.date,
+      t.newUsers,
+      t.activeUsers,
+      t.newMaps,
+      t.exportVideo,
+      t.exportPng,
+      t.exportSvg,
+      t.aiOfficial,
+      t.aiByok,
+      t.paywallHits
+    ].join(',')
+  );
+  return `\uFEFF${header}\n${lines.join('\n')}\n`;
+}
+
+interface TrendChartProps {
+  title: string;
+  trends: AdminStatsTrendPoint[];
+  barKey: 'newUsers' | 'exportVideo';
+  barLabel: string;
+  barColor: string;
+  lineKey: 'activeUsers' | 'aiOfficial';
+  lineLabel: string;
+  lineColor: string;
+  extraBarKey?: 'exportPng';
+  extraBarLabel?: string;
+  extraBarColor?: string;
+}
+
+const MiniTrendChart: React.FC<TrendChartProps> = ({
+  title,
+  trends,
+  barKey,
+  barLabel,
+  barColor,
+  lineKey,
+  lineLabel,
+  lineColor,
+  extraBarKey,
+  extraBarLabel,
+  extraBarColor
+}) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const width = 420;
+  const height = 152;
+  const padL = 28;
+  const padR = 10;
+  const padT = 14;
+  const padB = 22;
+  const innerW = width - padL - padR;
+  const innerH = height - padT - padB;
+
+  const maxVal = useMemo(() => {
+    let m = 1;
+    for (const pt of trends) {
+      const b1 = Number(pt[barKey] || 0);
+      const b2 = extraBarKey ? Number(pt[extraBarKey] || 0) : 0;
+      const ln = Number(pt[lineKey] || 0);
+      m = Math.max(m, b1 + b2, ln);
+    }
+    return m;
+  }, [trends, barKey, extraBarKey, lineKey]);
+
+  const count = Math.max(1, trends.length);
+  const step = innerW / count;
+  const barW = Math.max(3, Math.min(14, step * 0.56));
+  const yOf = (v: number) => padT + innerH - (v / maxVal) * innerH;
+
+  const linePath = useMemo(() => {
+    if (trends.length === 0) return '';
+    return trends
+      .map((pt, i) => {
+        const x = padL + (i + 0.5) * step;
+        const y = yOf(Number(pt[lineKey] || 0));
+        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+  }, [trends, step, lineKey, maxVal]);
+
+  const activePt = hoverIdx !== null && trends[hoverIdx] ? trends[hoverIdx] : trends[trends.length - 1];
+  const labelIndices =
+    trends.length <= 7
+      ? trends.map((_, i) => i)
+      : [0, Math.floor((trends.length - 1) / 2), trends.length - 1];
+
+  return (
+    <div className="metro-as-card">
+      <div className="metro-as-card__head">
+        <h4 className="metro-as-card__title">{title}</h4>
+        {activePt ? (
+          <span className="metro-as-card__hint">
+            {activePt.date.slice(5)} · {barLabel} {activePt[barKey]}
+            {extraBarKey && extraBarLabel ? ` · ${extraBarLabel} ${activePt[extraBarKey]}` : ''}
+            {' · '}
+            {lineLabel} {activePt[lineKey]}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="metro-as-legend">
+        <span className="metro-as-legend__item">
+          <i className="metro-as-legend__swatch" style={{ background: barColor }} />
+          {barLabel}
+        </span>
+        {extraBarKey && extraBarLabel && extraBarColor ? (
+          <span className="metro-as-legend__item">
+            <i className="metro-as-legend__swatch" style={{ background: extraBarColor }} />
+            {extraBarLabel}
+          </span>
+        ) : null}
+        <span className="metro-as-legend__item">
+          <i className="metro-as-legend__swatch" style={{ background: lineColor, borderRadius: 999 }} />
+          {lineLabel}
+        </span>
+      </div>
+
+      <div className="metro-as-chart-wrap" onMouseLeave={() => setHoverIdx(null)}>
+        <svg className="metro-as-chart-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
+          {[0, 0.5, 1].map((ratio) => {
+            const y = padT + innerH * (1 - ratio);
+            const val = Math.round(maxVal * ratio);
+            return (
+              <g key={ratio}>
+                <line
+                  x1={padL}
+                  x2={width - padR}
+                  y1={y}
+                  y2={y}
+                  stroke="#e2e8f0"
+                  strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                  strokeWidth={1}
+                />
+                <text x={padL - 5} y={y + 3.5} textAnchor="end" fontSize="9.5" fill="#94a3b8">
+                  {val}
+                </text>
+              </g>
+            );
+          })}
+
+          {trends.map((pt, i) => {
+            const cx = padL + (i + 0.5) * step;
+            const v1 = Number(pt[barKey] || 0);
+            const v2 = extraBarKey ? Number(pt[extraBarKey] || 0) : 0;
+            const h1 = (v1 / maxVal) * innerH;
+            const h2 = (v2 / maxVal) * innerH;
+            const y1 = padT + innerH - h1;
+            const y2 = y1 - h2;
+            const isHover = hoverIdx === i;
+            return (
+              <g
+                key={pt.date}
+                onMouseEnter={() => setHoverIdx(i)}
+                onClick={() => setHoverIdx(i)}
+                style={{ cursor: 'pointer' }}
+              >
+                <rect
+                  x={padL + i * step}
+                  y={padT}
+                  width={step}
+                  height={innerH}
+                  fill={isHover ? 'rgba(37, 99, 235, 0.06)' : 'transparent'}
+                />
+                {h2 > 0 && extraBarColor ? (
+                  <rect
+                    x={cx - barW / 2}
+                    y={y2}
+                    width={barW}
+                    height={Math.max(1.5, h2)}
+                    rx={2}
+                    fill={extraBarColor}
+                    opacity={isHover ? 1 : 0.78}
+                  />
+                ) : null}
+                {h1 > 0 ? (
+                  <rect
+                    x={cx - barW / 2}
+                    y={y1}
+                    width={barW}
+                    height={Math.max(1.5, h1)}
+                    rx={2}
+                    fill={barColor}
+                    opacity={isHover ? 1 : 0.85}
+                  />
+                ) : null}
+              </g>
+            );
+          })}
+
+          {linePath ? (
+            <path d={linePath} fill="none" stroke={lineColor} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+          ) : null}
+
+          {hoverIdx !== null && trends[hoverIdx] ? (
+            <circle
+              cx={padL + (hoverIdx + 0.5) * step}
+              cy={yOf(Number(trends[hoverIdx][lineKey] || 0))}
+              r={3.5}
+              fill="#ffffff"
+              stroke={lineColor}
+              strokeWidth={2}
+            />
+          ) : null}
+
+          {labelIndices.map((idx) => {
+            const pt = trends[idx];
+            if (!pt) return null;
+            const cx = padL + (idx + 0.5) * step;
+            return (
+              <text key={pt.date} x={cx} y={height - 5} textAnchor="middle" fontSize="9.5" fill="#94a3b8">
+                {pt.date.slice(5)}
+              </text>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+};
+
+const AdminStatsModal: React.FC<AdminStatsModalProps> = ({ open, onClose, onOpenModeration }) => {
+  const [rangeDays, setRangeDays] = useState<AdminStatsRangeDays>(30);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [data, setData] = useState<AdminStatsOverview | null>(null);
+
+  const loadStats = useCallback(async (days: AdminStatsRangeDays) => {
+    setLoading(true);
+    setError('');
+    try {
+      const next = await fetchAdminStats(days);
+      setData(next);
+    } catch (err: any) {
+      setError(err?.message || '统计数据加载失败，请重试');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadStats(rangeDays);
+  }, [open, rangeDays, loadStats]);
+
+  const handleExportCsv = () => {
+    if (!data) return;
+    downloadTextFile(
+      `transitcanvas-stats-${data.rangeDays}d-${data.generatedAt.slice(0, 10)}.csv`,
+      buildTrendsCsv(data),
+      'text/csv;charset=utf-8'
+    );
+    message.success('已导出每日趋势 CSV 报表');
+  };
+
+  const handleExportJson = () => {
+    if (!data) return;
+    downloadTextFile(
+      `transitcanvas-stats-${data.rangeDays}d-${data.generatedAt.slice(0, 10)}.json`,
+      JSON.stringify(data, null, 2),
+      'application/json;charset=utf-8'
+    );
+    message.success('已导出完整 JSON 快照');
+  };
+
+  const renderTierTag = (tier: string, foundingNumber: number | null) => {
+    if (tier === 'founding') {
+      return <Tag color="gold">Founding{foundingNumber ? ` #${foundingNumber}` : ''}</Tag>;
+    }
+    if (tier === 'pro') return <Tag color="blue">Pro 有效</Tag>;
+    if (tier === 'pro_expired') return <Tag color="default">Pro 已过期</Tag>;
+    return <Tag>Free</Tag>;
+  };
+
+  return (
+    <DraggableModal
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={980}
+      className="metro-admin-stats-modal"
+      destroyOnHidden={false}
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <BarChartOutlined style={{ color: '#2563eb' }} />
+          <span>管理员数据统计看板</span>
+        </span>
+      }
+    >
+      <div className="metro-as-root">
+        <div className="metro-as-toolbar">
+          <div className="metro-as-toolbar__meta">
+            <Tag color={data?.storageMode === 'postgres' ? 'green' : 'orange'}>
+              {data?.storageMode === 'postgres' ? 'PostgreSQL 实时聚合' : '本地 JSON 模式'}
+            </Tag>
+            {data ? (
+              <>
+                <span>
+                  模式：<code>{data.membership.mode}</code>
+                </span>
+                <span>
+                  阶段：<code>{data.membership.phase}</code>
+                </span>
+                <span>更新：{fmtShortTime(data.generatedAt)}</span>
+              </>
+            ) : null}
+          </div>
+
+          <div className="metro-as-toolbar__actions">
+            <ElasticCapsuleTabs<AdminStatsRangeDays>
+              size="sm"
+              ariaLabel="统计时间范围"
+              value={rangeDays}
+              onChange={(v) => setRangeDays(v)}
+              options={[
+                { value: 7, label: '近 7 天' },
+                { value: 30, label: '近 30 天' },
+                { value: 90, label: '近 90 天' }
+              ]}
+            />
+            <Button size="small" icon={<DownloadOutlined />} disabled={!data} onClick={handleExportCsv}>
+              CSV
+            </Button>
+            <Button size="small" icon={<DownloadOutlined />} disabled={!data} onClick={handleExportJson}>
+              JSON
+            </Button>
+            <Button size="small" type="primary" icon={<ReloadOutlined />} loading={loading} onClick={() => void loadStats(rangeDays)}>
+              刷新
+            </Button>
+          </div>
+        </div>
+
+        {error ? (
+          <Alert
+            type="error"
+            showIcon
+            message={error}
+            action={
+              <Button size="small" onClick={() => void loadStats(rangeDays)}>
+                重试
+              </Button>
+            }
+          />
+        ) : null}
+
+        {loading && !data ? (
+          <div className="metro-as-loading">
+            <Spin />
+            <span>正在聚合全站运营指标…</span>
+          </div>
+        ) : null}
+
+        {data ? (
+          <>
+            {data.gallery.pendingReview > 0 || data.gallery.unresolvedReports > 0 ? (
+              <div className="metro-as-alert">
+                <span className="metro-as-alert__text">
+                  <ExclamationCircleOutlined />
+                  <span>
+                    广场待处理：待审核作品 {data.gallery.pendingReview} 个 · 未处理举报 {data.gallery.unresolvedReports} 条
+                  </span>
+                </span>
+                {onOpenModeration ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    onClick={() => {
+                      onClose();
+                      onOpenModeration();
+                    }}
+                  >
+                    前往作品审核 →
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* 1. 六大核心 KPI 卡片 */}
+            <div className="metro-as-kpi-grid">
+              <div className="metro-as-kpi">
+                <div className="metro-as-kpi__top">
+                  <span className="metro-as-kpi__label">
+                    <TeamOutlined style={{ color: '#2563eb' }} /> 注册用户
+                  </span>
+                  <span className="metro-as-kpi__badge is-green">今日 +{data.users.newToday}</span>
+                </div>
+                <div className="metro-as-kpi__value">{fmtNum(data.users.total)}</div>
+                <div className="metro-as-kpi__sub">
+                  <span>
+                    已验证 {fmtNum(data.users.verified)}（{data.users.verifiedRate}%）
+                  </span>
+                  <span>近7天 +{data.users.new7d}</span>
+                  <span>近30天 +{data.users.new30d}</span>
+                </div>
+              </div>
+
+              <div className="metro-as-kpi">
+                <div className="metro-as-kpi__top">
+                  <span className="metro-as-kpi__label">
+                    <FireOutlined style={{ color: '#f97316' }} /> 活跃用户（DAU）
+                  </span>
+                  <span className="metro-as-kpi__badge">WAU {fmtNum(data.users.wau)}</span>
+                </div>
+                <div className="metro-as-kpi__value">{fmtNum(data.users.dau)}</div>
+                <div className="metro-as-kpi__sub">
+                  <span>MAU {fmtNum(data.users.mau)}</span>
+                  <span>建图用户 {fmtNum(data.users.usersWithMaps)}</span>
+                  <span>专业运营 {fmtNum(data.users.usersWithProOps)} 人</span>
+                </div>
+              </div>
+
+              <div className="metro-as-kpi">
+                <div className="metro-as-kpi__top">
+                  <span className="metro-as-kpi__label">
+                    <CrownOutlined style={{ color: '#d97706' }} /> 会员与买断结构
+                  </span>
+                  {data.membership.proExpiring7d > 0 ? (
+                    <span className="metro-as-kpi__badge is-amber">7日到期 {data.membership.proExpiring7d}</span>
+                  ) : (
+                    <span className="metro-as-kpi__badge">买断 {data.membership.tiers.founding}</span>
+                  )}
+                </div>
+                <div className="metro-as-kpi__value">
+                  {fmtNum(data.membership.tiers.proActive + data.membership.tiers.founding)}
+                </div>
+                <div className="metro-as-kpi__sub">
+                  <span>Free {fmtNum(data.membership.tiers.free)}</span>
+                  <span>有效 Pro {fmtNum(data.membership.tiers.proActive)}</span>
+                  <span>已过期 {fmtNum(data.membership.tiers.proExpired)}</span>
+                  <span>Founding {fmtNum(data.membership.tiers.founding)}</span>
+                </div>
+              </div>
+
+              <div className="metro-as-kpi">
+                <div className="metro-as-kpi__top">
+                  <span className="metro-as-kpi__label">
+                    <CloudOutlined style={{ color: '#0284c7' }} /> 云端地图资产
+                  </span>
+                  <span className="metro-as-kpi__badge">7日活跃 {fmtNum(data.content.mapsUpdated7d)}</span>
+                </div>
+                <div className="metro-as-kpi__value">{fmtNum(data.content.totalMaps)}</div>
+                <div className="metro-as-kpi__sub">
+                  <span>人均 {data.content.avgMapsPerCreator} 张</span>
+                  <span>{fmtNum(data.content.totalLines)} 线</span>
+                  <span>{fmtNum(data.content.totalStations)} 站</span>
+                  <span>Pro Ops {fmtNum(data.content.proOpsMaps)} 图</span>
+                </div>
+              </div>
+
+              <div className="metro-as-kpi">
+                <div className="metro-as-kpi__top">
+                  <span className="metro-as-kpi__label">
+                    <VideoCameraOutlined style={{ color: '#7c3aed' }} /> 导出视频（累计）
+                  </span>
+                  <span className="metro-as-kpi__badge is-green">今日 +{data.exports.today.video}</span>
+                </div>
+                <div className="metro-as-kpi__value">{fmtNum(data.exports.total.video)}</div>
+                <div className="metro-as-kpi__sub">
+                  <span>PNG {fmtNum(data.exports.total.png)}</span>
+                  <span>SVG {fmtNum(data.exports.total.svg)}</span>
+                  <span>导视图 {fmtNum(data.exports.total.signage)}</span>
+                  <span>.metro {fmtNum(data.exports.total.metroExport)}</span>
+                </div>
+              </div>
+
+              <div className="metro-as-kpi">
+                <div className="metro-as-kpi__top">
+                  <span className="metro-as-kpi__label">
+                    <ThunderboltOutlined style={{ color: '#10b981' }} /> 官方 AI（今日）
+                  </span>
+                  <span className="metro-as-kpi__badge">
+                    7日 {fmtNum(data.aiAndSecurity.last7dEdit + data.aiAndSecurity.last7dTranslate)}
+                  </span>
+                </div>
+                <div className="metro-as-kpi__value">
+                  {fmtNum(data.aiAndSecurity.todayEdit + data.aiAndSecurity.todayTranslate)}
+                </div>
+                <div className="metro-as-kpi__sub">
+                  <span>编辑 {data.aiAndSecurity.todayEdit} / 翻译 {data.aiAndSecurity.todayTranslate}</span>
+                  <span>BYOK 累计 {fmtNum(data.aiAndSecurity.byokEditTotal + data.aiAndSecurity.byokTranslateTotal)}</span>
+                  <span>广场 {data.gallery.userPublicWorks} 公开 · {data.gallery.totalForks} Fork</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. 双趋势图 */}
+            <div className="metro-as-charts-grid">
+              <MiniTrendChart
+                title={`用户增长与活跃趋势（近 ${data.rangeDays} 天）`}
+                trends={data.trends}
+                barKey="newUsers"
+                barLabel="新增注册"
+                barColor="#3b82f6"
+                lineKey="activeUsers"
+                lineLabel="活跃用户"
+                lineColor="#f97316"
+              />
+              <MiniTrendChart
+                title={`导出产出与官方 AI 趋势（近 ${data.rangeDays} 天）`}
+                trends={data.trends}
+                barKey="exportVideo"
+                barLabel="视频导出"
+                barColor="#7c3aed"
+                extraBarKey="exportPng"
+                extraBarLabel="PNG 导出"
+                extraBarColor="#38bdf8"
+                lineKey="aiOfficial"
+                lineLabel="官方 AI"
+                lineColor="#10b981"
+              />
+            </div>
+
+            {/* 3. 漏斗、分布与转化拆解 */}
+            <div className="metro-as-breakdown-grid">
+              {/* 漏斗 */}
+              <div className="metro-as-card">
+                <div className="metro-as-card__head">
+                  <h4 className="metro-as-card__title">用户核心转化漏斗</h4>
+                  <span className="metro-as-card__hint">全量累计</span>
+                </div>
+                <div className="metro-as-bars">
+                  {data.funnel.map((step) => {
+                    const base = Math.max(1, data.funnel[0]?.count || 1);
+                    const pct = Math.min(100, Math.round((step.count / base) * 100));
+                    return (
+                      <div key={step.key} className="metro-as-bar-row">
+                        <div className="metro-as-bar-row__meta">
+                          <span className="metro-as-bar-row__name">{step.label}</span>
+                          <span className="metro-as-bar-row__val">
+                            {fmtNum(step.count)}（{fmtPct(step.count, data.funnel[0]?.count || 0)}）
+                          </span>
+                        </div>
+                        <div className="metro-as-bar-track">
+                          <div className="metro-as-bar-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="metro-as-sub-divider" />
+                <div className="metro-as-sub-title">作品广场互动</div>
+                <div className="metro-as-pill-row">
+                  <span className="metro-as-mini-pill">
+                    公开 <strong>{data.gallery.publicWorks}</strong>（用户 {data.gallery.userPublicWorks}）
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    点赞 <strong>{fmtNum(data.gallery.totalLikes)}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    收藏 <strong>{fmtNum(data.gallery.totalSaves)}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    复制 Fork <strong>{fmtNum(data.gallery.totalForks)}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {/* 底图 / 终端 / 语言 / 视频编码 */}
+              <div className="metro-as-card">
+                <div className="metro-as-card__head">
+                  <h4 className="metro-as-card__title">底图与终端分布</h4>
+                  <span className="metro-as-card__hint">近 {data.rangeDays} 天活跃</span>
+                </div>
+                <div className="metro-as-sub-title">云端地图底图模式</div>
+                <div className="metro-as-bars">
+                  {[
+                    { name: '纯画布', val: data.content.baseMaps.plain },
+                    { name: '轻城市', val: data.content.baseMaps.lightCity },
+                    { name: '地理底图（OSM / 高德）', val: data.content.baseMaps.amap }
+                  ].map((item) => (
+                    <div key={item.name} className="metro-as-bar-row">
+                      <div className="metro-as-bar-row__meta">
+                        <span className="metro-as-bar-row__name">{item.name}</span>
+                        <span className="metro-as-bar-row__val">
+                          {fmtNum(item.val)}（{fmtPct(item.val, data.content.totalMaps)}）
+                        </span>
+                      </div>
+                      <div className="metro-as-bar-track">
+                        <div
+                          className="metro-as-bar-fill is-emerald"
+                          style={{ width: `${data.content.totalMaps ? Math.round((item.val / data.content.totalMaps) * 100) : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="metro-as-sub-divider" />
+                <div className="metro-as-sub-title">终端 / 会话 / 语言（上线埋点后累计）</div>
+                <div className="metro-as-pill-row">
+                  <span className="metro-as-mini-pill">
+                    桌面 Web <strong>{data.engagement.platforms.web_desktop}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    手机 Web <strong>{data.engagement.platforms.web_mobile}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    Windows <strong>{data.engagement.platforms.windows}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    Android <strong>{data.engagement.platforms.android}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    登录/游客 <strong>{data.engagement.sessions.signed_in}/{data.engagement.sessions.guest}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    中/英 <strong>{data.engagement.locales['zh-CN']}/{data.engagement.locales['en-US']}</strong>
+                  </span>
+                </div>
+
+                <div className="metro-as-sub-divider" />
+                <div className="metro-as-sub-title">视频导出编码细分</div>
+                <div className="metro-as-pill-row">
+                  <span className="metro-as-mini-pill">
+                    MP4 1080P <strong>{data.exports.videoBreakdown.mp4_1080p}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    MP4 720P <strong>{data.exports.videoBreakdown.mp4_720p}</strong>
+                  </span>
+                  <span className="metro-as-mini-pill">
+                    WebM <strong>{data.exports.videoBreakdown.webm_1080p + data.exports.videoBreakdown.webm_720p}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {/* 付费拦截热榜 & 邀请码核销 */}
+              <div className="metro-as-card">
+                <div className="metro-as-card__head">
+                  <h4 className="metro-as-card__title">付费拦截热榜 & 邀请码转化</h4>
+                  <span className="metro-as-card__hint">近 {data.rangeDays} 天</span>
+                </div>
+                <div className="metro-as-sub-title">触发升级弹窗次数（Paywall Hits）</div>
+                {data.engagement.paywallHits.length === 0 ? (
+                  <div className="metro-as-empty">近 {data.rangeDays} 天暂无付费墙触发记录</div>
+                ) : (
+                  <div className="metro-as-bars">
+                    {data.engagement.paywallHits.slice(0, 5).map((hit) => {
+                      const top = Math.max(1, data.engagement.paywallHits[0]?.count || 1);
+                      return (
+                        <div key={hit.reason} className="metro-as-bar-row">
+                          <div className="metro-as-bar-row__meta">
+                            <span className="metro-as-bar-row__name">{PAYWALL_LABELS[hit.reason] || hit.reason}</span>
+                            <span className="metro-as-bar-row__val">{fmtNum(hit.count)} 次</span>
+                          </div>
+                          <div className="metro-as-bar-track">
+                            <div
+                              className="metro-as-bar-fill is-amber"
+                              style={{ width: `${Math.round((hit.count / top) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="metro-as-sub-divider" />
+                <div className="metro-as-sub-title">
+                  邀请码 / 买断码核销（共 {data.membership.invites.totalCodes} 枚 · 核销 {data.membership.invites.totalRedemptions} 次）
+                </div>
+                {data.membership.invites.byKind.length === 0 ? (
+                  <div className="metro-as-empty">暂未发放邀请码</div>
+                ) : (
+                  <div className="metro-as-bars">
+                    {data.membership.invites.byKind.slice(0, 4).map((row) => (
+                      <div key={row.kind} className="metro-as-bar-row">
+                        <div className="metro-as-bar-row__meta">
+                          <span className="metro-as-bar-row__name">{INVITE_KIND_LABELS[row.kind] || row.kind}</span>
+                          <span className="metro-as-bar-row__val">
+                            {row.usedCount}/{row.maxUses}（{fmtPct(row.usedCount, row.maxUses)}）
+                          </span>
+                        </div>
+                        <div className="metro-as-bar-track">
+                          <div
+                            className="metro-as-bar-fill is-violet"
+                            style={{ width: `${row.maxUses ? Math.min(100, Math.round((row.usedCount / row.maxUses) * 100)) : 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 4. 最近注册用户速览 */}
+            <div className="metro-as-card">
+              <div className="metro-as-card__head">
+                <h4 className="metro-as-card__title">最近注册用户（最新 12 位）</h4>
+                <span className="metro-as-card__hint">邮箱已脱敏</span>
+              </div>
+              {data.recentUsers.length === 0 ? (
+                <div className="metro-as-empty">暂无注册用户</div>
+              ) : (
+                <div className="metro-as-table-wrap">
+                  <table className="metro-as-table">
+                    <thead>
+                      <tr>
+                        <th>昵称</th>
+                        <th>邮箱</th>
+                        <th>验证</th>
+                        <th>会员档位</th>
+                        <th>云端地图</th>
+                        <th>注册时间</th>
+                        <th>最后活跃</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.recentUsers.map((u) => (
+                        <tr key={u.id}>
+                          <td style={{ fontWeight: 600 }}>{u.username || '—'}</td>
+                          <td>{u.maskedEmail || '—'}</td>
+                          <td>
+                            {u.emailVerified ? (
+                              <Tag color="green">已验证</Tag>
+                            ) : (
+                              <Tag color="default">未验证</Tag>
+                            )}
+                          </td>
+                          <td>{renderTierTag(u.tier, u.foundingNumber)}</td>
+                          <td>{u.mapCount}</td>
+                          <td>{fmtShortTime(u.createdAt)}</td>
+                          <td>{fmtShortTime(u.lastActiveAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* 5. 风控与系统健康脚注 */}
+            <div className="metro-as-foot">
+              <span>
+                风控健康：当前封禁 IP <strong>{data.aiAndSecurity.activeBans}</strong> · 近 24h 限流触发{' '}
+                <strong>{data.aiAndSecurity.violations24h}</strong> 次 · 近 {data.rangeDays} 天专业运营进入{' '}
+                <strong>{data.engagement.proOpsOpensRange}</strong> 次
+              </span>
+              <span>
+                本机 .metro 导出 {fmtNum(data.exports.total.metroExport)} · 导入 {fmtNum(data.exports.total.metroImport)}
+              </span>
+            </div>
+          </>
+        ) : null}
+      </div>
+    </DraggableModal>
+  );
+};
+
+export default AdminStatsModal;

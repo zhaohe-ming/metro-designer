@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, Input, InputNumber, Select, Tag, message } from 'antd';
 import {
+  BarChartOutlined,
   CheckOutlined,
   CopyOutlined,
   CrownOutlined,
@@ -40,6 +41,7 @@ interface MembershipModalProps {
   language: 'zh-CN' | 'en-US';
   onClose: () => void;
   onMembershipChange: (next: MembershipSnapshot) => void;
+  onOpenAdminStats?: () => void;
 }
 
 const MembershipModal: React.FC<MembershipModalProps> = ({
@@ -49,7 +51,8 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
   gateReason,
   language,
   onClose,
-  onMembershipChange
+  onMembershipChange,
+  onOpenAdminStats
 }) => {
   const isEn = language === 'en-US';
   const [activeTab, setActiveTab] = useState<MembershipModalTab>(initialTab);
@@ -744,9 +747,25 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                   <code>EARLY_BIRD_END_AT={membership.earlyBirdEndAt ? membership.earlyBirdEndAt.slice(0, 10) : '未设置(早鸟中)'}</code>
                 </p>
               </div>
-              <Tag color={membership.adminOverrideTier || membership.adminOverridePhase ? 'gold' : 'green'}>
-                {membership.adminOverrideTier ? `模拟：${tierMeta.shortLabel}` : `真实：${realMeta.shortLabel}`}
-              </Tag>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Tag color={membership.adminOverrideTier || membership.adminOverridePhase ? 'gold' : 'green'}>
+                  {membership.adminOverrideTier ? `模拟：${tierMeta.shortLabel}` : `真实：${realMeta.shortLabel}`}
+                </Tag>
+                {onOpenAdminStats ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<BarChartOutlined />}
+                    onClick={() => {
+                      onClose();
+                      onOpenAdminStats();
+                    }}
+                  >
+                    数据统计看板
+                  </Button>
+                ) : null}
+              </div>
             </div>
 
             <div className="metro-mm-override-group">

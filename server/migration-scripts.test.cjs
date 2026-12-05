@@ -48,6 +48,7 @@ function makeMockPgPool(initialTables = {}) {
     if (table === 'invite_codes') return String(row.code);
     if (table === 'gallery_reactions') return `${row.work_id}:${row.user_id}:${row.kind}`;
     if (table === 'ai_daily_usage') return `${row.usage_date}:${row.kind}:${row.subject_key}`;
+    if (table === 'analytics_daily_events') return `${row.event_date}:${row.event_key}:${row.dimension}`;
     return String(row.id);
   }
 
@@ -192,7 +193,7 @@ test('migration manifest covers 100% of Postgres tables defined across server/',
   const manifestSorted = [...MIGRATION_ORDER].sort();
   assert.deepEqual(manifestSorted, serverTables);
   assert.deepEqual([...CRITICAL_TABLES, ...EPHEMERAL_TABLES].sort(), serverTables);
-  assert.equal(serverTables.length, 14);
+  assert.equal(serverTables.length, 15);
 });
 
 test('migration and verification both fail explicitly when an unknown table exists', async () => {
@@ -214,7 +215,7 @@ test('migration and verification both fail explicitly when an unknown table exis
   assert.ok(verifyRes.issues.some((msg) => msg.includes('surprise_ledger')));
 });
 
-test('full account recovery drill migrates and verifies all 14 tables idempotently', async () => {
+test('full account recovery drill migrates and verifies all 15 tables idempotently', async () => {
   const oldPool = makeMockPgPool({
     users: [{ id: 'u1', email: 'builder@example.com', email_verified: true, username: 'Builder', password_hash: 'h', token_version: 2 }],
     email_tokens: [{ id: 'et1', user_id: 'u1', type: 'verify', token_hash: 'th1' }],
@@ -229,18 +230,20 @@ test('full account recovery drill migrates and verifies all 14 tables idempotent
     gallery_origins: [{ map_id: 'm1', user_id: 'u1', origin: { workId: 'gw1' } }],
     rate_violations: [{ id: 'rv1', scope: 'login_fail', key: '1.2.3.4' }],
     bans: [{ id: 'b1', key: '9.9.9.9', reason: 'abuse' }],
-    ai_daily_usage: [{ usage_date: '2026-12-04', kind: 'edit', subject_key: 'u1', used_count: 3 }]
+    ai_daily_usage: [{ usage_date: '2026-12-04', kind: 'edit', subject_key: 'u1', used_count: 3 }],
+    analytics_daily_events: [{ event_date: '2026-12-05', event_key: 'export_video', dimension: 'mp4_1080p', event_count: 2 }]
   });
   const newPool = makeMockPgPool({});
 
   const firstRun = await runMigration(oldPool, newPool, { log: () => {} });
-  assert.equal(firstRun.summary.length, 14);
+  assert.equal(firstRun.summary.length, 15);
   assert.equal(newPool.tables.get('maps')[0].revision, 4);
   assert.equal(newPool.tables.get('users')[0].token_version, 2);
   assert.equal(newPool.tables.get('map_pro_ops').length, 1);
   assert.equal(newPool.tables.get('gallery_works').length, 1);
   assert.equal(newPool.tables.get('invite_redemptions').length, 1);
   assert.equal(newPool.tables.get('ai_daily_usage').length, 1);
+  assert.equal(newPool.tables.get('analytics_daily_events').length, 1);
 
   // Idempotent second run writes 0 duplicate rows
   const secondRun = await runMigration(oldPool, newPool, { log: () => {} });

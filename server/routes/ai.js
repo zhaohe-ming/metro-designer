@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 
 module.exports = function registerAiRoutes(app, ctx) {
-  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership, aiUsageStore, verifyLoginPayload } = ctx;
+  const { ai, aiLimiter, asyncHandler, clientKey, JWT_SECRET, membership, aiUsageStore, verifyLoginPayload, analytics } = ctx;
 
   // ── AI 接入（支持官方每日免费额度 + 持久化 + 单 IP 硬顶 + 用户本地自填 API Key 安全透传）──
   const AI_DAILY_EDIT_LIMIT = Math.max(1, Number(process.env.AI_DAILY_EDIT_LIMIT) || 20);
@@ -262,6 +262,8 @@ module.exports = function registerAiRoutes(app, ctx) {
     }
     if (!customConfig) {
       await consumeAiQuota('translate', quotaKey, ipKey);
+    } else if (analytics) {
+      analytics.recordEvent('ai_byok_use', 'translate').catch(() => {});
     }
     const choice = result.data?.choices?.[0]?.message?.content || '';
     // 防御性裁剪：模型偶尔会回带引号 / 多行的输出
@@ -912,6 +914,8 @@ module.exports = function registerAiRoutes(app, ctx) {
       const q = await getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit);
       res.setHeader('X-AI-Quota-Limit', String(q.limit));
       res.setHeader('X-AI-Quota-Remaining', String(q.remaining));
+    } else if (analytics) {
+      analytics.recordEvent('ai_byok_use', 'edit').catch(() => {});
     }
     const msg = result.data?.choices?.[0]?.message;
     const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
@@ -965,6 +969,8 @@ module.exports = function registerAiRoutes(app, ctx) {
     if (!prepared.customConfig) {
       await consumeAiQuota('edit', prepared.quotaKey, prepared.ipKey);
       quotaRemaining = (await getAiQuotaRemaining('edit', prepared.quotaKey, prepared.editLimit)).remaining;
+    } else if (analytics) {
+      analytics.recordEvent('ai_byok_use', 'edit').catch(() => {});
     }
     const { operations, skipped } = toolCallsToOperations(result.toolCalls, prepared.lineIds, prepared.stationIds);
     send({

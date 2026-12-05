@@ -16,10 +16,12 @@ const { buildPgSslConfig } = require('./lib/pgSsl');
 const { resolveGalleryAdmins } = require('./lib/galleryAccess');
 const { createMembershipService } = require('./lib/membership');
 const { createEmailSendGuard, createAiUsageStore } = require('./lib/abuseGuard');
+const { createAnalyticsService } = require('./lib/analytics');
 const registerAuthRoutes = require('./routes/auth');
 const registerAiRoutes = require('./routes/ai');
 const registerMapRoutes = require('./routes/maps');
 const registerMembershipRoutes = require('./routes/membership');
+const registerAnalyticsRoutes = require('./routes/analytics');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -229,6 +231,7 @@ async function auth(req, res, next) {
       return res.status(401).json({ code: 'SESSION_REVOKED', message: '登录会话已失效（可能已修改或重置密码），请重新登录' });
     }
     req.userId = payload.userId;
+    storage.touchUserLastActive(req.userId).catch(() => {});
     next();
   } catch (_e) {
     return res.status(401).json({ message: '登录已过期' });
@@ -246,6 +249,7 @@ function authUpgrade(req, res, next) {
       return res.status(401).json({ message: '令牌用途不匹配' });
     }
     req.userId = payload.userId;
+    storage.touchUserLastActive(req.userId).catch(() => {});
     next();
   } catch (_e) {
     return res.status(401).json({ message: '升级令牌已过期，请重新登录' });
@@ -407,6 +411,8 @@ const mapWriteLimiter = buildLimiter({
   max: 60,
   keyGenerator: (req) => req.userId || clientKey(req)
 });
+// 轻量聚合埋点上报频控：60 次 / 分钟 / IP，防止异常刷计数
+const analyticsLimiter = buildLimiter({ windowMs: 60 * 1000, max: 60 });
 const emailSendGuard = createEmailSendGuard();
 const aiUsageStore = createAiUsageStore({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb });
 
@@ -566,17 +572,6 @@ registerAuthRoutes(app, {
   membership
 });
 
-const aiService = registerAiRoutes(app, {
-  ai,
-  aiLimiter,
-  asyncHandler,
-  clientKey,
-  JWT_SECRET,
-  verifyLoginPayload,
-  membership,
-  aiUsageStore
-});
-
 const galleryService = require('./lib/galleryRoutes')(app, {
   auth,
   storage,
@@ -587,6 +582,27 @@ const galleryService = require('./lib/galleryRoutes')(app, {
   verifyLoginPayload,
   AMAP_WEB_SERVICE_KEY,
   membership
+});
+
+const analytics = createAnalyticsService({
+  pgPool,
+  ensurePgSchema,
+  readJsonDb,
+  writeJsonDb,
+  membership,
+  galleryStore: galleryService
+});
+
+const aiService = registerAiRoutes(app, {
+  ai,
+  aiLimiter,
+  asyncHandler,
+  clientKey,
+  JWT_SECRET,
+  verifyLoginPayload,
+  membership,
+  aiUsageStore,
+  analytics
 });
 
 registerMapRoutes(app, {
@@ -608,6 +624,14 @@ registerMembershipRoutes(app, {
   inviteLimiter,
   escalateViolation,
   clientKey
+});
+
+registerAnalyticsRoutes(app, {
+  auth,
+  asyncHandler,
+  membership,
+  analytics,
+  analyticsLimiter
 });
 
 app.use((error, req, res, _next) => {

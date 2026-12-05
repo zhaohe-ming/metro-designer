@@ -8,6 +8,7 @@ import { LineStyleSwatch } from './LineStyleSwatch';
 import { isAndroidClient, saveAndroidExport } from '../lib/androidClient';
 import { hasDesktopBridge, saveDesktopExport } from '../lib/desktopClient';
 import { sanitizeProjectFilename } from '../lib/projectFile';
+import { trackEvent } from '../lib/analyticsClient';
 import {
   buildLineSignageModel,
   buildLineSignageSvg,
@@ -134,6 +135,7 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
     try {
       const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
       await saveBlob(blob, makeFilename('svg'));
+      trackEvent('export_signage', 'svg');
     } catch (err: any) {
       message.error(err?.message || (isEn ? 'Failed to export SVG' : 'SVG 导出失败'));
     } finally {
@@ -147,6 +149,7 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
     try {
       const blob = await rasterizeSignageSvgToPngBlob(svgContent, exportWatermark ? 2 : 3);
       await saveBlob(blob, makeFilename('png'));
+      trackEvent('export_signage', 'png');
     } catch (err: any) {
       message.error(err?.message || (isEn ? 'Failed to export PNG' : 'PNG 导出失败'));
     } finally {

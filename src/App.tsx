@@ -18,7 +18,8 @@ import {
   AppstoreOutlined,
   MoreOutlined,
   PlaySquareOutlined,
-  CrownOutlined
+  CrownOutlined,
+  BarChartOutlined
 } from '@ant-design/icons';
 import {
   api,
@@ -124,6 +125,12 @@ import {
   getTierDisplayMeta,
   MembershipSnapshot
 } from './lib/membership';
+import {
+  detectClientPlatform,
+  inferPaywallReason,
+  trackEvent,
+  trackEvents
+} from './lib/analyticsClient';
 import './styles/membership.css';
 
 const ProWorkspace = React.lazy(() => import('./pro-ops/ProWorkspace'));
@@ -141,6 +148,7 @@ const LightCityPickerModal = React.lazy(() =>
 );
 const AboutPanel = React.lazy(() => import('./components/AboutPanel'));
 const MembershipModal = React.lazy(() => import('./components/MembershipModal'));
+const AdminStatsModal = React.lazy(() => import('./components/AdminStatsModal'));
 
 // 头像 dataURL 体积阈值：超过即认为是"需要压缩的大头像"。
 // 后端 PUT /api/me 给的硬上限是 200_000；这里取 60KB 作为"还能再瘦一点"的软阈值。
@@ -707,8 +715,13 @@ const App: React.FC = () => {
   const [membershipModalTab, setMembershipModalTab] = useState<MembershipModalTab>('plans');
   const [membershipGateReason, setMembershipGateReason] = useState<string | null>(null);
   const membershipModalMounted = useLazyMount(membershipModalOpen);
+  const [adminStatsOpen, setAdminStatsOpen] = useState(false);
+  const adminStatsMounted = useLazyMount(adminStatsOpen);
 
   const openMembershipModal = useCallback((reason?: string | null, tab: MembershipModalTab = 'plans') => {
+    if (reason) {
+      trackEvent('paywall_hit', inferPaywallReason(reason));
+    }
     setMembershipGateReason(reason || null);
     setMembershipModalTab(tab);
     setMembershipModalOpen(true);
@@ -732,6 +745,30 @@ const App: React.FC = () => {
   const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'pro'>('studio');
   const workspaceModeRef = useRef<'studio' | 'pro'>('studio');
   workspaceModeRef.current = workspaceMode;
+  useEffect(() => {
+    if (workspaceMode === 'pro') {
+      trackEvent('pro_ops_open', 'all');
+    }
+  }, [workspaceMode]);
+
+  // 每次浏览器会话仅静默上报 1 次匿名端类型/会话形态/语言统计（不含作品或隐私数据）
+  useEffect(() => {
+    if (authBooting) return;
+    const signedIn = Boolean(userProfile);
+    if (!signedIn && !previewMode && !localProject) return;
+    try {
+      const k = 'metro_analytics_boot_v1';
+      if (sessionStorage.getItem(k)) return;
+      sessionStorage.setItem(k, '1');
+    } catch {
+      /* ignore */
+    }
+    trackEvents([
+      { event: 'app_launch', dim: detectClientPlatform() },
+      { event: 'app_session', dim: signedIn ? 'signed_in' : 'guest' },
+      { event: 'app_locale', dim: language }
+    ]);
+  }, [authBooting, userProfile, previewMode, localProject, language]);
   const [proOps, setProOps] = useState<ProOpsDocument | null>(null);
   // 视频 HUD 的「里程」与专业运营共用一张区间里程表（手填 / 整线全长标定 / 车站经纬度 / 画布比例尺）
   const videoSectionMeters = useMemo(() => {
@@ -1941,6 +1978,7 @@ const App: React.FC = () => {
     try {
       const content = await file.text();
       openRawProjectContent(content, file.name, null);
+      trackEvent('import_metro', 'all');
     } catch (err: any) {
       message.error(err?.message || '读取本地文件失败');
     }
@@ -2021,6 +2059,7 @@ const App: React.FC = () => {
             ? '已保存最新修改到本机文件'
             : `已保存本机工程「${savedName}.metro」`
         );
+        trackEvent('export_metro', 'all');
         return true;
       } catch (err: any) {
         message.error(err?.message || '保存本机文件失败');
@@ -2037,6 +2076,7 @@ const App: React.FC = () => {
         if (saved) {
           clearDirty();
           message.success('工程文件已保存');
+          trackEvent('export_metro', 'all');
         }
         return saved;
       }
@@ -2051,6 +2091,7 @@ const App: React.FC = () => {
       setSaveMapVisible(false);
       clearDirty();
       message.success(`已导出工程文件「${filename}」`);
+      trackEvent('export_metro', 'all');
       return true;
     } catch (err: any) {
       message.error(err?.message || '导出工程文件失败');
@@ -2616,6 +2657,7 @@ const App: React.FC = () => {
       });
       const isMp4 = blob.type.startsWith('video/mp4');
       const extension = isMp4 ? 'mp4' : 'webm';
+      trackEvent('export_video', `${extension}_${effectiveRes}`);
       const fileTitle = config.title.replace(/[<>:"/\\|?*]/g, '_').trim() || 'metro-demo';
       const filename = `${fileTitle}-${Date.now()}.${extension}`;
       if (isAndroidClient) {
@@ -3311,6 +3353,7 @@ const App: React.FC = () => {
           scheduleKonvaStageRecovery(stageRef.current);
         }
       }
+      trackEvent('export_png', mapSettingsRef.current.baseMap.mode || 'plain');
     } catch (error: any) { message.error(error?.message || '图片保存失败，请重试'); }
   };
 
@@ -3353,6 +3396,7 @@ const App: React.FC = () => {
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         message.success('SVG 矢量图导出成功');
       }
+      trackEvent('export_svg', 'all');
     } catch (error: any) {
       message.error(error?.message || '导出 SVG 失败，请重试');
     }
@@ -3557,6 +3601,16 @@ const App: React.FC = () => {
                 ? 'Membership & Invites'
                 : '会员权益与邀请码',
             onClick: () => openMembershipModal(null, membership.isAdmin ? 'admin' : 'plans')
+          }
+        ]
+      : []),
+    ...(membership.isAdmin
+      ? [
+          {
+            key: 'admin-stats',
+            icon: <BarChartOutlined />,
+            label: language === 'en-US' ? 'Admin Analytics' : '数据统计看板',
+            onClick: () => setAdminStatsOpen(true)
           }
         ]
       : []),
@@ -4285,6 +4339,18 @@ const App: React.FC = () => {
                 setMembership(next);
                 setMembershipGateReason(null);
               }}
+              onOpenAdminStats={membership.isAdmin ? () => setAdminStatsOpen(true) : undefined}
+            />
+          </React.Suspense>
+        )}
+
+        {membership.isAdmin && adminStatsMounted && (
+          <React.Suspense fallback={null}>
+            <AdminStatsModal
+              open={adminStatsOpen}
+              language={language}
+              onClose={() => setAdminStatsOpen(false)}
+              onOpenModeration={() => navigatePublic('/gallery?view=admin')}
             />
           </React.Suspense>
         )}

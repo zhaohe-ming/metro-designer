@@ -140,6 +140,7 @@ module.exports = function registerGallery(app, ctx) {
     readOrigin(token){if(!token)return null;try{const data=jwt.verify(token,JWT_SECRET);if(data.purpose!=='gallery-fork'||!data.origin?.id)throw Error();return data.origin;}catch(e){throw fail('复制来源凭证已过期，请从作品页重新复制');}},
     recordOrigin:(mapId,userId,origin)=>origin?store.setOrigin(mapId,userId,origin):Promise.resolve(),
     copyOrigin:async(fromId,mapId,userId)=>{const ownedMap=await storage.getMap(userId,fromId);if(!ownedMap)return;const origin=await store.origin(fromId,userId);if(origin)await store.setOrigin(mapId,userId,origin);},
-    countUserPublicWorks
+    countUserPublicWorks,
+    ensureSchema:()=>store.ensureSchema()
   };
 };

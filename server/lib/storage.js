@@ -85,7 +85,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       passwordHash: row.password_hash,
       avatar: row.avatar || '',
       tokenVersion: normalizeRevision(row.token_version),
-      createdAt: toIsoDate(row.created_at)
+      createdAt: toIsoDate(row.created_at),
+      lastActiveAt: row.last_active_at ? toIsoDate(row.last_active_at) : null
     };
   }
 
@@ -153,6 +154,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ;
+        CREATE INDEX IF NOT EXISTS users_last_active_idx ON users(last_active_at DESC);
         -- phone 从必填变可选：新用户走纯邮箱注册，phone 留空字符串。
         ALTER TABLE users ALTER COLUMN phone DROP NOT NULL;
         ALTER TABLE users ALTER COLUMN phone SET DEFAULT '';
@@ -268,8 +271,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         await ensurePgSchema();
         const id = generateId();
         const { rows } = await pgPool.query(
-          `INSERT INTO users (id, phone, email, email_verified, username, password_hash, avatar, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, '', $7)
+          `INSERT INTO users (id, phone, email, email_verified, username, password_hash, avatar, created_at, last_active_at)
+           VALUES ($1, $2, $3, $4, $5, $6, '', $7, $7)
            RETURNING *`,
           [id, phone, normalizedEmail, emailVerified, username, passwordHash, now]
         );
@@ -286,7 +289,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         passwordHash,
         avatar: '',
         tokenVersion: 1,
-        createdAt: now
+        createdAt: now,
+        lastActiveAt: now
       };
       db.users.push(user);
       writeJsonDb(db);
@@ -1005,6 +1009,29 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       } catch (e) {
         console.error('[rate] createBan failed', e);
         return null;
+      }
+    },
+
+    async touchUserLastActive(userId, nowMs = Date.now()) {
+      if (!userId) return;
+      const key = String(userId);
+      const THROTTLE_MS = 15 * 60 * 1000;
+      const prev = this._lastActiveThrottle?.get(key) || 0;
+      if (nowMs - prev < THROTTLE_MS) return;
+      if (!this._lastActiveThrottle) this._lastActiveThrottle = new Map();
+      if (this._lastActiveThrottle.size > 5000) this._lastActiveThrottle.clear();
+      this._lastActiveThrottle.set(key, nowMs);
+      const iso = new Date(nowMs).toISOString();
+      if (pgPool) {
+        await ensurePgSchema();
+        await pgPool.query('UPDATE users SET last_active_at = $2 WHERE id = $1', [key, iso]);
+        return;
+      }
+      const db = readJsonDb();
+      const user = (db.users || []).find(item => String(item.id) === key);
+      if (user) {
+        user.lastActiveAt = iso;
+        writeJsonDb(db);
       }
     },
 
