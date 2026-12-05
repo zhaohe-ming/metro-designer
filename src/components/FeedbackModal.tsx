@@ -563,9 +563,8 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 </label>
                 <Input.TextArea
                   id="metro-fb-desc"
-                  rows={4}
+                  autoSize={{ minRows: 4, maxRows: 8 }}
                   maxLength={2000}
-                  showCount
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder={
@@ -796,7 +795,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                         ) : null}
                         <div className="metro-fb-admin-controls">
                           <Input.TextArea
-                            rows={2}
+                            autoSize={{ minRows: 2, maxRows: 6 }}
                             maxLength={1500}
                             value={draftReplyById[item.id] ?? item.adminReply ?? ''}
                             onChange={(e) =>

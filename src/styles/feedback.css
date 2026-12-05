@@ -2,6 +2,10 @@
   padding-top: 12px;
 }
 
+.metro-feedback-modal textarea.ant-input {
+  resize: none;
+}
+
 .metro-fb-root {
   display: flex;
   flex-direction: column;
