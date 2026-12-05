@@ -434,7 +434,7 @@ export const api = {
   getMapMeta: (id: string) => request<{ map: MapSummary }>(`/api/maps/${id}/meta`, {}, 'login'),
   getMap: (id: string) => request<{ map: FullMap }>(`/api/maps/${id}`, {}, 'login'),
   createMap: (payload: { gallerySourceToken?: string; sourcePrivateMapId?: string; clientDraftId?: string; name: string; lines: Line[]; stations: Station[]; sections: Section[]; mapSettings?: MapSettings; proOps?: ProOpsDocument | null }) =>
-    request<{ map: MapSummary }>('/api/maps', { method: 'POST', body: JSON.stringify(payload) }, 'login'),
+    request<{ map: MapSummary; deduplicated?: boolean }>('/api/maps', { method: 'POST', body: JSON.stringify(payload) }, 'login'),
   updateMap: (
     id: string,
     payload: {

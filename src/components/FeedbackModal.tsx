@@ -16,12 +16,15 @@ import { compressImageDataUrl } from '../utils/imageCompress';
 import {
   buildFeedbackDiagnostics,
   deleteAdminFeedback,
+  FEEDBACK_DIAGNOSTIC_KEYS,
   FeedbackCategory,
   FeedbackItem,
   FeedbackStatus,
   FeedbackStatusCounts,
   fetchAdminFeedback,
+  fetchAdminFeedbackScreenshot,
   fetchMyFeedback,
+  fetchMyFeedbackScreenshot,
   submitUserFeedback,
   updateAdminFeedback
 } from '../lib/feedbackClient';
@@ -33,15 +36,16 @@ export interface FeedbackModalProps {
   open: boolean;
   initialTab?: FeedbackModalTab;
   onClose: () => void;
+  onRequestRelogin?: () => void;
   language?: 'zh-CN' | 'en-US';
   isSignedIn: boolean;
   isAdmin: boolean;
-  userEmail?: string;
   workspaceMode?: 'studio' | 'pro';
   baseMapMode?: string;
 }
 
 const MAX_SCREENSHOT_CHARS = 350_000;
+const PAGE_SIZE = 20;
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return '—';
@@ -95,44 +99,51 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
   initialTab = 'submit',
   onClose,
+  onRequestRelogin,
   language = 'zh-CN',
   isSignedIn,
   isAdmin,
-  userEmail = '',
   workspaceMode = 'studio',
   baseMapMode = 'plain'
 }) => {
   const isEn = language === 'en-US';
   const [activeTab, setActiveTab] = useState<FeedbackModalTab>(initialTab);
 
-  // 提交表单状态
+  // 提交表单状态（不收集额外联系邮箱，正文与截图在鉴权过期时完整保留）
   const [category, setCategory] = useState<FeedbackCategory>('bug');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [contactEmail, setContactEmail] = useState(userEmail);
   const [screenshotDataUrl, setScreenshotDataUrl] = useState('');
   const [compressingShot, setCompressingShot] = useState(false);
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [submittedNotice, setSubmittedNotice] = useState(false);
+  const [submittedMode, setSubmittedMode] = useState<null | 'signed_in' | 'guest'>(null);
+  const [authExpiredPrompt, setAuthExpiredPrompt] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 我的反馈状态
+  // 我的反馈状态（分页）
   const [myItems, setMyItems] = useState<FeedbackItem[]>([]);
+  const [myTotal, setMyTotal] = useState(0);
+  const [myHasMore, setMyHasMore] = useState(false);
+  const [myNextOffset, setMyNextOffset] = useState<number | null>(null);
   const [myLoading, setMyLoading] = useState(false);
   const [myError, setMyError] = useState('');
 
-  // 管理员收件箱状态
+  // 管理员收件箱状态（分页）
   const [adminStatusFilter, setAdminStatusFilter] = useState<'all' | FeedbackStatus>('all');
   const [adminItems, setAdminItems] = useState<FeedbackItem[]>([]);
   const [adminCounts, setAdminCounts] = useState<FeedbackStatusCounts | null>(null);
+  const [adminHasMore, setAdminHasMore] = useState(false);
+  const [adminNextOffset, setAdminNextOffset] = useState<number | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [draftStatusById, setDraftStatusById] = useState<Record<string, FeedbackStatus>>({});
   const [draftReplyById, setDraftReplyById] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
 
-  // 大图预览弹窗
+  // 按需加载的截图缓存 + 大图预览弹窗
+  const [shotCache, setShotCache] = useState<Record<string, string>>({});
+  const [loadingShotId, setLoadingShotId] = useState<string | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   const diagnostics = useMemo(
@@ -140,68 +151,105 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
     [language, workspaceMode, baseMapMode]
   );
 
+  const previewDiagEntries = useMemo(
+    () =>
+      FEEDBACK_DIAGNOSTIC_KEYS.map((key) => [key, diagnostics[key]] as const).filter(
+        (pair): pair is readonly [typeof FEEDBACK_DIAGNOSTIC_KEYS[number], string] => Boolean(pair[1])
+      ),
+    [diagnostics]
+  );
+
   useEffect(() => {
     if (!open) return;
     if (initialTab === 'admin' && isAdmin) setActiveTab('admin');
     else if (initialTab === 'mine' && isSignedIn) setActiveTab('mine');
     else setActiveTab('submit');
-    setSubmittedNotice(false);
+    setSubmittedMode(null);
+    setAuthExpiredPrompt(false);
   }, [open, initialTab, isAdmin, isSignedIn]);
 
-  useEffect(() => {
-    if (userEmail && !contactEmail) {
-      setContactEmail(userEmail);
-    }
-  }, [userEmail, contactEmail]);
+  const loadMyFeedback = useCallback(
+    async (offset = 0, append = false) => {
+      if (!isSignedIn) return;
+      setMyLoading(true);
+      setMyError('');
+      try {
+        const res = await fetchMyFeedback({ limit: PAGE_SIZE, offset });
+        setMyItems((prev) => (append ? [...prev, ...res.items] : res.items));
+        setMyTotal(res.total);
+        setMyHasMore(res.hasMore);
+        setMyNextOffset(res.nextOffset);
+      } catch (err: any) {
+        setMyError(err?.message || (isEn ? 'Failed to load your feedback' : '加载反馈记录失败'));
+      } finally {
+        setMyLoading(false);
+      }
+    },
+    [isSignedIn, isEn]
+  );
 
-  const loadMyFeedback = useCallback(async () => {
-    if (!isSignedIn) return;
-    setMyLoading(true);
-    setMyError('');
-    try {
-      const items = await fetchMyFeedback();
-      setMyItems(items);
-    } catch (err: any) {
-      setMyError(err?.message || (isEn ? 'Failed to load your feedback' : '加载反馈记录失败'));
-    } finally {
-      setMyLoading(false);
-    }
-  }, [isSignedIn, isEn]);
-
-  const loadAdminFeedback = useCallback(async (statusFilter: 'all' | FeedbackStatus) => {
-    if (!isAdmin) return;
-    setAdminLoading(true);
-    setAdminError('');
-    try {
-      const res = await fetchAdminFeedback({ status: statusFilter });
-      setAdminItems(res.items);
-      setAdminCounts(res.counts);
-      setDraftStatusById((prev) => {
-        const next = { ...prev };
-        res.items.forEach((item) => {
-          next[item.id] = item.status;
+  const loadAdminFeedback = useCallback(
+    async (statusFilter: 'all' | FeedbackStatus, offset = 0, append = false) => {
+      if (!isAdmin) return;
+      setAdminLoading(true);
+      setAdminError('');
+      try {
+        const res = await fetchAdminFeedback({ status: statusFilter, limit: PAGE_SIZE, offset });
+        setAdminItems((prev) => (append ? [...prev, ...res.items] : res.items));
+        setAdminCounts(res.counts);
+        setAdminHasMore(res.hasMore);
+        setAdminNextOffset(res.nextOffset);
+        setDraftStatusById((prev) => {
+          const next = append ? { ...prev } : {};
+          res.items.forEach((item) => {
+            next[item.id] = prev[item.id] ?? item.status;
+          });
+          return next;
         });
-        return next;
-      });
-      setDraftReplyById((prev) => {
-        const next = { ...prev };
-        res.items.forEach((item) => {
-          if (next[item.id] === undefined) next[item.id] = item.adminReply || '';
+        setDraftReplyById((prev) => {
+          const next = append ? { ...prev } : {};
+          res.items.forEach((item) => {
+            next[item.id] = prev[item.id] ?? (item.adminReply || '');
+          });
+          return next;
         });
-        return next;
-      });
-    } catch (err: any) {
-      setAdminError(err?.message || (isEn ? 'Failed to load feedback inbox' : '加载管理员反馈收件箱失败'));
-    } finally {
-      setAdminLoading(false);
-    }
-  }, [isAdmin, isEn]);
+      } catch (err: any) {
+        setAdminError(err?.message || (isEn ? 'Failed to load feedback inbox' : '加载管理员反馈收件箱失败'));
+      } finally {
+        setAdminLoading(false);
+      }
+    },
+    [isAdmin, isEn]
+  );
 
   useEffect(() => {
     if (!open) return;
-    if (activeTab === 'mine' && isSignedIn) void loadMyFeedback();
-    if (activeTab === 'admin' && isAdmin) void loadAdminFeedback(adminStatusFilter);
+    if (activeTab === 'mine' && isSignedIn) void loadMyFeedback(0, false);
+    if (activeTab === 'admin' && isAdmin) void loadAdminFeedback(adminStatusFilter, 0, false);
   }, [open, activeTab, isSignedIn, isAdmin, adminStatusFilter, loadMyFeedback, loadAdminFeedback]);
+
+  const handleViewItemScreenshot = async (id: string, isAdminView: boolean) => {
+    if (shotCache[id]) {
+      setLightboxSrc(shotCache[id]);
+      return;
+    }
+    setLoadingShotId(id);
+    try {
+      const dataUrl = isAdminView
+        ? await fetchAdminFeedbackScreenshot(id)
+        : await fetchMyFeedbackScreenshot(id);
+      if (!dataUrl) {
+        message.info(isEn ? 'No screenshot available' : '该条反馈未包含截图');
+        return;
+      }
+      setShotCache((prev) => ({ ...prev, [id]: dataUrl }));
+      setLightboxSrc(dataUrl);
+    } catch (err: any) {
+      message.error(err?.message || (isEn ? 'Failed to load screenshot' : '加载截图失败'));
+    } finally {
+      setLoadingShotId(null);
+    }
+  };
 
   const categoryMeta: Record<FeedbackCategory, { label: string; sub: string; color: string; icon: React.ReactNode }> = {
     bug: {
@@ -279,7 +327,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (asGuest = false) => {
     const cleanTitle = title.trim();
     const cleanDesc = description.trim();
     if ([...cleanTitle].length < 2) {
@@ -291,24 +339,30 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
       return;
     }
     setSubmitting(true);
+    setAuthExpiredPrompt(false);
     try {
-      await submitUserFeedback({
+      const created = await submitUserFeedback({
         category,
         title: cleanTitle,
         description: cleanDesc,
-        contactEmail: contactEmail.trim() || undefined,
         screenshotDataUrl: screenshotDataUrl || undefined,
         includeDiagnostics,
-        diagnostics: includeDiagnostics ? diagnostics : undefined
+        diagnostics: includeDiagnostics ? diagnostics : undefined,
+        asGuest
       });
       setTitle('');
       setDescription('');
       setScreenshotDataUrl('');
-      setSubmittedNotice(true);
+      setSubmittedMode(created.userId ? 'signed_in' : 'guest');
       message.success(isEn ? 'Feedback submitted. Thank you!' : '反馈已收到，感谢你的支持！');
-      if (isSignedIn) void loadMyFeedback();
+      if (created.userId && isSignedIn) void loadMyFeedback(0, false);
     } catch (err: any) {
-      message.error(err?.message || (isEn ? 'Submission failed, please retry' : '提交失败，请稍后重试'));
+      if (err?.status === 401 || err?.code === 'FEEDBACK_AUTH_EXPIRED') {
+        // 完整保留已填写的正文与截图，绝不静默降级为游客
+        setAuthExpiredPrompt(true);
+      } else {
+        message.error(err?.message || (isEn ? 'Submission failed, please retry' : '提交失败，请稍后重试'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -326,7 +380,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
       setAdminItems((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
       setDraftReplyById((prev) => ({ ...prev, [updated.id]: updated.adminReply }));
       message.success(isEn ? 'Saved status and reply' : '已保存状态与回复');
-      void loadAdminFeedback(adminStatusFilter);
+      void loadAdminFeedback(adminStatusFilter, 0, false);
     } catch (err: any) {
       message.error(err?.message || (isEn ? 'Failed to update feedback' : '更新失败，请重试'));
     } finally {
@@ -339,7 +393,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
       await deleteAdminFeedback(id);
       setAdminItems((prev) => prev.filter((row) => row.id !== id));
       message.success(isEn ? 'Feedback deleted' : '已删除该条反馈');
-      void loadAdminFeedback(adminStatusFilter);
+      void loadAdminFeedback(adminStatusFilter, 0, false);
     } catch (err: any) {
       message.error(err?.message || (isEn ? 'Delete failed' : '删除失败'));
     }
@@ -352,7 +406,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
     if (isSignedIn) {
       list.push({
         value: 'mine',
-        label: isEn ? `My Feedback${myItems.length ? ` (${myItems.length})` : ''}` : `我的反馈${myItems.length ? ` (${myItems.length})` : ''}`
+        label: isEn ? `My Feedback${myTotal ? ` (${myTotal})` : ''}` : `我的反馈${myTotal ? ` (${myTotal})` : ''}`
       });
     }
     if (isAdmin) {
@@ -363,7 +417,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
       });
     }
     return list;
-  }, [isEn, isSignedIn, isAdmin, myItems.length, adminCounts?.pending]);
+  }, [isEn, isSignedIn, isAdmin, myTotal, adminCounts?.pending]);
 
   return (
     <>
@@ -392,7 +446,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 options={tabOptions}
               />
               {activeTab === 'mine' ? (
-                <Button size="small" icon={<ReloadOutlined />} loading={myLoading} onClick={() => void loadMyFeedback()}>
+                <Button size="small" icon={<ReloadOutlined />} loading={myLoading} onClick={() => void loadMyFeedback(0, false)}>
                   {isEn ? 'Refresh' : '刷新'}
                 </Button>
               ) : null}
@@ -401,7 +455,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   size="small"
                   icon={<ReloadOutlined />}
                   loading={adminLoading}
-                  onClick={() => void loadAdminFeedback(adminStatusFilter)}
+                  onClick={() => void loadAdminFeedback(adminStatusFilter, 0, false)}
                 >
                   {isEn ? 'Refresh' : '刷新'}
                 </Button>
@@ -412,25 +466,50 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
           {/* 1. 提交反馈 */}
           {activeTab === 'submit' ? (
             <div className="metro-fb-section">
-              {submittedNotice ? (
+              {authExpiredPrompt ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={isEn ? 'Your sign-in session has expired' : '登录会话已失效，内容与截图已为你保留'}
+                  description={
+                    isEn
+                      ? 'Sign in again to link this feedback to your account and receive replies in "My Feedback", or send it anonymously as a guest.'
+                      : '重新登录后提交可归属到你的账号并在「我的反馈」查看回复；你也可以直接以游客身份发送。'
+                  }
+                  action={
+                    <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                      {onRequestRelogin ? (
+                        <Button size="small" type="primary" onClick={onRequestRelogin}>
+                          {isEn ? 'Sign in again' : '重新登录'}
+                        </Button>
+                      ) : null}
+                      <Button size="small" loading={submitting} onClick={() => void handleSubmit(true)}>
+                        {isEn ? 'Send as guest' : '以游客身份发送'}
+                      </Button>
+                    </div>
+                  }
+                />
+              ) : null}
+
+              {submittedMode ? (
                 <Alert
                   type="success"
                   showIcon
                   message={isEn ? 'Thank you — your feedback has been recorded!' : '已收到你的反馈，我们会尽快查看并跟进！'}
                   description={
-                    isSignedIn
-                      ? (isEn ? 'You can track progress and replies anytime in "My Feedback".' : '你可以随时切换到「我的反馈」查看处理进度与回复。')
-                      : (isEn ? 'If you left an email, we can follow up when needed.' : '若你留下了联系邮箱，必要时我们会通过邮件与你沟通。')
+                    submittedMode === 'signed_in'
+                      ? (isEn ? 'You can track progress and replies anytime in "My Feedback".' : '你可以随时切换到「我的反馈」查看处理进度与开发者回复。')
+                      : (isEn ? 'Submitted as guest and delivered to the developer inbox.' : '已以游客身份提交并送达开发者收件箱。')
                   }
                   action={
-                    isSignedIn ? (
+                    submittedMode === 'signed_in' && isSignedIn ? (
                       <Button size="small" type="primary" onClick={() => setActiveTab('mine')}>
                         {isEn ? 'View My Feedback' : '查看我的反馈'}
                       </Button>
                     ) : undefined
                   }
                   closable
-                  onClose={() => setSubmittedNotice(false)}
+                  onClose={() => setSubmittedMode(null)}
                 />
               ) : null}
 
@@ -535,23 +614,6 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="metro-fb-label" htmlFor="metro-fb-email">
-                  {isEn ? 'Contact email (optional)' : '联系邮箱（可选）'}
-                </label>
-                <Input
-                  id="metro-fb-email"
-                  maxLength={120}
-                  value={contactEmail}
-                  onChange={(e) => setContactEmail(e.target.value)}
-                  placeholder={
-                    isEn
-                      ? 'Optional email if you want us to follow up'
-                      : '选填，方便在需要补充细节时联系你'
-                  }
-                />
-              </div>
-
               <div className="metro-fb-diag-box">
                 <Checkbox checked={includeDiagnostics} onChange={(e) => setIncludeDiagnostics(e.target.checked)}>
                   {isEn
@@ -560,14 +622,13 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 </Checkbox>
                 {includeDiagnostics ? (
                   <details className="metro-fb-diag-details">
-                    <summary>{isEn ? 'Preview attached fields' : '展开查看将附带的诊断字段'}</summary>
+                    <summary>{isEn ? 'Preview all attached fields' : '展开查看将附带的全部诊断字段'}</summary>
                     <div className="metro-fb-diag-grid">
-                      <span className="metro-fb-diag-pill">platform: {diagnostics.platform}</span>
-                      <span className="metro-fb-diag-pill">version: {diagnostics.appVersion}</span>
-                      <span className="metro-fb-diag-pill">locale: {diagnostics.locale}</span>
-                      {diagnostics.viewport ? <span className="metro-fb-diag-pill">viewport: {diagnostics.viewport}</span> : null}
-                      <span className="metro-fb-diag-pill">mode: {diagnostics.workspaceMode}</span>
-                      <span className="metro-fb-diag-pill">basemap: {diagnostics.baseMapMode}</span>
+                      {previewDiagEntries.map(([k, v]) => (
+                        <span key={k} className="metro-fb-diag-pill">
+                          {k}: {v}
+                        </span>
+                      ))}
                     </div>
                   </details>
                 ) : null}
@@ -581,7 +642,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   type="primary"
                   icon={<SendOutlined />}
                   loading={submitting}
-                  onClick={() => void handleSubmit()}
+                  onClick={() => void handleSubmit(false)}
                 >
                   {isEn ? 'Submit Feedback' : '提交反馈'}
                 </Button>
@@ -619,13 +680,17 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                           <span>{formatDateTime(item.createdAt)}</span>
                         </div>
                         <p className="metro-fb-card__desc">{item.description}</p>
-                        {item.screenshotDataUrl ? (
-                          <img
-                            className="metro-fb-card__shot"
-                            src={item.screenshotDataUrl}
-                            alt={isEn ? 'Attached screenshot' : '附带截图'}
-                            onClick={() => setLightboxSrc(item.screenshotDataUrl)}
-                          />
+                        {item.hasScreenshot ? (
+                          <div>
+                            <Button
+                              size="small"
+                              icon={<PictureOutlined />}
+                              loading={loadingShotId === item.id}
+                              onClick={() => void handleViewItemScreenshot(item.id, false)}
+                            >
+                              {isEn ? 'View screenshot' : '查看附带截图'}
+                            </Button>
+                          </div>
                         ) : null}
                         {item.adminReply ? (
                           <div className="metro-fb-reply-box">
@@ -639,6 +704,13 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                       </div>
                     );
                   })}
+                  {myHasMore && myNextOffset !== null ? (
+                    <div style={{ textAlign: 'center', padding: '6px 0' }}>
+                      <Button size="small" loading={myLoading} onClick={() => void loadMyFeedback(myNextOffset, true)}>
+                        {isEn ? 'Load more' : '加载更多'}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -696,18 +768,22 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                           </div>
                         </div>
                         <div className="metro-fb-card__meta">
+                          <span>编号：{item.id}</span>
                           <span>提交人：{item.username || '游客'}</span>
-                          {item.contactEmail ? <span>邮箱：{item.contactEmail}</span> : null}
                           <span>时间：{formatDateTime(item.createdAt)}</span>
                         </div>
                         <p className="metro-fb-card__desc">{item.description}</p>
-                        {item.screenshotDataUrl ? (
-                          <img
-                            className="metro-fb-card__shot"
-                            src={item.screenshotDataUrl}
-                            alt="用户截图"
-                            onClick={() => setLightboxSrc(item.screenshotDataUrl)}
-                          />
+                        {item.hasScreenshot ? (
+                          <div>
+                            <Button
+                              size="small"
+                              icon={<PictureOutlined />}
+                              loading={loadingShotId === item.id}
+                              onClick={() => void handleViewItemScreenshot(item.id, true)}
+                            >
+                              查看用户截图
+                            </Button>
+                          </div>
                         ) : null}
                         {diagEntries.length > 0 ? (
                           <div className="metro-fb-diag-grid">
@@ -726,7 +802,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                             onChange={(e) =>
                               setDraftReplyById((prev) => ({ ...prev, [item.id]: e.target.value }))
                             }
-                            placeholder="写一段站内回复给提交用户（用户可在「我的反馈」看到）…"
+                            placeholder="写一段站内回复给提交用户（登录用户可在「我的反馈」看到）…"
                           />
                           <div className="metro-fb-admin-row">
                             <Select<FeedbackStatus>
@@ -769,6 +845,17 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
                       </div>
                     );
                   })}
+                  {adminHasMore && adminNextOffset !== null ? (
+                    <div style={{ textAlign: 'center', padding: '6px 0' }}>
+                      <Button
+                        size="small"
+                        loading={adminLoading}
+                        onClick={() => void loadAdminFeedback(adminStatusFilter, adminNextOffset, true)}
+                      >
+                        加载更多反馈
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>

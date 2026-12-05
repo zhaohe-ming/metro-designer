@@ -8,26 +8,29 @@ const API_BASE_URL = (process.env.REACT_APP_API_BASE_URL || '').replace(/\/$/, '
 export type FeedbackCategory = 'bug' | 'feature' | 'experience' | 'other';
 export type FeedbackStatus = 'open' | 'in_progress' | 'resolved' | 'adopted' | 'closed';
 
-export interface FeedbackDiagnostics {
-  platform?: string;
-  appVersion?: string;
-  locale?: string;
-  viewport?: string;
-  workspaceMode?: string;
-  baseMapMode?: string;
-  pagePath?: string;
-  userAgent?: string;
-}
+/**
+ * 前端预览、请求载荷、后端白名单及隐私说明共享同一份 6 项基础环境诊断字段清单。
+ */
+export const FEEDBACK_DIAGNOSTIC_KEYS = [
+  'platform',
+  'appVersion',
+  'locale',
+  'viewport',
+  'workspaceMode',
+  'baseMapMode'
+] as const;
+
+export type FeedbackDiagnosticKey = (typeof FEEDBACK_DIAGNOSTIC_KEYS)[number];
+export type FeedbackDiagnostics = Partial<Record<FeedbackDiagnosticKey, string>>;
 
 export interface FeedbackItem {
   id: string;
   userId: string | null;
   username: string;
-  contactEmail: string;
   category: FeedbackCategory;
   title: string;
   description: string;
-  screenshotDataUrl: string;
+  hasScreenshot: boolean;
   diagnostics: FeedbackDiagnostics;
   status: FeedbackStatus;
   adminReply: string;
@@ -44,6 +47,17 @@ export interface FeedbackStatusCounts {
   adopted: number;
   closed: number;
   pending: number;
+}
+
+export interface PaginatedFeedbackResponse {
+  items: FeedbackItem[];
+  total: number;
+  hasMore: boolean;
+  nextOffset: number | null;
+}
+
+export interface PaginatedAdminFeedbackResponse extends PaginatedFeedbackResponse {
+  counts: FeedbackStatusCounts;
 }
 
 export function buildFeedbackDiagnostics(params: {
@@ -68,23 +82,23 @@ export function buildFeedbackDiagnostics(params: {
       ? `${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio || 1}x`
       : '';
 
-  const pagePath = typeof window !== 'undefined' ? window.location.pathname : '/';
-  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 180) : '';
-
-  return {
+  const out: FeedbackDiagnostics = {
     platform,
     appVersion,
     locale: params.language,
-    viewport,
     workspaceMode: params.workspaceMode || 'studio',
-    baseMapMode: params.baseMapMode || 'plain',
-    pagePath,
-    userAgent
+    baseMapMode: params.baseMapMode || 'plain'
   };
+  if (viewport) out.viewport = viewport;
+  return out;
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  opts: { omitAuth?: boolean } = {}
+): Promise<T> {
+  const token = opts.omitAuth ? null : getStoredToken();
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined)
   };
@@ -113,36 +127,69 @@ export async function submitUserFeedback(payload: {
   category: FeedbackCategory;
   title: string;
   description: string;
-  contactEmail?: string;
   screenshotDataUrl?: string;
   includeDiagnostics: boolean;
   diagnostics?: FeedbackDiagnostics;
+  asGuest?: boolean;
 }): Promise<FeedbackItem> {
-  const res = await requestJson<{ feedback: FeedbackItem }>('/api/feedback', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
+  const { asGuest, ...body } = payload;
+  const res = await requestJson<{ feedback: FeedbackItem }>(
+    '/api/feedback',
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    },
+    { omitAuth: Boolean(asGuest) }
+  );
   return res.feedback;
 }
 
-export async function fetchMyFeedback(): Promise<FeedbackItem[]> {
-  const res = await requestJson<{ items: FeedbackItem[] }>('/api/feedback/mine', {
-    method: 'GET'
-  });
-  return Array.isArray(res.items) ? res.items : [];
+export async function fetchMyFeedback(params: {
+  limit?: number;
+  offset?: number;
+} = {}): Promise<PaginatedFeedbackResponse> {
+  const qs = new URLSearchParams();
+  if (params.limit) qs.set('limit', String(params.limit));
+  if (params.offset) qs.set('offset', String(params.offset));
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await requestJson<PaginatedFeedbackResponse>(`/api/feedback/mine${query}`, { method: 'GET' });
+  return {
+    items: Array.isArray(res.items) ? res.items : [],
+    total: Number(res.total || 0),
+    hasMore: Boolean(res.hasMore),
+    nextOffset: typeof res.nextOffset === 'number' ? res.nextOffset : null
+  };
+}
+
+export async function fetchMyFeedbackScreenshot(id: string): Promise<string> {
+  const res = await requestJson<{ screenshotDataUrl: string }>(
+    `/api/feedback/${encodeURIComponent(id)}/screenshot`,
+    { method: 'GET' }
+  );
+  return res.screenshotDataUrl || '';
 }
 
 export async function fetchAdminFeedback(params: {
   status?: 'all' | FeedbackStatus;
   category?: 'all' | FeedbackCategory;
-} = {}): Promise<{ items: FeedbackItem[]; counts: FeedbackStatusCounts }> {
+  limit?: number;
+  offset?: number;
+} = {}): Promise<PaginatedAdminFeedbackResponse> {
   const qs = new URLSearchParams();
   if (params.status && params.status !== 'all') qs.set('status', params.status);
   if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.limit) qs.set('limit', String(params.limit));
+  if (params.offset) qs.set('offset', String(params.offset));
   const query = qs.toString() ? `?${qs.toString()}` : '';
-  return requestJson<{ items: FeedbackItem[]; counts: FeedbackStatusCounts }>(`/api/admin/feedback${query}`, {
-    method: 'GET'
-  });
+  return requestJson<PaginatedAdminFeedbackResponse>(`/api/admin/feedback${query}`, { method: 'GET' });
+}
+
+export async function fetchAdminFeedbackScreenshot(id: string): Promise<string> {
+  const res = await requestJson<{ screenshotDataUrl: string }>(
+    `/api/admin/feedback/${encodeURIComponent(id)}/screenshot`,
+    { method: 'GET' }
+  );
+  return res.screenshotDataUrl || '';
 }
 
 export async function updateAdminFeedback(

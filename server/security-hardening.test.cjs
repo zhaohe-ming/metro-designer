@@ -476,3 +476,119 @@ test('AI custom endpoint pins outbound HTTPS connection to validated IP while pr
   assert.equal(redirRes.ok, false);
   assert.equal(redirRes.reason, 'redirect_blocked');
 });
+
+test('AI chatCompletion and chatCompletionStream enforce response byte limits and abort oversized payloads', async () => {
+  const { PassThrough } = require('node:stream');
+  const lookupPublic = async () => [{ address: '93.184.216.34', family: 4 }];
+  const customConfig = {
+    apiKey: 'sk-custom-valid-key-123456',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o-mini'
+  };
+
+  // 1) Non-streaming pinnedHttpsRequest aborts when body exceeds maxResponseBytes
+  let destroyedOnOversize = false;
+  const oversizeHttps = (_opts, onRes) => {
+    const reqStream = new PassThrough();
+    reqStream.end = () => {
+      const resStream = new PassThrough();
+      resStream.statusCode = 200;
+      resStream.headers = { 'content-type': 'application/json' };
+      const origDestroy = resStream.destroy.bind(resStream);
+      resStream.destroy = (...args) => {
+        destroyedOnOversize = true;
+        return origDestroy(...args);
+      };
+      onRes(resStream);
+      resStream.write(JSON.stringify({ choices: [{ message: { content: 'A'.repeat(2048) } }] }));
+      resStream.end();
+    };
+    return reqStream;
+  };
+  const nonStreamTooBig = await ai.chatCompletion({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig,
+    maxResponseBytes: 512,
+    lookupImpl: lookupPublic,
+    httpsRequestImpl: oversizeHttps
+  });
+  assert.equal(nonStreamTooBig.ok, false);
+  assert.equal(nonStreamTooBig.reason, 'response_too_large');
+  assert.equal(destroyedOnOversize, true);
+
+  // 2) Streaming aborts when a single unterminated SSE line exceeds maxLineBytes (fetch Web stream)
+  const makeStreamFetch = (chunks) => async () => {
+    const enc = new TextEncoder();
+    let idx = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (idx >= chunks.length) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(enc.encode(chunks[idx++]));
+      }
+    });
+    return {
+      ok: true,
+      status: 200,
+      headers: new Map([['content-type', 'text/event-stream']]),
+      body
+    };
+  };
+
+  const singleLineTooBig = await ai.chatCompletionStream({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig,
+    maxLineBytes: 128,
+    maxStreamBytes: 4096,
+    lookupImpl: lookupPublic,
+    fetchImpl: makeStreamFetch(['data: ' + 'X'.repeat(300)]) // no newline!
+  });
+  assert.equal(singleLineTooBig.ok, false);
+  assert.equal(singleLineTooBig.reason, 'response_too_large');
+
+  // 3) Streaming aborts when cumulative SSE bytes exceed maxStreamBytes across valid small lines
+  const smallLine = 'data: {"choices":[{"delta":{"content":"hello world"}}]}\n\n';
+  const totalStreamTooBig = await ai.chatCompletionStream({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig,
+    maxLineBytes: 256,
+    maxStreamBytes: 200,
+    lookupImpl: lookupPublic,
+    fetchImpl: makeStreamFetch([smallLine, smallLine, smallLine, smallLine, smallLine])
+  });
+  assert.equal(totalStreamTooBig.ok, false);
+  assert.equal(totalStreamTooBig.reason, 'response_too_large');
+
+  // 4) Streaming via pinnedHttpsRequest also aborts cleanly on oversized stream without ERR_INVALID_STATE
+  let streamDestroyed = false;
+  const oversizeStreamHttps = (_opts, onRes) => {
+    const reqStream = new PassThrough();
+    reqStream.end = () => {
+      const resStream = new PassThrough();
+      resStream.statusCode = 200;
+      resStream.headers = { 'content-type': 'text/event-stream' };
+      const origDestroy = resStream.destroy.bind(resStream);
+      resStream.destroy = (...args) => {
+        streamDestroyed = true;
+        return origDestroy(...args);
+      };
+      onRes(resStream);
+      resStream.write('data: ' + 'Y'.repeat(512));
+      resStream.end();
+    };
+    return reqStream;
+  };
+  const pinnedStreamTooBig = await ai.chatCompletionStream({
+    messages: [{ role: 'user', content: 'hi' }],
+    customConfig,
+    maxLineBytes: 128,
+    maxStreamBytes: 4096,
+    lookupImpl: lookupPublic,
+    httpsRequestImpl: oversizeStreamHttps
+  });
+  assert.equal(pinnedStreamTooBig.ok, false);
+  assert.equal(pinnedStreamTooBig.reason, 'response_too_large');
+  assert.equal(streamDestroyed, true);
+});

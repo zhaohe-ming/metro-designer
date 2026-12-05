@@ -820,10 +820,14 @@ function createAnalyticsService({
     let last30dEdit = 0;
     let last30dTranslate = 0;
     const aiOfficialByDay = new Map();
+    let aiHistoryStartDate = null;
 
     for (const [dk, cnt] of officialAiByDateKind.entries()) {
       if (cnt <= 0) continue;
       const [usageDate, kind] = dk.split('|');
+      if (usageDate && (!aiHistoryStartDate || usageDate < aiHistoryStartDate)) {
+        aiHistoryStartDate = usageDate;
+      }
       aiOfficialByDay.set(usageDate, (aiOfficialByDay.get(usageDate) || 0) + cnt);
       if (kind === 'translate') {
         if (usageDate === todayKey) todayTranslate += cnt;
@@ -836,10 +840,11 @@ function createAnalyticsService({
       }
     }
 
-    // 7. 趋势数组（历史按日活跃仅在有历史留存的日期输出真实去重人数，早于开始记录日返回 null 表示暂无历史数据）
+    // 7. 趋势数组（历史按日活跃与官方 AI 用量均在早于开始记录日时返回 null 表示暂无历史数据，避免误读为 0）
     const trends = dateKeys.map((date) => {
       const dEv = evAgg.perDay.get(date) || { exportVideo: 0, exportPng: 0, exportSvg: 0, aiByok: 0, paywallHits: 0 };
       const hasActiveHistory = Boolean(activeHistoryStartDate && date >= activeHistoryStartDate);
+      const hasAiHistory = Boolean(aiHistoryStartDate && date >= aiHistoryStartDate);
       return {
         date,
         newUsers: newUsersByDay.get(date) || 0,
@@ -848,7 +853,7 @@ function createAnalyticsService({
         exportVideo: dEv.exportVideo,
         exportPng: dEv.exportPng,
         exportSvg: dEv.exportSvg,
-        aiOfficial: aiOfficialByDay.get(date) || 0,
+        aiOfficial: hasAiHistory ? (aiOfficialByDay.get(date) || 0) : null,
         aiByok: dEv.aiByok,
         paywallHits: dEv.paywallHits
       };
@@ -898,6 +903,7 @@ function createAnalyticsService({
       rangeDays,
       storageMode: pgPool ? 'postgres' : 'json',
       activeHistoryStartDate,
+      aiHistoryStartDate,
       users: {
         total: users.length,
         verified,

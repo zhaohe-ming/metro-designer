@@ -35,7 +35,11 @@ module.exports = function registerMapRoutes(app, ctx) {
     if (clientDraftId && typeof storage.findMapByClientDraftId === 'function') {
       const existingDraftMap = await storage.findMapByClientDraftId(req.userId, clientDraftId);
       if (existingDraftMap) {
-        return res.json({ map: existingDraftMap, deduplicated: true });
+        const meta =
+          typeof storage.getMapMeta === 'function'
+            ? (await storage.getMapMeta(req.userId, existingDraftMap.id)) || existingDraftMap
+            : existingDraftMap;
+        return res.json({ map: meta, deduplicated: true });
       }
     }
     const existingMaps = await storage.listMaps(req.userId);
@@ -68,7 +72,7 @@ module.exports = function registerMapRoutes(app, ctx) {
       typeof req.body.sourcePrivateMapId === 'string' && proOps === undefined
         ? req.body.sourcePrivateMapId
         : undefined;
-    const map = await storage.createMap(req.userId, {
+    const createdResult = await storage.createMap(req.userId, {
       name,
       lines,
       stations,
@@ -78,11 +82,15 @@ module.exports = function registerMapRoutes(app, ctx) {
       proOps,
       copyProOpsFromMapId
     });
-    await galleryService.recordOrigin(map.id, req.userId, origin);
-    if (typeof req.body.sourcePrivateMapId === 'string') {
-      await galleryService.copyOrigin(req.body.sourcePrivateMapId, map.id, req.userId);
+    const deduplicated = Boolean(createdResult?.deduplicated);
+    const { deduplicated: _omitDedupe, ...map } = createdResult || {};
+    if (!deduplicated) {
+      await galleryService.recordOrigin(map.id, req.userId, origin);
+      if (typeof req.body.sourcePrivateMapId === 'string') {
+        await galleryService.copyOrigin(req.body.sourcePrivateMapId, map.id, req.userId);
+      }
     }
-    res.json({ map });
+    res.json(deduplicated ? { map, deduplicated: true } : { map });
   }));
 
   app.put('/api/maps/:id', auth, useWriteLimiter, asyncHandler(async (req, res) => {

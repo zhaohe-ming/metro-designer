@@ -307,7 +307,11 @@ test('historical daily active users are never overwritten by later logins, dates
   assert.equal(byDateAfter.get('2026-12-04').activeUsers, 1);
   assert.equal(byDateAfter.get('2026-12-05').activeUsers, 1);
 
-  // 5) 30-day official AI trend retains Nov 15 count even though ai_daily_usage is empty
+  // 5) 30-day official AI trend retains Nov 15 count even though ai_daily_usage is empty,
+  // and dates earlier than aiHistoryStartDate are marked null (not falsely shown as 0).
+  assert.equal(afterDec5.aiHistoryStartDate, '2026-11-15');
+  assert.equal(byDateAfter.get('2026-11-14').aiOfficial, null);
   assert.equal(byDateAfter.get('2026-11-15').aiOfficial, 5);
+  assert.equal(byDateAfter.get('2026-11-16').aiOfficial, 0);
   assert.equal(afterDec5.aiAndSecurity.last30dEdit, 5);
 });

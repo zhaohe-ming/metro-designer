@@ -280,8 +280,31 @@ test('full account recovery drill migrates and verifies all 17 tables idempotent
   assert.equal(entDrifted.ok, false);
   assert.ok(entDrifted.issues.some((msg) => msg.includes('user_entitlements') && msg.includes('同键异值')));
 
-  // Restore entitlements, dropping map_pro_ops row in target must cause verification to FAIL
+  // Restore entitlements, test same-PK drift in gallery_works, invite_codes, and user_feedback -> ALL MUST FAIL
   newPool.tables.set('user_entitlements', [origTargetEnt]);
+
+  const origTargetWork = { ...newPool.tables.get('gallery_works')[0] };
+  newPool.tables.set('gallery_works', [{ ...origTargetWork, version: 99 }]);
+  const workDrifted = await runVerification(newPool, oldPool, { log: () => {} });
+  assert.equal(workDrifted.ok, false);
+  assert.ok(workDrifted.issues.some((msg) => msg.includes('gallery_works') && msg.includes('同键异值')));
+  newPool.tables.set('gallery_works', [origTargetWork]);
+
+  const origTargetCode = { ...newPool.tables.get('invite_codes')[0] };
+  newPool.tables.set('invite_codes', [{ ...origTargetCode, used_count: 0 }]);
+  const codeDrifted = await runVerification(newPool, oldPool, { log: () => {} });
+  assert.equal(codeDrifted.ok, false);
+  assert.ok(codeDrifted.issues.some((msg) => msg.includes('invite_codes') && msg.includes('同键异值')));
+  newPool.tables.set('invite_codes', [origTargetCode]);
+
+  const origTargetFb = { ...newPool.tables.get('user_feedback')[0] };
+  newPool.tables.set('user_feedback', [{ ...origTargetFb, status: 'closed', admin_reply: 'stale' }]);
+  const fbDrifted = await runVerification(newPool, oldPool, { log: () => {} });
+  assert.equal(fbDrifted.ok, false);
+  assert.ok(fbDrifted.issues.some((msg) => msg.includes('user_feedback') && msg.includes('同键异值')));
+  newPool.tables.set('user_feedback', [origTargetFb]);
+
+  // Dropping map_pro_ops row in target must cause verification to FAIL
   newPool.tables.set('map_pro_ops', []);
   const broken = await runVerification(newPool, oldPool, { log: () => {} });
   assert.equal(broken.ok, false);

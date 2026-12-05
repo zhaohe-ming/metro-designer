@@ -117,6 +117,8 @@ import {
   hydrateCloudProOpsForBackup,
   inspectMetroProjectLimits,
   ProOpsLoadStatus,
+  reconcileDeduplicatedDraftCreate,
+  resolvePostCreateProOpsLoadedMapId,
   resolveProOpsLoadGate,
   shouldClearDirtyAfterLocalSave
 } from './lib/projectLifecycle';
@@ -1662,7 +1664,7 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogout = () => {
+  const performLogout = () => {
     guestPreviewRequestedRef.current = false;
     guestDraftIdRef.current = null;
     setGuestDraftId(null);
@@ -1686,6 +1688,12 @@ const App: React.FC = () => {
     setLocalProject(null);
     setSavedMaps([]);
     setMapSettings(DEFAULT_MAP_SETTINGS);
+    setProOps(null);
+    proOpsRef.current = null;
+    proOpsDirtyRef.current = false;
+    setProOpsLoadedMapIdSynced(null);
+    setProOpsFetchState('ready');
+    setProOpsFetchError(null);
     setProfileVisible(false);
     setSettingsVisible(false);
     setAboutVisible(false);
@@ -1694,6 +1702,46 @@ const App: React.FC = () => {
     setMapName('');
     resetHistory();
     message.info('已退出登录');
+  };
+
+  const handleLogout = () => {
+    if (!dirtyRef.current) {
+      performLogout();
+      return;
+    }
+    const isEn = language === 'en-US';
+    const modal = Modal.confirm({
+      title: isEn ? 'Unsaved changes before signing out' : '退出登录前有未保存的修改',
+      content: isEn
+        ? 'Signing out will clear the current canvas. Save your changes first, or discard them to sign out.'
+        : '退出登录会清空当前画布。建议先保存当前修改再退出，避免丢失成果。',
+      okText: isEn ? 'Save & Sign out' : '保存并退出',
+      cancelText: isEn ? 'Cancel' : '取消',
+      footer: (_, { OkBtn, CancelBtn }) => (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+          <CancelBtn />
+          <Button
+            danger
+            onClick={() => {
+              modal.destroy();
+              performLogout();
+            }}
+          >
+            {isEn ? 'Discard & Sign out' : '放弃修改并退出'}
+          </Button>
+          <OkBtn />
+        </div>
+      ),
+      onOk: async () => {
+        const saved =
+          localProjectRef.current?.filePath && hasDesktopBridge()
+            ? await handleSaveLocalProject(false)
+            : await handleSaveMap();
+        if (saved) {
+          performLogout();
+        }
+      }
+    });
   };
 
   // 「新建空白方案」：从头开始一张空画布。
@@ -2291,13 +2339,13 @@ const App: React.FC = () => {
     rawOptions?:
       | { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string }
       | React.SyntheticEvent
-  ) => {
+  ): Promise<boolean> => {
     const saveOpts =
       rawOptions && typeof rawOptions === 'object' && !('nativeEvent' in rawOptions)
         ? (rawOptions as { forceOverwrite?: boolean; saveAsCopy?: boolean; overrideName?: string })
         : undefined;
-    if (!userProfile) { requestGuestAuth('save'); return; }
-    if (saveMapInFlightRef.current) return;
+    if (!userProfile) { requestGuestAuth('save'); return false; }
+    if (saveMapInFlightRef.current) return false;
     const savingGuestId = guestDraftIdRef.current;
     const trimmed = (saveOpts?.overrideName ?? mapName).trim();
     const fallbackName = currentMap?.name || `我的地图 ${new Date().toLocaleString()}`;
@@ -2308,6 +2356,7 @@ const App: React.FC = () => {
     const targetMapId = currentMap?.id;
     const isSavingAsCopy = Boolean(saveOpts?.saveAsCopy);
     const shouldUpdateExisting = Boolean(targetMapId) && !isSavingAsCopy;
+    const sourceProOpsAlreadyLoaded = Boolean(targetMapId && proOpsLoadedMapIdRef.current === targetMapId);
     const snapshot = cloneDoc({ lines, stations, sections, mapSettings });
     saveMapInFlightRef.current = true;
     setSaveMapSaving(true);
@@ -2320,33 +2369,77 @@ const App: React.FC = () => {
       stationCount: stations.filter((s) => !isJunctionStation(s)).length,
       sectionCount: sections.length
     };
+    let conflictTargetId: string | undefined = shouldUpdateExisting ? targetMapId : undefined;
+    let conflictLocalRevision: number | undefined = currentMap?.revision;
+    let conflictLocalUpdatedAt: string | undefined = currentMap?.updatedAt;
     try {
       const submittedProOpsVersion = proOpsVersionRef.current;
       const atomicProOps =
         (proOpsDirtyRef.current || !shouldUpdateExisting) && proOpsRef.current ? proOpsRef.current : undefined;
-      const { map } = shouldUpdateExisting && targetMapId
-        ? await api.updateMap(targetMapId, {
-            name,
-            ...snapshot,
-            ...(atomicProOps ? { proOps: atomicProOps } : {}),
-            ...(saveOpts?.forceOverwrite
-              ? { forceOverwrite: true }
-              : {
-                  ...(typeof currentMap?.revision === 'number' ? { expectedRevision: currentMap.revision } : {}),
-                  ...(currentMap?.updatedAt ? { expectedUpdatedAt: currentMap.updatedAt } : {})
-                })
-          })
-        : await api.createMap({
-            name,
-            ...snapshot,
-            clientDraftId: isSavingAsCopy ? undefined : (savingGuestId || undefined),
-            gallerySourceToken: gallerySourceRef.current,
-            ...(targetMapId ? { sourcePrivateMapId: targetMapId } : {}),
-            ...(atomicProOps ? { proOps: atomicProOps } : {})
+      let map: MapSummary;
+      if (shouldUpdateExisting && targetMapId) {
+        const res = await api.updateMap(targetMapId, {
+          name,
+          ...snapshot,
+          ...(atomicProOps ? { proOps: atomicProOps } : {}),
+          ...(saveOpts?.forceOverwrite
+            ? { forceOverwrite: true }
+            : {
+                ...(typeof currentMap?.revision === 'number' ? { expectedRevision: currentMap.revision } : {}),
+                ...(currentMap?.updatedAt ? { expectedUpdatedAt: currentMap.updatedAt } : {})
+              })
+        });
+        map = res.map;
+      } else {
+        const created = await api.createMap({
+          name,
+          ...snapshot,
+          clientDraftId: isSavingAsCopy ? undefined : (savingGuestId || undefined),
+          gallerySourceToken: gallerySourceRef.current,
+          ...(targetMapId ? { sourcePrivateMapId: targetMapId } : {}),
+          ...(atomicProOps ? { proOps: atomicProOps } : {})
+        });
+        const reconciled = await reconcileDeduplicatedDraftCreate({
+          created,
+          commitUpdate: (existingMap) => {
+            conflictTargetId = existingMap.id;
+            conflictLocalRevision = existingMap.revision ?? 1;
+            conflictLocalUpdatedAt = existingMap.updatedAt;
+            return api.updateMap(existingMap.id, {
+              name,
+              ...snapshot,
+              ...(atomicProOps ? { proOps: atomicProOps } : {}),
+              expectedRevision: existingMap.revision ?? 1
+            });
+          }
+        });
+        if (reconciled.kind === 'conflict') {
+          if (getToken() !== requestToken) {
+            message.destroy('save-map');
+            return false;
+          }
+          message.destroy('save-map');
+          const serverMap = reconciled.existingMap;
+          upsertSavedMap(serverMap);
+          if (documentSessionRef.current.isSameDocument(ticket)) {
+            setCurrentMap(serverMap);
+          }
+          setSaveConflict({
+            mapId: serverMap.id,
+            mapName: name,
+            serverMap,
+            localCounts: counts,
+            localUpdatedAt: serverMap.updatedAt,
+            localRevision: 1
           });
+          setRemoteUpdateNotice(serverMap);
+          return false;
+        }
+        map = reconciled.map;
+      }
       if (getToken() !== requestToken) {
         message.destroy('save-map');
-        return;
+        return false;
       }
       setSaveConflict(null);
       setRemoteUpdateNotice(null);
@@ -2360,8 +2453,13 @@ const App: React.FC = () => {
           setProOpsFetchState('ready');
           setProOpsFetchError(null);
         } else if (!shouldUpdateExisting) {
-          // 全新云端建档（不含运营配置）确认云端尚无运营数据
-          setProOpsLoadedMapIdSynced(map.id);
+          const nextLoadedId = resolvePostCreateProOpsLoadedMapId({
+            newMapId: map.id,
+            sentAtomicProOps: false,
+            sourcePrivateMapId: targetMapId,
+            sourceProOpsAlreadyLoaded
+          });
+          setProOpsLoadedMapIdSynced(nextLoadedId);
           setProOpsFetchState('ready');
           setProOpsFetchError(null);
         }
@@ -2410,19 +2508,23 @@ const App: React.FC = () => {
           key: 'save-map'
         });
       }
+      return true;
     } catch (error: any) {
       if (getToken() === requestToken) {
-        const conflict = shouldUpdateExisting && targetMapId
+        const conflict = conflictTargetId
           ? extractSaveConflict(error, {
-              mapId: targetMapId,
+              mapId: conflictTargetId,
               mapName: name,
               localCounts: counts,
-              localUpdatedAt: currentMap?.updatedAt,
-              localRevision: currentMap?.revision
+              localUpdatedAt: conflictLocalUpdatedAt,
+              localRevision: conflictLocalRevision
             })
           : null;
         if (conflict) {
           message.destroy('save-map');
+          if (!shouldUpdateExisting && documentSessionRef.current.isSameDocument(ticket)) {
+            setCurrentMap(conflict.serverMap);
+          }
           setSaveConflict(conflict);
           setRemoteUpdateNotice(conflict.serverMap);
           upsertSavedMap(conflict.serverMap);
@@ -2442,6 +2544,7 @@ const App: React.FC = () => {
           message.error({ content: error.message || '保存地图失败', key: 'save-map' });
         }
       } else message.destroy('save-map');
+      return false;
     } finally {
       saveMapInFlightRef.current = false;
       setSaveMapSaving(false);
@@ -4568,10 +4671,13 @@ const App: React.FC = () => {
               open={feedbackModalOpen}
               initialTab={feedbackModalTab}
               onClose={() => setFeedbackModalOpen(false)}
+              onRequestRelogin={() => {
+                setFeedbackModalOpen(false);
+                requestGuestAuth(null);
+              }}
               language={language}
               isSignedIn={Boolean(userProfile)}
               isAdmin={membership.isAdmin}
-              userEmail={userProfile?.email || ''}
               workspaceMode={workspaceMode}
               baseMapMode={mapSettings.baseMap.mode}
             />

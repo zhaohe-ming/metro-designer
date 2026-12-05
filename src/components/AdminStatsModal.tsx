@@ -105,7 +105,7 @@ function buildTrendsCsv(data: AdminStatsOverview): string {
       t.exportVideo,
       t.exportPng,
       t.exportSvg,
-      t.aiOfficial,
+      t.aiOfficial === null ? '暂无历史数据' : t.aiOfficial,
       t.aiByok,
       t.paywallHits
     ].join(',')
@@ -631,7 +631,11 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
               />
               <MiniTrendChart
                 title={`导出产出与官方 AI 趋势（近 ${data.rangeDays} 天）`}
-                footnote="官方 AI 每日总量不含账号与 IP，长期独立留存以支撑 30/90 天趋势"
+                footnote={
+                  data.aiHistoryStartDate
+                    ? `官方 AI 每日总量自 ${data.aiHistoryStartDate} 起独立留存，此前日期标注“暂无历史数据”`
+                    : '官方 AI 每日总量尚未累积历史记录，此前日期标注“暂无历史数据”'
+                }
                 trends={data.trends}
                 barKey="exportVideo"
                 barLabel="视频导出"

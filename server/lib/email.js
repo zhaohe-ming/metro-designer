@@ -157,39 +157,28 @@ const FEEDBACK_CATEGORY_CN = {
 async function sendFeedbackNotificationEmail({ to, feedback }, fetchImpl = fetch) {
   if (!to || !feedback) return { ok: false, reason: 'missing_params' };
   const catLabel = FEEDBACK_CATEGORY_CN[feedback.category] || feedback.category || '其他反馈';
-  const subject = `[TransitCanvas 反馈 · ${catLabel}] ${String(feedback.title || '').slice(0, 60)}`;
-  const diagEntries = Object.entries(feedback.diagnostics || {}).map(([k, v]) => `${k}: ${v}`);
+  const subject = `[TransitCanvas 新反馈提醒 · ${catLabel}] #${String(feedback.id || '').slice(0, 32)}`;
+  // 数据最小化：提醒邮件仅含反馈编号、分类与站内入口链接，不通过第三方邮件转发用户正文、截图或环境诊断信息。
   const text = [
-    `收到一条新的站内反馈（${catLabel}）：`,
+    `站内收到一条新的用户反馈：`,
     '',
-    `标题：${feedback.title}`,
-    `提交人：${feedback.username || '游客'}${feedback.contactEmail ? ` (${feedback.contactEmail})` : ''}`,
-    `是否附带截图：${feedback.screenshotDataUrl ? '是（请登录站内管理员收件箱查看）' : '否'}`,
+    `反馈编号：${feedback.id}`,
+    `分类：${catLabel}`,
+    `时间：${feedback.createdAt || new Date().toISOString()}`,
     '',
-    '详细描述：',
-    feedback.description,
-    '',
-    diagEntries.length > 0 ? `环境诊断：\n${diagEntries.join('\n')}` : '环境诊断：未附带',
-    '',
-    `前往处理：${APP_BASE_URL}`
+    `请登录站内「反馈中心 → 管理收件箱」查看详情并回复：${APP_BASE_URL}`
   ].join('\n');
   const html = brandedShell(
-    `新反馈 · ${catLabel}`,
-    `<p style="font-size:14px;color:#334155;line-height:1.6;margin:0 0 12px">
-      <strong>标题：</strong>${escape(feedback.title)}<br/>
-      <strong>提交人：</strong>${escape(feedback.username || '游客')}${feedback.contactEmail ? `（${escape(feedback.contactEmail)}）` : ''}<br/>
-      <strong>截图：</strong>${feedback.screenshotDataUrl ? '已附带截图（请登录站内反馈收件箱查看）' : '未附带'}
+    `收到新反馈 · ${catLabel}`,
+    `<p style="font-size:14px;color:#334155;line-height:1.7;margin:0 0 16px">
+      站内反馈中心收到一条新提交，完整内容、截图与诊断信息仅保存在站内数据库。<br/>
+      <strong>反馈编号：</strong><code>${escape(feedback.id)}</code><br/>
+      <strong>分类：</strong>${escape(catLabel)}
     </p>
-    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;font-size:14px;color:#0f172a;line-height:1.65;white-space:pre-wrap;margin:0 0 14px">${escape(feedback.description)}</div>
-    ${
-      diagEntries.length > 0
-        ? `<p style="font-size:12px;color:#64748b;line-height:1.6;margin:0 0 14px"><strong>环境诊断：</strong><br/>${diagEntries.map((line) => escape(line)).join('<br/>')}</p>`
-        : ''
-    }
     <p style="margin:0">
-      <a href="${APP_BASE_URL}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:14px">打开工作台处理反馈</a>
+      <a href="${APP_BASE_URL}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:14px">打开工作台收件箱查看</a>
     </p>`,
-    '这是一封由 TransitCanvas 反馈中心自动触发的管理员提醒邮件，请登录站内「问题反馈 → 收件箱」直接回复用户。'
+    '此提醒邮件仅包含反馈编号与分类，不转发用户反馈正文、截图或环境诊断字段。'
   );
   return deliverOrFallback('feedback', { to, subject, html, text }, fetchImpl);
 }

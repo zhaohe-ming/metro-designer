@@ -366,10 +366,47 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
         return res.rowCount > 0;
       }
       const db = readJsonDb();
-      const idx = db.users.findIndex(item => item.id === userId);
+      const targetId = String(userId);
+      const idx = db.users.findIndex(item => String(item.id) === targetId);
       if (idx < 0) return false;
       db.users.splice(idx, 1);
-      db.email_tokens = db.email_tokens.filter(t => t.userId !== userId);
+      // 与 PostgreSQL ON DELETE CASCADE 保持完全一致：级联清理全部用户归属数据
+      db.email_tokens = db.email_tokens.filter(t => String(t.userId) !== targetId);
+      const ownedMapIds = new Set(db.maps.filter(m => String(m.userId) === targetId).map(m => String(m.id)));
+      db.maps = db.maps.filter(m => String(m.userId) !== targetId);
+      if (db.map_pro_ops && typeof db.map_pro_ops === 'object') {
+        ownedMapIds.forEach((mid) => { delete db.map_pro_ops[mid]; });
+      }
+      if (db.user_entitlements && typeof db.user_entitlements === 'object') {
+        delete db.user_entitlements[targetId];
+      }
+      if (Array.isArray(db.invite_redemptions)) {
+        db.invite_redemptions = db.invite_redemptions.filter(r => String(r.userId ?? r.user_id ?? '') !== targetId);
+      }
+      if (Array.isArray(db.user_feedback)) {
+        db.user_feedback = db.user_feedback.filter(f => String(f.userId || '') !== targetId);
+      }
+      if (db.analytics_daily_active_users && typeof db.analytics_daily_active_users === 'object' && !Array.isArray(db.analytics_daily_active_users)) {
+        for (const day of Object.keys(db.analytics_daily_active_users)) {
+          if (Array.isArray(db.analytics_daily_active_users[day])) {
+            db.analytics_daily_active_users[day] = db.analytics_daily_active_users[day].filter(uid => String(uid) !== targetId);
+            if (db.analytics_daily_active_users[day].length === 0) {
+              delete db.analytics_daily_active_users[day];
+            }
+          }
+        }
+      }
+      if (db.gallery && typeof db.gallery === 'object') {
+        if (Array.isArray(db.gallery.reactions)) {
+          db.gallery.reactions = db.gallery.reactions.filter(r => String(r.userId || '') !== targetId);
+        }
+        if (Array.isArray(db.gallery.reports)) {
+          db.gallery.reports = db.gallery.reports.filter(r => String(r.userId || '') !== targetId);
+        }
+        if (Array.isArray(db.gallery.origins)) {
+          db.gallery.origins = db.gallery.origins.filter(o => String(o.userId || '') !== targetId && !ownedMapIds.has(String(o.mapId || '')));
+        }
+      }
       writeJsonDb(db);
       return true;
     },
@@ -650,7 +687,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
             name: row.name,
             createdAt: toIsoDate(row.created_at),
             updatedAt: toIsoDate(row.updated_at),
-            revision: normalizeRevision(row.revision)
+            revision: normalizeRevision(row.revision),
+            ...(didInsert ? {} : { deduplicated: true })
           };
         } catch (err) {
           try { await client.query('ROLLBACK'); } catch { /* ignore */ }
@@ -664,11 +702,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       const existing = importId ? db.maps.find(map => map.id === importId && map.userId === userId) : null;
       if (existing) {
         return {
-          id: existing.id,
-          name: existing.name,
-          createdAt: existing.createdAt,
-          updatedAt: existing.updatedAt,
-          revision: normalizeRevision(existing.revision)
+          ...buildJsonMapMeta(existing),
+          deduplicated: true
         };
       }
       let proOpsToWrite = explicitProOps;
@@ -798,7 +833,8 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
             name: row.name,
             createdAt: toIsoDate(row.created_at),
             updatedAt: toIsoDate(row.updated_at),
-            revision: normalizeRevision(row.revision)
+            revision: normalizeRevision(row.revision),
+            ...(didInsert ? {} : { deduplicated: true })
           };
         } catch (err) {
           try { await client.query('ROLLBACK'); } catch { /* ignore */ }

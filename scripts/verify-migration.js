@@ -134,6 +134,65 @@ function buildRowSignature(table, row) {
       })
     };
   }
+  if (table === 'invite_codes') {
+    const used = Number(row.used_count ?? 0);
+    const maxUses = Number(row.max_uses ?? 1);
+    return {
+      pk: String(row.code),
+      summary: `kind=${String(row.kind || '')} used=${used}/${maxUses} disabled=${Boolean(row.disabled)}`,
+      digest: digestCanonical({
+        kind: String(row.kind || ''),
+        grant_tier: String(row.grant_tier || ''),
+        duration_days: row.duration_days == null ? null : Number(row.duration_days),
+        max_uses: maxUses,
+        used_count: used,
+        disabled: Boolean(row.disabled),
+        expires_at: normalizeTimestampMs(row.expires_at)
+      })
+    };
+  }
+  if (table === 'invite_redemptions') {
+    return {
+      pk: String(row.id),
+      summary: `code=${String(row.code || '')} user=${String(row.user_id || '')} tier=${String(row.granted_tier || '')}`,
+      digest: digestCanonical({
+        code: String(row.code || ''),
+        user_id: String(row.user_id || ''),
+        code_kind: String(row.code_kind || ''),
+        granted_tier: String(row.granted_tier || '')
+      })
+    };
+  }
+  if (table === 'gallery_works') {
+    const ver = Number(row.version ?? 1);
+    const payloadDigest = digestCanonical(parseJsonValue(row.payload ?? {}));
+    return {
+      pk: String(row.id),
+      summary: `ver=${ver} payload=${payloadDigest}`,
+      digest: digestCanonical({
+        owner_id: row.owner_id == null ? null : String(row.owner_id),
+        source_map_id: row.source_map_id == null ? null : String(row.source_map_id),
+        version: ver,
+        payloadDigest
+      })
+    };
+  }
+  if (table === 'user_feedback') {
+    const bodyDigest = digestCanonical({
+      category: String(row.category || ''),
+      title: String(row.title || ''),
+      description: String(row.description || ''),
+      screenshot_data_url: String(row.screenshot_data_url || ''),
+      diagnostics: parseJsonValue(row.diagnostics ?? {}),
+      status: String(row.status || 'open'),
+      admin_reply: String(row.admin_reply || '')
+    });
+    return {
+      pk: String(row.id),
+      summary: `status=${String(row.status || 'open')} body=${bodyDigest}`,
+      digest: bodyDigest
+    };
+  }
   return null;
 }
 
@@ -292,7 +351,16 @@ async function runVerification(newPool, oldPool = null, { log = console.log } = 
   // ── 5. 核心表逐主键版本与内容摘要核对（防止 ON CONFLICT DO NOTHING 跳过旧版本产生假成功）──
   if (oldPool) {
     log('\n⑤ 核心表逐主键版本与内容摘要核对（旧库 vs 新库）');
-    const pkCompareTables = ['users', 'maps', 'map_pro_ops', 'user_entitlements'];
+    const pkCompareTables = [
+      'users',
+      'maps',
+      'map_pro_ops',
+      'user_entitlements',
+      'invite_codes',
+      'invite_redemptions',
+      'gallery_works',
+      'user_feedback'
+    ];
     for (const table of pkCompareTables) {
       if (!oldTableSet.has(table) || !newTableSet.has(table)) continue;
       const [{ rows: oldRows }, { rows: newRows }] = await Promise.all([

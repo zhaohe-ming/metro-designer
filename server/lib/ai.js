@@ -9,11 +9,147 @@
 const net = require('node:net');
 const dns = require('node:dns').promises;
 const https = require('node:https');
-const { Readable } = require('node:stream');
 
 const DEEPSEEK_API_KEY = (process.env.DEEPSEEK_API_KEY || '').trim();
 const DEEPSEEK_BASE_URL = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '');
 const DEEPSEEK_MODEL = (process.env.DEEPSEEK_MODEL || 'deepseek-chat').trim();
+
+const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_AI_ERROR_BODY_BYTES = 16 * 1024;
+const MAX_SSE_LINE_BYTES = 256 * 1024;
+const MAX_SSE_TOTAL_BYTES = 4 * 1024 * 1024;
+
+function createResponseTooLargeError(limitBytes) {
+  const err = new Error(`AI upstream response exceeded ${limitBytes} bytes`);
+  err.code = 'RESPONSE_TOO_LARGE';
+  err.limitBytes = limitBytes;
+  return err;
+}
+
+function nodeReadableToWebStream(nodeStream) {
+  let closed = false;
+  const safeClose = (controller) => {
+    if (closed) return;
+    closed = true;
+    try { controller.close(); } catch { /* ignore */ }
+  };
+  const safeError = (controller, err) => {
+    if (closed) return;
+    closed = true;
+    try { controller.error(err); } catch { /* ignore */ }
+  };
+  return new ReadableStream({
+    start(controller) {
+      nodeStream.on('data', (chunk) => {
+        if (closed) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        try {
+          controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            nodeStream.pause();
+          }
+        } catch {
+          closed = true;
+          try { nodeStream.destroy(); } catch { /* ignore */ }
+        }
+      });
+      nodeStream.once('end', () => safeClose(controller));
+      nodeStream.once('close', () => safeClose(controller));
+      nodeStream.once('error', (err) => safeError(controller, err));
+    },
+    pull() {
+      if (!closed && typeof nodeStream.resume === 'function') {
+        nodeStream.resume();
+      }
+    },
+    cancel() {
+      closed = true;
+      try { nodeStream.destroy(); } catch { /* ignore */ }
+    }
+  });
+}
+
+function getHeaderValue(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === 'function') {
+    return headers.get(name);
+  }
+  const lower = String(name).toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === lower) {
+      return Array.isArray(v) ? v[0] : v;
+    }
+  }
+  return null;
+}
+
+function assertContentLengthWithinLimit(headers, maxBytes) {
+  if (!maxBytes || maxBytes <= 0) return;
+  const rawLen = getHeaderValue(headers, 'content-length');
+  if (rawLen == null || rawLen === '') return;
+  const parsed = Number(rawLen);
+  if (Number.isFinite(parsed) && parsed > maxBytes) {
+    throw createResponseTooLargeError(maxBytes);
+  }
+}
+
+async function readTextWithByteLimit(response, maxBytes) {
+  assertContentLengthWithinLimit(response?.headers, maxBytes);
+  if (response?.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let out = '';
+    try {
+      /* eslint-disable no-constant-condition */
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunkBytes = value ? value.byteLength : 0;
+        totalBytes += chunkBytes;
+        if (maxBytes > 0 && totalBytes > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw createResponseTooLargeError(maxBytes);
+        }
+        if (value) {
+          out += decoder.decode(value, { stream: true });
+        }
+      }
+      /* eslint-enable no-constant-condition */
+      out += decoder.decode();
+      return out;
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+  }
+  if (typeof response?.text === 'function') {
+    const txt = await response.text(maxBytes);
+    if (maxBytes > 0 && Buffer.byteLength(String(txt || ''), 'utf8') > maxBytes) {
+      throw createResponseTooLargeError(maxBytes);
+    }
+    return String(txt || '');
+  }
+  return '';
+}
+
+async function readJsonWithByteLimit(response, maxBytes) {
+  assertContentLengthWithinLimit(response?.headers, maxBytes);
+  if (
+    (response?.body && typeof response.body.getReader === 'function') ||
+    typeof response?.text === 'function'
+  ) {
+    const raw = await readTextWithByteLimit(response, maxBytes);
+    return JSON.parse(raw);
+  }
+  if (typeof response?.json === 'function') {
+    const data = await response.json();
+    if (maxBytes > 0 && Buffer.byteLength(JSON.stringify(data || ''), 'utf8') > maxBytes) {
+      throw createResponseTooLargeError(maxBytes);
+    }
+    return data;
+  }
+  throw new Error('Upstream response cannot be parsed as JSON');
+}
 
 const hasKey = () => Boolean(DEEPSEEK_API_KEY);
 
@@ -133,6 +269,7 @@ function pinnedHttpsRequest({
   signal,
   resolvedIp,
   resolvedFamily,
+  maxBytes = MAX_AI_RESPONSE_BYTES,
   httpsRequestImpl = https.request
 }) {
   return new Promise((resolve, reject) => {
@@ -185,17 +322,47 @@ function pinnedHttpsRequest({
         const status = Number(res.statusCode) || 0;
         const ok = status >= 200 && status < 300;
         let consumed = false;
-        const collectBuffer = () =>
+        const collectBuffer = (limitBytes = maxBytes) =>
           new Promise((resBuf, rejBuf) => {
+            let doneBuf = false;
+            let totalBytes = 0;
             const chunks = [];
-            res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-            res.on('end', () => resBuf(Buffer.concat(chunks)));
-            res.on('error', rejBuf);
+            const failBuf = (err) => {
+              if (doneBuf) return;
+              doneBuf = true;
+              rejBuf(err);
+            };
+            const finishBuf = () => {
+              if (doneBuf) return;
+              doneBuf = true;
+              resBuf(Buffer.concat(chunks));
+            };
+            try {
+              assertContentLengthWithinLimit(res.headers, limitBytes);
+            } catch (err) {
+              try { res.destroy(err); } catch { /* ignore */ }
+              failBuf(err);
+              return;
+            }
+            res.on('data', (chunk) => {
+              if (doneBuf) return;
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              totalBytes += buf.byteLength;
+              if (limitBytes > 0 && totalBytes > limitBytes) {
+                const limitErr = createResponseTooLargeError(limitBytes);
+                try { res.destroy(limitErr); } catch { /* ignore */ }
+                failBuf(limitErr);
+                return;
+              }
+              chunks.push(buf);
+            });
+            res.on('end', finishBuf);
+            res.on('error', failBuf);
           });
         let webBody = null;
         const getWebBody = () => {
           if (!webBody) {
-            webBody = Readable.toWeb(res);
+            webBody = nodeReadableToWebStream(res);
           }
           return webBody;
         };
@@ -211,17 +378,20 @@ function pinnedHttpsRequest({
           status,
           ok,
           headers: res.headers,
+          destroy() {
+            try { res.destroy(); } catch { /* ignore */ }
+          },
           get body() {
             return getWebBody();
           },
-          async text() {
+          async text(limitBytes = maxBytes) {
             if (consumed) return '';
             consumed = true;
-            const buf = await collectBuffer();
+            const buf = await collectBuffer(limitBytes);
             return buf.toString('utf8');
           },
-          async json() {
-            const txt = await this.text();
+          async json(limitBytes = maxBytes) {
+            const txt = await this.text(limitBytes);
             return JSON.parse(txt);
           }
         });
@@ -258,6 +428,7 @@ async function dispatchAiRequest({
   targetUrl,
   body,
   signal,
+  maxBytes = MAX_AI_RESPONSE_BYTES,
   fetchImpl,
   lookupImpl = dns.lookup,
   httpsRequestImpl
@@ -282,6 +453,7 @@ async function dispatchAiRequest({
         signal,
         resolvedIp: dnsCheck.address,
         resolvedFamily: dnsCheck.family,
+        maxBytes,
         httpsRequestImpl: httpsRequestImpl || https.request
       });
       return { ok: true, response };
@@ -436,6 +608,7 @@ async function chatCompletion({
   temperature,
   maxTokens,
   timeoutMs = 30_000,
+  maxResponseBytes = MAX_AI_RESPONSE_BYTES,
   customConfig,
   fetchImpl,
   lookupImpl = dns.lookup,
@@ -464,6 +637,7 @@ async function chatCompletion({
       targetUrl,
       body: payloadStr,
       signal: controller.signal,
+      maxBytes: maxResponseBytes,
       fetchImpl,
       lookupImpl,
       httpsRequestImpl
@@ -473,6 +647,7 @@ async function chatCompletion({
     }
     const { response } = dispatched;
     if (endpoint.isCustom && response.status >= 300 && response.status < 400) {
+      response.destroy?.();
       return {
         ok: false,
         status: response.status,
@@ -481,7 +656,7 @@ async function chatCompletion({
       };
     }
     if (!response.ok) {
-      const body = await response.text().catch(() => '');
+      const body = await readTextWithByteLimit(response, MAX_AI_ERROR_BODY_BYTES).catch(() => '');
       if (!endpoint.isCustom) {
         console.error(`[ai] upstream ${response.status} ${body.slice(0, 240)}`);
       }
@@ -492,9 +667,16 @@ async function chatCompletion({
         message: formatUpstreamError(response.status, endpoint.isCustom)
       };
     }
-    const data = await response.json();
+    const data = await readJsonWithByteLimit(response, maxResponseBytes);
     return { ok: true, data, model: endpoint.model };
   } catch (err) {
+    if (err?.code === 'RESPONSE_TOO_LARGE') {
+      return {
+        ok: false,
+        reason: 'response_too_large',
+        message: 'AI 上游返回内容超出安全大小限制，已中止本次请求'
+      };
+    }
     if (err.name === 'AbortError') {
       return { ok: false, reason: 'timeout', message: 'AI 响应超时，请缩短指令或稍后重试' };
     }
@@ -521,6 +703,8 @@ async function chatCompletionStream({
   maxTokens,
   onDelta,
   timeoutMs = 60_000,
+  maxStreamBytes = MAX_SSE_TOTAL_BYTES,
+  maxLineBytes = MAX_SSE_LINE_BYTES,
   customConfig,
   fetchImpl,
   lookupImpl = dns.lookup,
@@ -550,6 +734,7 @@ async function chatCompletionStream({
       targetUrl,
       body: payloadStr,
       signal: controller.signal,
+      maxBytes: maxStreamBytes,
       fetchImpl,
       lookupImpl,
       httpsRequestImpl
@@ -559,6 +744,7 @@ async function chatCompletionStream({
     }
     const { response } = dispatched;
     if (endpoint.isCustom && response.status >= 300 && response.status < 400) {
+      response.destroy?.();
       return {
         ok: false,
         status: response.status,
@@ -567,7 +753,7 @@ async function chatCompletionStream({
       };
     }
     if (!response.ok || !response.body) {
-      const body = await response.text().catch(() => '');
+      const body = await readTextWithByteLimit(response, MAX_AI_ERROR_BODY_BYTES).catch(() => '');
       if (!endpoint.isCustom) {
         console.error(`[ai] stream upstream ${response.status} ${body.slice(0, 240)}`);
       }
@@ -579,49 +765,80 @@ async function chatCompletionStream({
       };
     }
 
+    assertContentLengthWithinLimit(response.headers, maxStreamBytes);
+
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let content = '';
+    let totalStreamBytes = 0;
     const toolCallsAcc = [];
 
-    /* eslint-disable no-constant-condition */
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        let chunk;
-        try {
-          chunk = JSON.parse(data);
-        } catch {
-          continue;
+    try {
+      /* eslint-disable no-constant-condition */
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunkBytes = value ? value.byteLength : 0;
+        totalStreamBytes += chunkBytes;
+        if (maxStreamBytes > 0 && totalStreamBytes > maxStreamBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          try { controller.abort(); } catch { /* ignore */ }
+          throw createResponseTooLargeError(maxStreamBytes);
         }
-        const delta = chunk.choices?.[0]?.delta;
-        if (!delta) continue;
-        if (typeof delta.content === 'string' && delta.content) {
-          content += delta.content;
-          onDelta?.(delta.content);
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        if (maxLineBytes > 0 && Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          try { controller.abort(); } catch { /* ignore */ }
+          throw createResponseTooLargeError(maxLineBytes);
         }
-        if (Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            const idx = typeof tc.index === 'number' ? tc.index : 0;
-            if (!toolCallsAcc[idx]) toolCallsAcc[idx] = { name: '', arguments: '' };
-            if (tc.function?.name) toolCallsAcc[idx].name += tc.function.name;
-            if (tc.function?.arguments) toolCallsAcc[idx].arguments += tc.function.arguments;
+        for (const rawLine of lines) {
+          if (maxLineBytes > 0 && Buffer.byteLength(rawLine, 'utf8') > maxLineBytes) {
+            try { await reader.cancel(); } catch { /* ignore */ }
+            try { controller.abort(); } catch { /* ignore */ }
+            throw createResponseTooLargeError(maxLineBytes);
+          }
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let chunk;
+          try {
+            chunk = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          const delta = chunk.choices?.[0]?.delta;
+          if (!delta) continue;
+          if (typeof delta.content === 'string' && delta.content) {
+            content += delta.content;
+            onDelta?.(delta.content);
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const idx = typeof tc.index === 'number' ? tc.index : 0;
+              if (!toolCallsAcc[idx]) toolCallsAcc[idx] = { name: '', arguments: '' };
+              if (tc.function?.name) toolCallsAcc[idx].name += tc.function.name;
+              if (tc.function?.arguments) toolCallsAcc[idx].arguments += tc.function.arguments;
+            }
           }
         }
       }
+      /* eslint-enable no-constant-condition */
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
     }
-    /* eslint-enable no-constant-condition */
     return { ok: true, content, toolCalls: toolCallsAcc.filter(Boolean) };
   } catch (err) {
+    if (err?.code === 'RESPONSE_TOO_LARGE') {
+      return {
+        ok: false,
+        reason: 'response_too_large',
+        message: 'AI 流式响应超出安全大小限制，已中止本次请求'
+      };
+    }
     if (err.name === 'AbortError') {
       return { ok: false, reason: 'timeout', message: 'AI 流式响应超时，请稍后重试' };
     }
@@ -648,5 +865,9 @@ module.exports = {
   resolveAiEndpointConfig,
   chatCompletion,
   chatCompletionStream,
+  MAX_AI_RESPONSE_BYTES,
+  MAX_AI_ERROR_BODY_BYTES,
+  MAX_SSE_LINE_BYTES,
+  MAX_SSE_TOTAL_BYTES,
   DEEPSEEK_MODEL
 };

@@ -11,22 +11,18 @@ const FEEDBACK_STATUS_SET = new Set(FEEDBACK_STATUSES);
 const MAX_TITLE_LEN = 80;
 const MAX_DESC_LEN = 2000;
 const MAX_REPLY_LEN = 1500;
-const MAX_EMAIL_LEN = 120;
 const MAX_SCREENSHOT_LEN = 360_000; // ~260KB 压缩后的 JPEG/PNG/WebP dataURL
 
 const SCREENSHOT_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
-const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// 与前端预览及隐私说明严格一致的 6 项基础环境诊断字段（绝不含作品内容、URL 路径、UA 或密钥）
 const ALLOWED_DIAGNOSTIC_KEYS = [
   'platform',
   'appVersion',
   'locale',
   'viewport',
   'workspaceMode',
-  'baseMapMode',
-  'pagePath',
-  'userAgent',
-  'recentRequestId'
+  'baseMapMode'
 ];
 
 function generateFeedbackId() {
@@ -46,8 +42,7 @@ function sanitizeDiagnostics(raw) {
     if (typeof raw[key] !== 'string') continue;
     const cleaned = raw[key].replace(/[\u0000-\u001f]/g, ' ').trim();
     if (!cleaned) continue;
-    const cap = key === 'userAgent' ? 200 : 80;
-    out[key] = cleaned.slice(0, cap);
+    out[key] = cleaned.slice(0, 80);
   }
   return out;
 }
@@ -72,15 +67,6 @@ function validateCreateFeedbackInput(raw = {}) {
     return { ok: false, message: `详细描述请控制在 ${MAX_DESC_LEN} 字以内` };
   }
 
-  let contactEmail = String(raw.contactEmail || '').trim().toLowerCase();
-  if (contactEmail) {
-    if (contactEmail.length > MAX_EMAIL_LEN || !SIMPLE_EMAIL_RE.test(contactEmail)) {
-      return { ok: false, message: '联系邮箱格式无效，请检查后重试或留空' };
-    }
-  } else {
-    contactEmail = '';
-  }
-
   let screenshotDataUrl = '';
   if (typeof raw.screenshotDataUrl === 'string' && raw.screenshotDataUrl.trim()) {
     const trimmed = raw.screenshotDataUrl.trim();
@@ -101,7 +87,6 @@ function validateCreateFeedbackInput(raw = {}) {
       category,
       title,
       description,
-      contactEmail,
       screenshotDataUrl,
       diagnostics
     }
@@ -130,24 +115,28 @@ function validateAdminUpdateInput(raw = {}) {
   return { ok: true, value: patch };
 }
 
-function rowToFeedback(row) {
+function parseDiag(raw) {
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw); } catch { return {}; }
+  }
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+function rowToFeedbackSummary(row) {
   if (!row) return null;
-  const diag =
-    typeof row.diagnostics === 'string'
-      ? (() => {
-          try { return JSON.parse(row.diagnostics); } catch { return {}; }
-        })()
-      : (row.diagnostics && typeof row.diagnostics === 'object' ? row.diagnostics : {});
+  const hasShot =
+    typeof row.has_screenshot === 'boolean'
+      ? row.has_screenshot
+      : Boolean(row.screenshot_data_url || row.screenshotDataUrl);
   return {
     id: String(row.id),
     userId: row.user_id != null ? String(row.user_id) : (row.userId ?? null),
     username: row.username_snapshot ?? row.username ?? '',
-    contactEmail: row.contact_email ?? row.contactEmail ?? '',
     category: row.category || 'other',
     title: row.title || '',
     description: row.description || '',
-    screenshotDataUrl: row.screenshot_data_url ?? row.screenshotDataUrl ?? '',
-    diagnostics: diag,
+    hasScreenshot: hasShot,
+    diagnostics: parseDiag(row.diagnostics),
     status: row.status || 'open',
     adminReply: row.admin_reply ?? row.adminReply ?? '',
     adminRepliedAt: toIso(row.admin_replied_at ?? row.adminRepliedAt),
@@ -176,6 +165,12 @@ function summarizeStatusCounts(items) {
   }
   return counts;
 }
+
+const SUMMARY_SELECT_COLS = `
+  id, user_id, username_snapshot, category, title, description,
+  (screenshot_data_url <> '') AS has_screenshot,
+  diagnostics, status, admin_reply, admin_replied_at, created_at, updated_at
+`;
 
 function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb } = {}) {
   let schemaPromise = null;
@@ -211,7 +206,6 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
   async function createFeedback({
     userId = null,
     username = '',
-    contactEmail = '',
     category,
     title,
     description,
@@ -221,7 +215,6 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
     const id = generateFeedbackId();
     const now = new Date().toISOString();
     const cleanUsername = String(username || '').trim().slice(0, 48);
-    const cleanEmail = String(contactEmail || '').trim().toLowerCase().slice(0, MAX_EMAIL_LEN);
     const cleanDiag = sanitizeDiagnostics(diagnostics);
 
     if (pgPool) {
@@ -232,13 +225,12 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
            title, description, screenshot_data_url, diagnostics,
            status, admin_reply, admin_replied_at, created_at, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'open', '', NULL, $10, $10)
-         RETURNING *`,
+         VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8::jsonb, 'open', '', NULL, $9, $9)
+         RETURNING ${SUMMARY_SELECT_COLS}`,
         [
           id,
           userId || null,
           cleanUsername,
-          cleanEmail,
           category,
           title,
           description,
@@ -247,7 +239,7 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
           now
         ]
       );
-      return rowToFeedback(rows[0]);
+      return rowToFeedbackSummary(rows[0]);
     }
 
     const db = readJsonDb();
@@ -256,7 +248,7 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
       id,
       userId: userId || null,
       username: cleanUsername,
-      contactEmail: cleanEmail,
+      contactEmail: '',
       category,
       title,
       description,
@@ -270,34 +262,54 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
     };
     db.user_feedback.push(record);
     writeJsonDb(db);
-    return rowToFeedback(record);
+    return rowToFeedbackSummary(record);
   }
 
-  async function listMyFeedback(userId, limit = 50) {
-    if (!userId) return [];
-    const cap = Math.max(1, Math.min(100, Number(limit) || 50));
+  async function listMyFeedback(userId, opts = {}) {
+    if (!userId) return { items: [], total: 0, hasMore: false, nextOffset: null };
+    const limit = Math.max(1, Math.min(50, Number(typeof opts === 'number' ? opts : opts.limit) || 20));
+    const offset = Math.max(0, Number(typeof opts === 'object' ? opts.offset : 0) || 0);
+
     if (pgPool) {
       await ensureSchema();
-      const { rows } = await pgPool.query(
-        `SELECT * FROM user_feedback
-         WHERE user_id = $1
-         ORDER BY created_at DESC
-         LIMIT $2`,
-        [String(userId), cap]
-      );
-      return rows.map(rowToFeedback);
+      const [itemsRes, countRes] = await Promise.all([
+        pgPool.query(
+          `SELECT ${SUMMARY_SELECT_COLS}
+           FROM user_feedback
+           WHERE user_id = $1
+           ORDER BY created_at DESC, id DESC
+           LIMIT $2 OFFSET $3`,
+          [String(userId), limit + 1, offset]
+        ),
+        pgPool.query('SELECT COUNT(*)::int AS cnt FROM user_feedback WHERE user_id = $1', [String(userId)])
+      ]);
+      const hasMore = itemsRes.rows.length > limit;
+      const sliced = hasMore ? itemsRes.rows.slice(0, limit) : itemsRes.rows;
+      return {
+        items: sliced.map(rowToFeedbackSummary),
+        total: Number(countRes.rows[0]?.cnt || 0),
+        hasMore,
+        nextOffset: hasMore ? offset + sliced.length : null
+      };
     }
+
     const db = readJsonDb();
-    const list = Array.isArray(db.user_feedback) ? db.user_feedback : [];
-    return list
+    const allMine = (Array.isArray(db.user_feedback) ? db.user_feedback : [])
       .filter((item) => String(item.userId || '') === String(userId))
-      .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
-      .slice(0, cap)
-      .map(rowToFeedback);
+      .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0) || String(b.id).localeCompare(String(a.id)));
+    const sliced = allMine.slice(offset, offset + limit);
+    const hasMore = offset + sliced.length < allMine.length;
+    return {
+      items: sliced.map(rowToFeedbackSummary),
+      total: allMine.length,
+      hasMore,
+      nextOffset: hasMore ? offset + sliced.length : null
+    };
   }
 
-  async function listAdminFeedback({ status = 'all', category = 'all', limit = 100 } = {}) {
-    const cap = Math.max(1, Math.min(200, Number(limit) || 100));
+  async function listAdminFeedback({ status = 'all', category = 'all', limit = 20, offset = 0 } = {}) {
+    const cap = Math.max(1, Math.min(50, Number(limit) || 20));
+    const off = Math.max(0, Number(offset) || 0);
     const filterStatus = FEEDBACK_STATUS_SET.has(status) ? status : null;
     const filterCategory = FEEDBACK_CATEGORY_SET.has(category) ? category : null;
 
@@ -314,12 +326,18 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
         conditions.push(`category = $${params.length}`);
       }
       const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      params.push(cap);
-      const [itemsRes, countRes] = await Promise.all([
+      const countParams = params.slice();
+      params.push(cap + 1, off);
+      const [itemsRes, filteredTotalRes, countRes] = await Promise.all([
         pgPool.query(
-          `SELECT * FROM user_feedback ${whereSql} ORDER BY created_at DESC LIMIT $${params.length}`,
+          `SELECT ${SUMMARY_SELECT_COLS}
+           FROM user_feedback
+           ${whereSql}
+           ORDER BY created_at DESC, id DESC
+           LIMIT $${params.length - 1} OFFSET $${params.length}`,
           params
         ),
+        pgPool.query(`SELECT COUNT(*)::int AS cnt FROM user_feedback ${whereSql}`, countParams),
         pgPool.query('SELECT status, COUNT(*)::int AS cnt FROM user_feedback GROUP BY status')
       ]);
       const counts = { total: 0, open: 0, inProgress: 0, resolved: 0, adopted: 0, closed: 0, pending: 0 };
@@ -328,24 +346,61 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
         counts.total += cnt;
         if (r.status === 'open') { counts.open += cnt; counts.pending += cnt; }
         else if (r.status === 'in_progress') { counts.inProgress += cnt; counts.pending += cnt; }
-        else if (r.status === 'resolved') counts.resolved += cnt;
-        else if (r.status === 'adopted') counts.adopted += cnt;
-        else if (r.status === 'closed') counts.closed += cnt;
+        else if (r.status === 'resolved') { counts.resolved += cnt; }
+        else if (r.status === 'adopted') { counts.adopted += cnt; }
+        else if (r.status === 'closed') { counts.closed += cnt; }
       }
+      const hasMore = itemsRes.rows.length > cap;
+      const sliced = hasMore ? itemsRes.rows.slice(0, cap) : itemsRes.rows;
       return {
-        items: itemsRes.rows.map(rowToFeedback),
-        counts
+        items: sliced.map(rowToFeedbackSummary),
+        counts,
+        total: Number(filteredTotalRes.rows[0]?.cnt || 0),
+        hasMore,
+        nextOffset: hasMore ? off + sliced.length : null
       };
     }
 
     const db = readJsonDb();
-    const all = (Array.isArray(db.user_feedback) ? db.user_feedback : []).map(rowToFeedback);
+    const all = (Array.isArray(db.user_feedback) ? db.user_feedback : []).map(rowToFeedbackSummary);
     const counts = summarizeStatusCounts(all);
     const filtered = all
       .filter((item) => (!filterStatus || item.status === filterStatus) && (!filterCategory || item.category === filterCategory))
-      .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
-      .slice(0, cap);
-    return { items: filtered, counts };
+      .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0) || String(b.id).localeCompare(String(a.id)));
+    const sliced = filtered.slice(off, off + cap);
+    const hasMore = off + sliced.length < filtered.length;
+    return {
+      items: sliced,
+      counts,
+      total: filtered.length,
+      hasMore,
+      nextOffset: hasMore ? off + sliced.length : null
+    };
+  }
+
+  async function getFeedbackScreenshot(id, { userId = null, isAdmin = false } = {}) {
+    if (!id) return { found: false, forbidden: false, screenshotDataUrl: '' };
+    if (pgPool) {
+      await ensureSchema();
+      const { rows } = await pgPool.query(
+        'SELECT user_id, screenshot_data_url FROM user_feedback WHERE id = $1 LIMIT 1',
+        [String(id)]
+      );
+      const row = rows[0];
+      if (!row) return { found: false, forbidden: false, screenshotDataUrl: '' };
+      if (!isAdmin && (!userId || String(row.user_id || '') !== String(userId))) {
+        return { found: true, forbidden: true, screenshotDataUrl: '' };
+      }
+      return { found: true, forbidden: false, screenshotDataUrl: row.screenshot_data_url || '' };
+    }
+    const db = readJsonDb();
+    const list = Array.isArray(db.user_feedback) ? db.user_feedback : [];
+    const row = list.find((item) => String(item.id) === String(id));
+    if (!row) return { found: false, forbidden: false, screenshotDataUrl: '' };
+    if (!isAdmin && (!userId || String(row.userId || '') !== String(userId))) {
+      return { found: true, forbidden: true, screenshotDataUrl: '' };
+    }
+    return { found: true, forbidden: false, screenshotDataUrl: row.screenshotDataUrl || '' };
   }
 
   async function updateAdminFeedback(id, patch = {}) {
@@ -371,10 +426,10 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
         }
       }
       const { rows } = await pgPool.query(
-        `UPDATE user_feedback SET ${setClauses.join(', ')} WHERE id = $1 RETURNING *`,
+        `UPDATE user_feedback SET ${setClauses.join(', ')} WHERE id = $1 RETURNING ${SUMMARY_SELECT_COLS}`,
         params
       );
-      return rowToFeedback(rows[0]);
+      return rowToFeedbackSummary(rows[0]);
     }
 
     const db = readJsonDb();
@@ -388,7 +443,7 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
     }
     target.updatedAt = now;
     writeJsonDb(db);
-    return rowToFeedback(target);
+    return rowToFeedbackSummary(target);
   }
 
   async function deleteAdminFeedback(id) {
@@ -417,9 +472,9 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
         counts.total += cnt;
         if (r.status === 'open') { counts.open += cnt; counts.pending += cnt; }
         else if (r.status === 'in_progress') { counts.inProgress += cnt; counts.pending += cnt; }
-        else if (r.status === 'resolved') counts.resolved += cnt;
-        else if (r.status === 'adopted') counts.adopted += cnt;
-        else if (r.status === 'closed') counts.closed += cnt;
+        else if (r.status === 'resolved') { counts.resolved += cnt; }
+        else if (r.status === 'adopted') { counts.adopted += cnt; }
+        else if (r.status === 'closed') { counts.closed += cnt; }
       }
       return counts;
     }
@@ -427,7 +482,7 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
       return { total: 0, open: 0, inProgress: 0, resolved: 0, adopted: 0, closed: 0, pending: 0 };
     }
     const db = readJsonDb();
-    const all = (Array.isArray(db.user_feedback) ? db.user_feedback : []).map(rowToFeedback);
+    const all = (Array.isArray(db.user_feedback) ? db.user_feedback : []).map(rowToFeedbackSummary);
     return summarizeStatusCounts(all);
   }
 
@@ -436,6 +491,7 @@ function createFeedbackService({ pgPool, ensurePgSchema, readJsonDb, writeJsonDb
     createFeedback,
     listMyFeedback,
     listAdminFeedback,
+    getFeedbackScreenshot,
     updateAdminFeedback,
     deleteAdminFeedback,
     getSummaryCounts

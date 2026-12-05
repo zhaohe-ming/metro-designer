@@ -67,7 +67,7 @@ flowchart TB
 | `server/` | 31 | ~10,050 | Express 后端（双存储抽象、鉴权、云图乐观锁、作品广场、AI 代理、会员/邀请码、管理员统计） |
 | `desktop/` | 12 | ~1,620 | Windows Electron 壳层（`localProtocol` 离线拦截、`.metro` 原生文件关联读写、安全策略、增量更新） |
 | `android/app/src/` | 3 | ~395 | Android WebView 壳层（`MainActivity`、域名白名单 `ClientPolicy`、SAF 分块导入/导出、Adaptive Icon） |
-| `scripts/` | 9 | ~750 | 生产构建、开源许可文本生成、16 表搬库与逐主键内容摘要核验脚本、Node/画廊测试入口 |
+| `scripts/` | 9 | ~820 | 生产构建、开源许可文本生成、17 表搬库与 8 张核心表逐主键内容摘要核验脚本、Node/画廊测试入口 |
 | `public/` | 8 | ~410 | 静态入口、Windows/Android 下载页、隐私/协议/第三方声明、SEO（`sitemap.xml` / `robots.txt`） |
 
 ---

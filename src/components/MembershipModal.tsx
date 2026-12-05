@@ -354,7 +354,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                 </div>
               ) : (
                 <div className="metro-mm-status-sub">
-                  本地 .metro 工程读写、全 6 套视觉风格、全 6 种轨道制式与自带 API Key 永久免费开放。
+                  本地 .metro 工程读写、全 6 套视觉风格、全 6 种轨道制式免费开放；当前基础版支持自有 API Key，模型调用费用按服务商规则计算。
                 </div>
               )}
             </div>

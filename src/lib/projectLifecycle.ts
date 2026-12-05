@@ -123,6 +123,52 @@ export interface ProjectImportLimitWarning {
 }
 
 /**
+ * 判定云端建档（createMap）成功后，前端是否可把新地图的 proOps 标为「已确认加载」：
+ * - 若本次请求已携带 atomicProOps，则云端与本地内存完全一致 → 返回 newMapId；
+ * - 若带有 sourcePrivateMapId（如冲突另存为副本）且本次未携带 atomicProOps，
+ *   服务端可能已从原图复制了 map_pro_ops，必须返回 null（保持待按需读取），避免导出或进专业运营丢失交路！
+ * - 若为纯新建且无 sourcePrivateMapId，确认云端尚无运营数据 → 返回 newMapId。
+ */
+export function resolvePostCreateProOpsLoadedMapId(params: {
+  newMapId: string;
+  sentAtomicProOps: boolean;
+  sourcePrivateMapId?: string | null;
+  sourceProOpsAlreadyLoaded: boolean;
+}): string | null {
+  if (params.sentAtomicProOps) return params.newMapId;
+  if (params.sourcePrivateMapId && !params.sourceProOpsAlreadyLoaded) {
+    return null;
+  }
+  return params.newMapId;
+}
+
+export type DraftCreateReconcileResult<TMap extends { id: string; revision?: number }> =
+  | { kind: 'saved'; map: TMap }
+  | { kind: 'conflict'; existingMap: TMap };
+
+/**
+ * 处理访客草稿首次云端保存时命中服务端幂等去重（deduplicated: true）的后续提交：
+ * - 若云端已有地图仍停留在 revision === 1（说明只是首次响应丢失、尚无其他设备编辑过），
+ *   立即携带 expectedRevision: 1 调用 updateMap 提交用户重试前新增的修改；
+ * - 若云端 revision > 1（其他设备已修改过该地图），绝不静默丢弃或盲目覆盖，返回 conflict 交由冲突弹窗处理。
+ */
+export async function reconcileDeduplicatedDraftCreate<TMap extends { id: string; revision?: number }>(params: {
+  created: { map: TMap; deduplicated?: boolean };
+  commitUpdate: (existingMap: TMap) => Promise<{ map: TMap }>;
+}): Promise<DraftCreateReconcileResult<TMap>> {
+  const { created, commitUpdate } = params;
+  if (!created.deduplicated) {
+    return { kind: 'saved', map: created.map };
+  }
+  const existingRev = typeof created.map.revision === 'number' ? created.map.revision : 1;
+  if (existingRev > 1) {
+    return { kind: 'conflict', existingMap: created.map };
+  }
+  const updated = await commitUpdate(created.map);
+  return { kind: 'saved', map: updated.map };
+}
+
+/**
  * 在解析截断前检查原始 .metro JSON 是否超过单工程 200 条运营交路上限，
  * 以便导入前明确提醒用户并保留磁盘上的原始文件不被静默覆写。
  */

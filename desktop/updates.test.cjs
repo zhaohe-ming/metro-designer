@@ -65,3 +65,29 @@ test('never prompts when remote release version is older than or equal to curren
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].message, /已是最新版本 v1\.2\.0/);
 });
+
+test('recognizes patch upgrade 1.3.0 -> 1.3.1 and stays quiet once on 1.3.1', async () => {
+  const { isStrictlyNewerVersion } = require('./updates.cjs');
+  assert.equal(isStrictlyNewerVersion('1.3.1', '1.3.0'), true);
+  assert.equal(isStrictlyNewerVersion('1.3.1', '1.3.1'), false);
+  assert.equal(isStrictlyNewerVersion('1.3.0', '1.3.1'), false);
+
+  const updater = new EventEmitter();
+  const dialogs = [];
+  let downloads = 0;
+  updater.checkForUpdates = async () => {};
+  updater.downloadUpdate = async () => { downloads += 1; };
+  const controller = attachUpdates({
+    updater,
+    isPackaged: true,
+    getVersion: () => '1.3.0',
+    getWindow: () => ({ isDestroyed: () => false, setProgressBar: () => {} }),
+    dialog: { showMessageBox: async (_w, opts) => { dialogs.push(opts); return { response: 0 }; } }
+  });
+  await controller.check(false);
+  updater.emit('update-available', { version: '1.3.1' });
+  await settle();
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].message, /v1\.3\.1/);
+  assert.equal(downloads, 1);
+});

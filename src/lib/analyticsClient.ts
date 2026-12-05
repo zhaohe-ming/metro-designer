@@ -45,7 +45,7 @@ export interface AdminStatsTrendPoint {
   exportVideo: number;
   exportPng: number;
   exportSvg: number;
-  aiOfficial: number;
+  aiOfficial: number | null;
   aiByok: number;
   paywallHits: number;
 }
@@ -67,6 +67,7 @@ export interface AdminStatsOverview {
   rangeDays: AdminStatsRangeDays;
   storageMode: 'postgres' | 'json';
   activeHistoryStartDate?: string | null;
+  aiHistoryStartDate?: string | null;
   users: {
     total: number;
     verified: number;
