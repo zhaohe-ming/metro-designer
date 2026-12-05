@@ -375,7 +375,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                 <div className="metro-mm-usage-item">
                   <span>{isEn ? 'Official AI / day' : '今日官方 AI'}</span>
                   <strong>
-                    {usage.aiEditRemaining} / {usage.aiEditLimit}
+                    {Math.max(0, usage.aiEditLimit - usage.aiEditRemaining)} / {usage.aiEditLimit}
                   </strong>
                 </div>
               </div>
