@@ -22,7 +22,8 @@ import {
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape } from 'react-konva';
-import { Button, message, Dropdown, Tooltip, Spin } from 'antd';
+import { Button, message, Dropdown, Tooltip } from 'antd';
+import { TransitTrackGlyph } from './TransitLoader';
 import {
   CheckOutlined,
   CloseOutlined,
@@ -5623,6 +5624,7 @@ const Canvas: React.FC<CanvasProps> = ({
           role="status"
           aria-live="polite"
           className="metro-map-loading"
+          data-interface-theme={darkLoadingSurface ? 'dark' : 'light'}
           style={{
             position: 'absolute',
             inset: 0,
@@ -5634,7 +5636,7 @@ const Canvas: React.FC<CanvasProps> = ({
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, maxWidth: 460, padding: 28, fontSize: 14.5, textAlign: 'center', lineHeight: 1.65 }}>
-            {!amapError && <Spin />}
+            {!amapError && <TransitTrackGlyph size="md" />}
             {amapError === AMAP_KEY_REQUIRED_ERROR ? (
               <>
                 <span style={{ fontWeight: 600 }}>

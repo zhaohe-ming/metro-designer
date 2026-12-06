@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Select, Spin, Tag, message } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Select, Tag, message } from 'antd';
+import TransitLoader from './TransitLoader';
 import {
   BugOutlined,
   BulbOutlined,
@@ -690,9 +691,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
             <div className="metro-fb-section">
               {myError ? <Alert type="error" showIcon message={myError} /> : null}
               {myLoading && myItems.length === 0 ? (
-                <div className="metro-fb-empty">
-                  <Spin />
-                </div>
+                <TransitLoader variant="stage" compact label={isEn ? 'Loading feedback…' : '正在加载反馈记录…'} />
               ) : myItems.length === 0 ? (
                 <div className="metro-fb-empty">
                   {isEn ? 'You have not submitted any feedback yet.' : '你还没有提交过反馈，遇到任何问题或想法欢迎随时告诉我们。'}
@@ -782,9 +781,7 @@ const FeedbackModal: React.FC<FeedbackModalProps> = ({
               {adminError ? <Alert type="error" showIcon message={adminError} /> : null}
 
               {adminLoading && adminItems.length === 0 ? (
-                <div className="metro-fb-empty">
-                  <Spin />
-                </div>
+                <TransitLoader variant="stage" compact label="正在加载收件箱…" />
               ) : adminItems.length === 0 ? (
                 <div className="metro-fb-empty">当前筛选下暂无反馈</div>
               ) : (

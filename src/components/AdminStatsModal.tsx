@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Spin, Tag, message } from 'antd';
+import { Alert, Button, Tag, message } from 'antd';
+import TransitLoader from './TransitLoader';
 import {
   BarChartOutlined,
   CloudOutlined,
@@ -459,10 +460,7 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
         ) : null}
 
         {loading && !data ? (
-          <div className="metro-as-loading">
-            <Spin />
-            <span>正在聚合全站运营指标…</span>
-          </div>
+          <TransitLoader variant="stage" label="正在聚合全站运营指标…" />
         ) : null}
 
         {data ? (

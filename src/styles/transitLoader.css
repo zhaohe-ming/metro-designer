@@ -1,0 +1,324 @@
+/* ============================================================================
+ * TransitCanvas 全站统一轨道流光加载体系（TransitLoader + 全局 AntD Spin 覆盖）
+ * 覆盖：首屏启动、路由切换、画布/草稿/专业运营、重弹窗 Suspense 顶条、列表/面板加载
+ * ========================================================================== */
+
+:root,
+[data-interface-theme="light"] {
+  --metro-tl-bg: #f8fafc;
+  --metro-tl-rail: rgba(148, 163, 184, 0.34);
+  --metro-tl-accent: #2563eb;
+  --metro-tl-accent-soft: rgba(37, 99, 235, 0.22);
+  --metro-tl-station-fill: #ffffff;
+  --metro-tl-station-stroke: #94a3b8;
+  --metro-tl-text: #475569;
+  --metro-tl-brand: #0f172a;
+  --metro-tl-pill-bg: rgba(255, 255, 255, 0.92);
+  --metro-tl-pill-border: rgba(15, 23, 42, 0.1);
+}
+
+body[data-interface-theme="dark"],
+[data-interface-theme="dark"] {
+  --metro-tl-bg: #0b1220;
+  --metro-tl-rail: rgba(148, 163, 184, 0.22);
+  --metro-tl-accent: #60a5fa;
+  --metro-tl-accent-soft: rgba(96, 165, 250, 0.28);
+  --metro-tl-station-fill: #0f172a;
+  --metro-tl-station-stroke: #64748b;
+  --metro-tl-text: #94a3b8;
+  --metro-tl-brand: #f1f5f9;
+  --metro-tl-pill-bg: rgba(15, 23, 42, 0.92);
+  --metro-tl-pill-border: rgba(148, 163, 184, 0.22);
+}
+
+/* ── 三站一轨核心 SVG 动效 ─────────────────────────────────────────────── */
+.metro-tl-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.metro-tl-glyph--xs { width: 48px; height: 14px; }
+.metro-tl-glyph--sm { width: 64px; height: 19px; }
+.metro-tl-glyph--md { width: 84px; height: 25px; }
+.metro-tl-glyph--lg { width: 108px; height: 32px; }
+
+.metro-tl-glyph svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.metro-tl-glyph__rail {
+  stroke: var(--metro-tl-rail);
+}
+
+.metro-tl-glyph__beam {
+  stroke: var(--metro-tl-accent);
+  stroke-dasharray: 28 110;
+  stroke-dashoffset: 32;
+  animation: metro-tl-beam-glide 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.metro-tl-glyph__st {
+  fill: var(--metro-tl-station-fill);
+  stroke: var(--metro-tl-station-stroke);
+  animation: metro-tl-station-pulse 1.35s ease-in-out infinite;
+}
+
+.metro-tl-glyph__st--1 {
+  animation-delay: 0s;
+}
+
+.metro-tl-glyph__st--3 {
+  animation-delay: 0.72s;
+}
+
+.metro-tl-glyph__ic-outer {
+  fill: var(--metro-tl-station-fill);
+  stroke: var(--metro-tl-station-stroke);
+  animation: metro-tl-station-pulse 1.35s ease-in-out 0.36s infinite;
+}
+
+.metro-tl-glyph__ic-core {
+  fill: var(--metro-tl-station-stroke);
+  animation: metro-tl-core-pulse 1.35s ease-in-out 0.36s infinite;
+}
+
+@keyframes metro-tl-beam-glide {
+  0% {
+    stroke-dashoffset: 34;
+    opacity: 0.35;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -104;
+    opacity: 0.35;
+  }
+}
+
+@keyframes metro-tl-station-pulse {
+  0%, 100% {
+    stroke: var(--metro-tl-station-stroke);
+  }
+  26% {
+    stroke: var(--metro-tl-accent);
+  }
+  52% {
+    stroke: var(--metro-tl-station-stroke);
+  }
+}
+
+@keyframes metro-tl-core-pulse {
+  0%, 100% {
+    fill: var(--metro-tl-station-stroke);
+    opacity: 0.55;
+  }
+  26% {
+    fill: var(--metro-tl-accent);
+    opacity: 1;
+  }
+  52% {
+    fill: var(--metro-tl-station-stroke);
+    opacity: 0.55;
+  }
+}
+
+/* ── 1) 全页级过渡（作品广场懒加载 / 独立路由，保证 100dvh 严格居中不塌缩） ── */
+.metro-tl-page {
+  min-height: 100dvh;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+  background: var(--metro-tl-bg);
+  color: var(--metro-tl-text);
+  box-sizing: border-box;
+}
+
+.metro-tl-page__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.metro-tl-page.is-visible .metro-tl-page__card {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.metro-tl-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--metro-tl-brand);
+}
+
+.metro-tl-brand__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--metro-tl-accent);
+  box-shadow: 0 0 0 3px var(--metro-tl-accent-soft);
+}
+
+.metro-tl-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--metro-tl-text);
+  letter-spacing: 0.01em;
+}
+
+/* ── 2) 区域 / 面板 / 卡片内居中加载态 ──────────────────────────────────── */
+.metro-tl-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  padding: 32px 16px;
+  box-sizing: border-box;
+  color: var(--metro-tl-text);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.metro-tl-stage.is-compact {
+  min-height: 112px;
+  padding: 22px 14px;
+  gap: 9px;
+}
+
+.metro-tl-stage.is-visible {
+  opacity: 1;
+}
+
+/* ── 3) 顶部流光细进度条 + 轻浮胶囊（懒加载弹窗 Suspense 反馈） ────────────── */
+.metro-tl-bar-root {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 2100;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.metro-tl-bar-track {
+  position: relative;
+  width: 100%;
+  height: 2.5px;
+  background: var(--metro-tl-accent-soft);
+  overflow: hidden;
+}
+
+.metro-tl-bar-beam {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--metro-tl-accent) 45%, var(--metro-tl-accent) 65%, transparent);
+  animation: metro-tl-topbar-sweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes metro-tl-topbar-sweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(340%); }
+}
+
+.metro-tl-bar-pill {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--metro-tl-pill-bg);
+  border: 1px solid var(--metro-tl-pill-border);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--metro-tl-text);
+  animation: metro-tl-pill-in 160ms ease-out;
+}
+
+@keyframes metro-tl-pill-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── 4) 单行紧凑内联态 ─────────────────────────────────────────────────── */
+.metro-tl-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+}
+
+/* ── 全局覆盖 Ant Design Spin / Message 容器尺寸，确保自定义三站一轨居中不被压扁 ──── */
+body .ant-spin .ant-spin-dot,
+body .ant-spin .metro-tl-glyph {
+  width: auto;
+  height: auto;
+}
+
+body .ant-spin-spinning .metro-tl-glyph--sm {
+  width: 64px;
+  height: 19px;
+}
+
+body .ant-spin-nested-loading > div > .ant-spin .metro-tl-glyph {
+  margin: 0;
+  transform: translate(-50%, -50%);
+}
+
+body .ant-message-custom-content .metro-tl-glyph {
+  margin-inline-end: 8px;
+  vertical-align: middle;
+}
+
+/* ── 减弱动效无障碍适配 ────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .metro-tl-glyph__beam,
+  .metro-tl-glyph__st,
+  .metro-tl-glyph__ic-outer,
+  .metro-tl-glyph__ic-core,
+  .metro-tl-bar-beam {
+    animation: metro-tl-gentle-breathe 2.4s ease-in-out infinite;
+  }
+
+  .metro-tl-glyph__beam {
+    stroke-dasharray: 100 0;
+    stroke-dashoffset: 0;
+  }
+
+  .metro-tl-bar-beam {
+    width: 100%;
+    transform: none;
+  }
+}
+
+@keyframes metro-tl-gentle-breathe {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.95; }
+}

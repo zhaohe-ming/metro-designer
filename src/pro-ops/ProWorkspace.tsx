@@ -12,6 +12,7 @@ import { createId } from '../utils/id';
 import ProCanvasOverlay from './ProCanvasOverlay';
 import ProNumberInput from './ProNumberInput';
 import ProBottomDock from './ProBottomDock';
+import { TransitTrackGlyph } from '../components/TransitLoader';
 import ServicesPanel from './ServicesPanel';
 import SpecsPanel from './SpecsPanel';
 import ConnectionsPanel from './ConnectionsPanel';
@@ -2134,10 +2135,21 @@ const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     isLoadLocked && stageHost
       ? createPortal(
           <div className="pro-stage-top-hud">
-            <span style={{ fontWeight: 700, color: loadStatus === 'error' ? '#d97706' : 'var(--color-primary-600)' }}>
-              {loadStatus === 'loading'
-                ? (isEn ? 'Loading Pro Ops…' : '正在读取云端运营方案…')
-                : (isEn ? 'Pro Ops load failed' : '云端运营方案读取失败')}
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                fontWeight: 700,
+                color: loadStatus === 'error' ? '#d97706' : 'var(--color-primary-600)'
+              }}
+            >
+              {loadStatus === 'loading' ? <TransitTrackGlyph size="xs" /> : null}
+              <span>
+                {loadStatus === 'loading'
+                  ? (isEn ? 'Loading Pro Ops…' : '正在读取云端运营方案…')
+                  : (isEn ? 'Pro Ops load failed' : '云端运营方案读取失败')}
+              </span>
             </span>
             <span>
               {loadStatus === 'loading'

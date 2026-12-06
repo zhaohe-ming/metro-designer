@@ -19,6 +19,7 @@ interface ToolbarProps {
   onExportSvg?: () => void;
   onOpenVideoModal?: () => void;
   onOpenGallery?: () => void;
+  onPrefetchGallery?: () => void;
   onOpenGuide?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -33,6 +34,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   onExportSvg,
   onOpenVideoModal,
   onOpenGallery,
+  onPrefetchGallery,
   onOpenGuide,
   onUndo,
   onRedo,
@@ -133,6 +135,8 @@ const Toolbar: React.FC<ToolbarProps> = ({
             <Button
               className="metro-toolbar__secondary metro-toolbar__gallery"
               icon={<AppstoreOutlined />}
+              onMouseEnter={onPrefetchGallery}
+              onFocus={onPrefetchGallery}
               onClick={onOpenGallery}
             >
               {text.galleryLabel}

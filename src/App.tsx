@@ -44,6 +44,7 @@ import ElasticCapsuleTabs from './components/ElasticCapsuleTabs';
 import CityStylePicker from './components/CityStylePicker';
 import Sidebar from './components/Sidebar';
 import Toolbar from './components/Toolbar';
+import TransitLoader, { TransitTrackGlyph } from './components/TransitLoader';
 import SaveConflictModal, { SaveConflictState } from './components/SaveConflictModal';
 import { buildConflictCopyName, extractSaveConflict, isCloudMapNewer } from './lib/cloudConflict';
 import type { VideoExportConfig } from './components/VideoExportModal';
@@ -143,9 +144,12 @@ import {
 } from './lib/analyticsClient';
 import './styles/membership.css';
 
-const ProWorkspace = React.lazy(() => import('./pro-ops/ProWorkspace'));
+const loadProWorkspace = () => import('./pro-ops/ProWorkspace');
+const loadGalleryPage = () => import('./gallery/GalleryPage');
+
+const ProWorkspace = React.lazy(loadProWorkspace);
 const Canvas = React.lazy(() => import('./components/Canvas'));
-const GalleryPage = React.lazy(() => import('./gallery/GalleryPage'));
+const GalleryPage = React.lazy(loadGalleryPage);
 const PublishDialog = React.lazy(() => import('./gallery/PublishDialog'));
 const GuestAnimationPreview = React.lazy(() => import('./components/GuestAnimationPreview'));
 const VideoExportModal = React.lazy(() => import('./components/VideoExportModal'));
@@ -2367,7 +2371,12 @@ const App: React.FC = () => {
     saveMapInFlightRef.current = true;
     setSaveMapSaving(true);
     setSaveMapVisible(false);
-    message.loading({ content: isSavingAsCopy ? '正在另存为新副本...' : '正在保存地图...', key: 'save-map', duration: 0 });
+    message.loading({
+      icon: <TransitTrackGlyph size="xs" />,
+      content: isSavingAsCopy ? '正在另存为新副本...' : '正在保存地图...',
+      key: 'save-map',
+      duration: 0
+    });
     // 保存接口只返回 id/name/时间/版本号，counts 由前端按当前内存里的数据回填，
     // 避免下次开"我的地图"前还得再请求一次列表才看得到行数。
     const counts = {
@@ -4099,7 +4108,7 @@ const App: React.FC = () => {
     });
   };
   if (publicRoute) return <ConfigProvider theme={antdThemeConfig}><AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
-    <React.Suspense fallback={<div className="metro-guest-loading" role="status">{language === 'en-US' ? 'Loading Gallery…' : '正在加载作品广场…'}</div>}>
+    <React.Suspense fallback={<TransitLoader variant="page" label={language === 'en-US' ? 'Loading Gallery…' : '正在进入作品广场…'} />}>
       <GalleryPage path={publicPath} user={userProfile} language={language} onNavigate={navigatePublic} onEditor={returnToEditor} onAuthenticated={handleAuthenticated} onCopy={copyPublicWork}/>
     </React.Suspense>
   </AntdApp></ConfigProvider>;
@@ -4124,12 +4133,12 @@ const App: React.FC = () => {
     <ConfigProvider theme={antdThemeConfig}>
       <AntdApp className="metro-antd-root" data-interface-theme={resolvedInterfaceTheme}>
     {publishDialogMounted && (
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Opening Publish dialog…' : '正在打开发布窗口…'} />}>
         <PublishDialog source={publishSource} user={userProfile} language={language} onClose={()=>setPublishSource(null)} onDone={()=>{gallery.mine().then(r=>setMyPublications(r.works)).catch(()=>{});}}/>
       </React.Suspense>
     )}
     {guestAnimationMounted && (
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Opening demo preview…' : '正在加载动态示例…'} />}>
         <GuestAnimationPreview open={guestAnimationOpen} onClose={() => setGuestAnimationOpen(false)} />
       </React.Suspense>
     )}
@@ -4243,7 +4252,10 @@ const App: React.FC = () => {
                     {
                       value: 'pro',
                       label: (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <span
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                          onMouseEnter={() => { void loadProWorkspace(); }}
+                        >
                           <span>{language === 'en-US' ? 'Pro Ops' : '专业运营'}</span>
                           {proOps && Array.isArray(proOps.servicePatterns) && proOps.servicePatterns.length > 0 ? (
                             <span
@@ -4270,6 +4282,7 @@ const App: React.FC = () => {
                 onExportSvg={handleExportSvg}
                 onOpenVideoModal={() => setVideoModalOpen(true)}
                 onOpenGallery={openGallery}
+                onPrefetchGallery={() => { void loadGalleryPage(); }}
                 onOpenGuide={() => setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'open_guide' } })}
                 onUndo={workspaceMode === 'pro' && proUndoBridge ? proUndoBridge.undo : handleUndo}
                 onRedo={workspaceMode === 'pro' && proUndoBridge ? proUndoBridge.redo : handleRedo}
@@ -4463,7 +4476,7 @@ const App: React.FC = () => {
               ) : null}
 
               {(!previewMode || guestReady) ? (
-                <React.Suspense fallback={<div className="metro-guest-loading" role="status">正在加载线网画布…</div>}>
+                <React.Suspense fallback={<TransitLoader variant="stage" label={language === 'en-US' ? 'Loading network canvas…' : '正在加载线网画布…'} />}>
                   <Canvas
                     readOnly={workspaceMode === 'pro'}
                 onReadOnlyStationClick={workspaceMode === 'pro' ? proCanvasBridge?.onReadOnlyStationClick : undefined}
@@ -4525,7 +4538,7 @@ const App: React.FC = () => {
               />
                 </React.Suspense>
               )
-              : <div className="metro-guest-loading" role="status">{language === 'en-US' ? 'Opening local draft…' : '正在打开本机草稿…'}</div>}
+              : <TransitLoader variant="stage" label={language === 'en-US' ? 'Opening local draft…' : '正在打开本机草稿…'} />}
               {workspaceMode === 'pro' ? (
                 <div ref={setProStageHost} />
               ) : (
@@ -4545,17 +4558,10 @@ const App: React.FC = () => {
                 <div ref={setProDockHost} className="metro-pro-dock-slot" />
                 <React.Suspense
                   fallback={
-                    <div
-                      style={{
-                        padding: '8px 14px',
-                        borderTop: '1px solid var(--color-border)',
-                        background: 'var(--color-surface)',
-                        fontSize: 12,
-                        color: 'var(--color-text-muted)'
-                      }}
-                    >
-                      {language === 'en-US' ? 'Loading Pro Ops workspace…' : '正在加载专业运营工作台…'}
-                    </div>
+                    <TransitLoader
+                      variant="bar"
+                      label={language === 'en-US' ? 'Loading Pro Ops workspace…' : '正在加载专业运营工作台…'}
+                    />
                   }
                 >
                   <ProWorkspace
@@ -4589,7 +4595,7 @@ const App: React.FC = () => {
         </Layout>
 
         {videoModalMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading video studio…' : '正在加载视频导出工作台…'} />}>
             <VideoExportModal
               key={currentMap?.id || localProject?.id || 'unsaved'}
               open={videoModalOpen}
@@ -4624,7 +4630,7 @@ const App: React.FC = () => {
         )}
 
         {signageModalMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading line signage…' : '正在加载单线导视图…'} />}>
             <LineSignageModal
               open={Boolean(signageLineId)}
               lineId={signageLineId || lastSignageLineIdRef.current}
@@ -4644,7 +4650,7 @@ const App: React.FC = () => {
         )}
 
         {membershipModalMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading membership…' : '正在加载会员中心…'} />}>
             <MembershipModal
               open={membershipModalOpen}
               membership={membership}
@@ -4665,7 +4671,7 @@ const App: React.FC = () => {
         )}
 
         {membership.isAdmin && adminStatsMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label="正在加载统计看板…" />}>
             <AdminStatsModal
               open={adminStatsOpen}
               language={language}
@@ -4677,7 +4683,7 @@ const App: React.FC = () => {
         )}
 
         {feedbackModalMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading Feedback Center…' : '正在加载反馈中心…'} />}>
             <FeedbackModal
               open={feedbackModalOpen}
               initialTab={feedbackModalTab}
@@ -4696,7 +4702,7 @@ const App: React.FC = () => {
         )}
 
         {aiModalMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading AI Assistant…' : '正在加载 AI 助手…'} />}>
             <AIAssistantModal
               open={aiModalOpen}
               busy={aiBusy}
@@ -4956,7 +4962,7 @@ const App: React.FC = () => {
         />
 
         {lightCityPickerMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading Light City…' : '正在加载轻城市样式…'} />}>
             <LightCityPickerModal
               open={lightCityPickerOpen}
               initialArchetype={mapSettings.baseMap.lightCity?.archetype || 'london'}
@@ -4994,7 +5000,7 @@ const App: React.FC = () => {
         )}
 
         {aboutModalMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading About…' : '正在加载关于页…'} />}>
             <AboutPanel
               open={aboutVisible}
               language={language}
@@ -5576,7 +5582,7 @@ const App: React.FC = () => {
           </div>
         </DraggableModal>
         {aiApiSettingsMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading API Settings…' : '正在加载接口设置…'} />}>
             <AIApiSettingsModal
               open={aiApiSettingsOpen}
               language={language}
@@ -5586,7 +5592,7 @@ const App: React.FC = () => {
           </React.Suspense>
         )}
         {amapApiSettingsMounted && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading AMap Settings…' : '正在加载高德设置…'} />}>
             <AmapApiSettingsModal
               open={amapApiSettingsOpen}
               language={language}
