@@ -28,7 +28,7 @@ describe('TransitLoader', () => {
     expect(el).not.toBeNull();
     expect(el?.getAttribute('role')).toBe('status');
     expect(el?.classList.contains('is-visible')).toBe(false);
-    expect(el?.textContent).toContain('TransitCanvas');
+    expect(el?.querySelector('.metro-tl-ring__arc')).not.toBeNull();
     expect(el?.textContent).toContain('正在进入作品广场…');
 
     act(() => {
