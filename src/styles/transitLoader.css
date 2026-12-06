@@ -1,63 +1,106 @@
 /* ============================================================================
- * TransitCanvas 全站统一经典蓝圈加载体系（TransitLoader + 全局 AntD Spin 统一）
- * 覆盖：首屏启动、路由切换、画布/草稿/专业运营、重弹窗 Suspense 顶条、列表/面板加载
+ * TransitCanvas 全站统一「四个蓝点转圈」加载体系（1:1 对齐 Ant Design 原生 Spin）
+ * 覆盖：首屏启动、路由切换、画布/草稿/专业运营、重弹窗 Suspense 胶囊、列表/面板与 Toast
  * ========================================================================== */
 
 :root,
 [data-interface-theme="light"] {
   --metro-tl-bg: #f8fafc;
-  --metro-tl-track: rgba(37, 99, 235, 0.16);
   --metro-tl-accent: #2563eb;
-  --metro-tl-accent-soft: rgba(37, 99, 235, 0.18);
   --metro-tl-text: #475569;
-  --metro-tl-pill-bg: rgba(255, 255, 255, 0.94);
+  --metro-tl-pill-bg: rgba(255, 255, 255, 0.95);
   --metro-tl-pill-border: rgba(15, 23, 42, 0.1);
 }
 
 body[data-interface-theme="dark"],
 [data-interface-theme="dark"] {
   --metro-tl-bg: #0b1220;
-  --metro-tl-track: rgba(96, 165, 250, 0.22);
   --metro-tl-accent: #60a5fa;
-  --metro-tl-accent-soft: rgba(96, 165, 250, 0.24);
   --metro-tl-text: #94a3b8;
   --metro-tl-pill-bg: rgba(15, 23, 42, 0.92);
   --metro-tl-pill-border: rgba(148, 163, 184, 0.22);
 }
 
-/* ── 经典蓝圈核心 SVG 旋转动效 ─────────────────────────────────────────── */
-.metro-tl-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 0;
+/* ── 四个蓝点转圈（与 AntD 5 Spin 像素与动效 1:1 一致） ────────────────── */
+.metro-tl-dots {
+  position: relative;
+  display: inline-block;
   flex-shrink: 0;
+  color: var(--metro-tl-accent);
+  transform: rotate(45deg);
+  animation: metro-tl-dots-rotate 1.2s linear infinite;
 }
 
-.metro-tl-glyph--xs { width: 16px; height: 16px; }
-.metro-tl-glyph--sm { width: 20px; height: 20px; }
-.metro-tl-glyph--md { width: 28px; height: 28px; }
-.metro-tl-glyph--lg { width: 34px; height: 34px; }
-
-.metro-tl-glyph svg {
-  width: 100%;
-  height: 100%;
-  animation: metro-tl-ring-spin 0.8s linear infinite;
+.metro-tl-dots--xs {
+  width: 14px;
+  height: 14px;
+  --metro-tl-dot-item: 6px;
 }
 
-.metro-tl-ring__track {
-  stroke: var(--metro-tl-track);
+.metro-tl-dots--sm {
+  width: 20px;
+  height: 20px;
+  --metro-tl-dot-item: 9px;
 }
 
-.metro-tl-ring__arc {
-  stroke: var(--metro-tl-accent);
-  stroke-dasharray: 28 72;
-  stroke-dashoffset: 0;
+.metro-tl-dots--md {
+  width: 24px;
+  height: 24px;
+  --metro-tl-dot-item: 10.5px;
 }
 
-@keyframes metro-tl-ring-spin {
+.metro-tl-dots--lg {
+  width: 32px;
+  height: 32px;
+  --metro-tl-dot-item: 14px;
+}
+
+.metro-tl-dots__item {
+  position: absolute;
+  display: block;
+  width: var(--metro-tl-dot-item);
+  height: var(--metro-tl-dot-item);
+  background: currentColor;
+  border-radius: 100%;
+  transform: scale(0.75);
+  transform-origin: 50% 50%;
+  opacity: 0.3;
+  animation: metro-tl-dots-pulse 1s linear infinite alternate;
+}
+
+.metro-tl-dots__item:nth-child(1) {
+  top: 0;
+  left: 0;
+  animation-delay: 0s;
+}
+
+.metro-tl-dots__item:nth-child(2) {
+  top: 0;
+  right: 0;
+  animation-delay: 0.4s;
+}
+
+.metro-tl-dots__item:nth-child(3) {
+  right: 0;
+  bottom: 0;
+  animation-delay: 0.8s;
+}
+
+.metro-tl-dots__item:nth-child(4) {
+  bottom: 0;
+  left: 0;
+  animation-delay: 1.2s;
+}
+
+@keyframes metro-tl-dots-rotate {
   to {
-    transform: rotate(360deg);
+    transform: rotate(405deg);
+  }
+}
+
+@keyframes metro-tl-dots-pulse {
+  to {
+    opacity: 1;
   }
 }
 
@@ -77,7 +120,7 @@ body[data-interface-theme="dark"],
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   opacity: 0;
   transform: translateY(4px);
   transition: opacity 160ms ease, transform 160ms ease;
@@ -116,52 +159,29 @@ body[data-interface-theme="dark"],
 .metro-tl-stage.is-compact {
   min-height: 112px;
   padding: 22px 14px;
-  gap: 9px;
+  gap: 10px;
 }
 
 .metro-tl-stage.is-visible {
   opacity: 1;
 }
 
-/* ── 3) 顶部蓝光细进度条 + 轻浮蓝圈胶囊（懒加载弹窗 Suspense 反馈） ──────── */
+/* ── 3) 顶部轻浮四点蓝圈胶囊（懒加载弹窗 Suspense 反馈） ────────────────── */
 .metro-tl-bar-root {
   position: fixed;
   inset: 0 0 auto 0;
   z-index: 2100;
   pointer-events: none;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.metro-tl-bar-track {
-  position: relative;
-  width: 100%;
-  height: 2.5px;
-  background: var(--metro-tl-accent-soft);
-  overflow: hidden;
-}
-
-.metro-tl-bar-beam {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 34%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--metro-tl-accent) 45%, var(--metro-tl-accent) 65%, transparent);
-  animation: metro-tl-topbar-sweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-@keyframes metro-tl-topbar-sweep {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(340%); }
+  justify-content: center;
 }
 
 .metro-tl-bar-pill {
-  margin-top: 12px;
+  margin-top: 14px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
+  gap: 10px;
+  padding: 7px 14px;
   border-radius: 999px;
   background: var(--metro-tl-pill-bg);
   border: 1px solid var(--metro-tl-pill-border);
@@ -187,47 +207,15 @@ body[data-interface-theme="dark"],
   color: inherit;
 }
 
-/* ── 全局统一 Ant Design Spin / Message 容器居中与尺寸 ─────────────────── */
-body .ant-spin .ant-spin-dot,
-body .ant-spin .metro-tl-glyph {
-  width: 20px;
-  height: 20px;
-}
-
-body .ant-spin-sm .metro-tl-glyph {
-  width: 16px;
-  height: 16px;
-}
-
-body .ant-spin-lg .metro-tl-glyph {
-  width: 28px;
-  height: 28px;
-}
-
-body .ant-spin-nested-loading > div > .ant-spin .metro-tl-glyph {
-  margin: 0;
-  transform: translate(-50%, -50%);
-}
-
-body .ant-message-custom-content .metro-tl-glyph {
+/* ── Ant Design message.loading 中四点蓝圈与文案间距对齐 ───────────────── */
+body .ant-message-custom-content .metro-tl-dots {
   margin-inline-end: 8px;
-  vertical-align: -3px;
+  vertical-align: -2px;
 }
 
 /* ── 减弱动效无障碍适配 ────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  .metro-tl-glyph svg {
-    animation: metro-tl-gentle-breathe 2.2s ease-in-out infinite;
+  .metro-tl-dots {
+    animation: none;
   }
-
-  .metro-tl-bar-beam {
-    width: 100%;
-    transform: none;
-    animation: metro-tl-gentle-breathe 2.2s ease-in-out infinite;
-  }
-}
-
-@keyframes metro-tl-gentle-breathe {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 0.95; }
 }

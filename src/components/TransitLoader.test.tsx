@@ -20,7 +20,7 @@ describe('TransitLoader', () => {
     jest.useRealTimers();
   });
 
-  test('page variant fills viewport container and reveals cleanly after anti-flash delay', () => {
+  test('page variant fills viewport container with four-dot spinner and reveals after delay', () => {
     act(() => {
       root.render(<TransitLoader variant="page" label="正在进入作品广场…" />);
     });
@@ -28,7 +28,7 @@ describe('TransitLoader', () => {
     expect(el).not.toBeNull();
     expect(el?.getAttribute('role')).toBe('status');
     expect(el?.classList.contains('is-visible')).toBe(false);
-    expect(el?.querySelector('.metro-tl-ring__arc')).not.toBeNull();
+    expect(el?.querySelectorAll('.metro-tl-dots--lg .metro-tl-dots__item')).toHaveLength(4);
     expect(el?.textContent).toContain('正在进入作品广场…');
 
     act(() => {
@@ -37,7 +37,7 @@ describe('TransitLoader', () => {
     expect(host.querySelector('.metro-tl-page')?.classList.contains('is-visible')).toBe(true);
   });
 
-  test('bar variant avoids flicker on instant cached chunks and appears after 150ms', () => {
+  test('bar variant avoids flicker on cached chunks and shows floating four-dot pill after 150ms', () => {
     act(() => {
       root.render(<TransitLoader variant="bar" label="正在加载视频导出工作台…" />);
     });
@@ -47,10 +47,11 @@ describe('TransitLoader', () => {
       jest.advanceTimersByTime(160);
     });
     expect(host.querySelector('.metro-tl-bar-root')).not.toBeNull();
+    expect(host.querySelectorAll('.metro-tl-bar-pill .metro-tl-dots__item')).toHaveLength(4);
     expect(host.textContent).toContain('正在加载视频导出工作台…');
   });
 
-  test('stage and inline variants render immediately with track glyph SVG', () => {
+  test('stage and inline variants render immediately with four-dot blue spinners', () => {
     act(() => {
       root.render(
         <>
@@ -62,6 +63,7 @@ describe('TransitLoader', () => {
     });
     expect(host.querySelector('.metro-tl-stage.is-compact.is-visible')).not.toBeNull();
     expect(host.querySelector('.metro-tl-inline')).not.toBeNull();
-    expect(host.querySelectorAll('.metro-tl-glyph svg')).toHaveLength(3);
+    expect(host.querySelectorAll('.metro-tl-dots')).toHaveLength(3);
+    expect(host.querySelectorAll('.metro-tl-dots__item')).toHaveLength(12);
   });
 });

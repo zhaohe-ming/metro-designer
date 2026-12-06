@@ -9,33 +9,18 @@ interface TransitTrackGlyphProps {
 }
 
 /**
- * 全站统一经典蓝圈加载指示器（纯 SVG + CSS 硬件加速，零外部依赖）：
- * 柔和圆环底轨 + 主题蓝圆弧平滑旋转，浅/深色自适应，视觉上与按钮/Toast 加载圈完全一致。
- * 同时注册为 Ant Design Spin 默认指示器，确保全站不会出现两套不一致的加载图标。
+ * 全站统一「四个蓝点转圈」加载指示器（1:1 复刻 Ant Design 原生 Spin 四点动画，零外部依赖）：
+ * 4 个主题蓝圆点按正方形四角排布，整体 45deg → 405deg 匀速旋转并交错呼吸。
  */
 export const TransitTrackGlyph: React.FC<TransitTrackGlyphProps> = ({ size = 'md', className }) => (
   <span
-    className={`metro-tl-glyph metro-tl-glyph--${size}${className ? ` ${className}` : ''}`}
+    className={`metro-tl-dots metro-tl-dots--${size}${className ? ` ${className}` : ''}`}
     aria-hidden="true"
   >
-    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <circle
-        cx="12"
-        cy="12"
-        r="9.25"
-        className="metro-tl-ring__track"
-        strokeWidth="2.5"
-      />
-      <circle
-        cx="12"
-        cy="12"
-        r="9.25"
-        className="metro-tl-ring__arc"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-        pathLength={100}
-      />
-    </svg>
+    <i className="metro-tl-dots__item" />
+    <i className="metro-tl-dots__item" />
+    <i className="metro-tl-dots__item" />
+    <i className="metro-tl-dots__item" />
   </span>
 );
 
@@ -59,11 +44,11 @@ const DEFAULT_DELAY_BY_VARIANT: Record<TransitLoaderVariant, number> = {
 };
 
 /**
- * 全站统一加载状态组件（统一使用经典蓝圈）：
+ * 全站统一加载状态组件（统一使用四个蓝点转圈）：
  * - page：全屏 100dvh 居中过渡页（彻底解决作品广场等懒加载路由塌缩成顶部一行字的问题）
  * - stage：区域 / 弹窗内居中加载态（画布、草稿、广场列表、统计、反馈、封面预览等）
- * - bar：视口顶部 2.5px 蓝光细进度条 + 轻浮蓝圈胶囊（专治重弹窗 Suspense 首次拉包无反馈）
- * - inline：单行紧凑蓝圈 + 文案（用于顶部保护条等窄横条）
+ * - bar：视口顶部轻浮胶囊 + 四点蓝圈（专治重弹窗 Suspense 首次拉包无反馈）
+ * - inline：单行紧凑四点蓝圈 + 文案（用于顶部保护条等窄横条）
  */
 const TransitLoader: React.FC<TransitLoaderProps> = ({
   variant = 'stage',
@@ -93,15 +78,10 @@ const TransitLoader: React.FC<TransitLoaderProps> = ({
         role="status"
         aria-live="polite"
       >
-        <div className="metro-tl-bar-track" aria-hidden="true">
-          <div className="metro-tl-bar-beam" />
+        <div className="metro-tl-bar-pill">
+          <TransitTrackGlyph size="xs" />
+          {label ? <span>{label}</span> : null}
         </div>
-        {label ? (
-          <div className="metro-tl-bar-pill">
-            <TransitTrackGlyph size="xs" />
-            <span>{label}</span>
-          </div>
-        ) : null}
       </div>
     );
   }
