@@ -39,7 +39,8 @@ module.exports = function registerMembershipRoutes(app, ctx) {
         limits: m.limits,
         usage: null,
         myReferralCode: null,
-        redeemedCodes: []
+        redeemedCodes: [],
+        offlineLease: null
       };
     }
 
@@ -87,7 +88,11 @@ module.exports = function registerMembershipRoutes(app, ctx) {
         aiTranslateRemaining: aiUsage.translateRemaining
       },
       myReferralCode,
-      redeemedCodes
+      redeemedCodes,
+      offlineLease:
+        typeof membership.issueOfflineLeaseForContext === 'function'
+          ? membership.issueOfflineLeaseForContext(m)
+          : null
     };
   }
 

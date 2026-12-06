@@ -4,6 +4,7 @@ const {
   TIER_LIMITS,
   resolveMembershipMode,
   isMembershipActiveForUser,
+  verifyOfflineLease,
   createMembershipService
 } = require('./lib/membership');
 
@@ -269,4 +270,81 @@ test('consumePendingInviteOnVerify retains pendingInviteCode on failure and allo
   const ctxAfterRetry = await service.resolveUserContext('u_user1');
   assert.equal(ctxAfterRetry.realTier, 'founding');
   assert.equal(ctxAfterRetry.pendingInviteCode, null);
+});
+
+test('offline entitlement lease signing respects admin_only vs live mode, caps pro duration, and detects tampering/clock rollback', async () => {
+  const nowMs = Date.parse('2026-12-06T05:00:00.000Z');
+  const { service: adminOnlySvc } = createMockEnv('admin_only');
+  assert.equal(adminOnlySvc.getPublicRegistrationPolicy(nowMs).membershipMode, 'admin_only');
+
+  // Regular user in admin_only mode gets no lease
+  const regularCtx = await adminOnlySvc.resolveUserContext('u_user1', nowMs);
+  assert.equal(adminOnlySvc.issueOfflineLeaseForContext(regularCtx, nowMs), null);
+
+  // Admin in admin_only mode: Free -> no lease; simulated Pro -> valid 14d Ed25519 lease
+  const adminFreeCtx = await adminOnlySvc.resolveUserContext('u_admin', nowMs);
+  assert.equal(adminOnlySvc.issueOfflineLeaseForContext(adminFreeCtx, nowMs), null);
+
+  const adminProCtx = await adminOnlySvc.setAdminOverride('u_admin', 'pro');
+  const adminProLease = adminOnlySvc.issueOfflineLeaseForContext(adminProCtx, nowMs);
+  assert.ok(adminProLease);
+  assert.equal(adminProLease.alg, 'Ed25519');
+  assert.equal(adminProLease.payload.tier, 'pro');
+  assert.equal(adminProLease.payload.mode, 'admin_only');
+  assert.equal(adminProLease.payload.isAdmin, true);
+  assert.equal(
+    verifyOfflineLease(adminProLease, { publicKeyPem: adminOnlySvc.getOfflineLeasePublicKey(), nowMs }).valid,
+    true
+  );
+
+  // Live mode: short 5-day Pro caps lease at 5 days (never exceeds membership expiry)
+  const { service: liveSvc } = createMockEnv('live');
+  assert.equal(liveSvc.getPublicRegistrationPolicy(nowMs).membershipMode, 'live');
+  const [shortCode] = await liveSvc.generateAdminInvites('u_admin', {
+    kind: 'single',
+    grantTier: 'pro',
+    grantDays: 5,
+    maxUses: 1
+  });
+  await liveSvc.redeemInviteCode('u_user1', shortCode.code, { nowMs });
+  const proCtx = await liveSvc.resolveUserContext('u_user1', nowMs);
+  const proLease = liveSvc.issueOfflineLeaseForContext(proCtx, nowMs);
+  assert.ok(proLease);
+  assert.equal(proLease.payload.leaseExpiresAt, proCtx.expiresAt);
+
+  // Founding gets 30-day renewable lease
+  const [paidCode] = await liveSvc.generateAdminInvites('u_admin', { kind: 'beta_founding', count: 1, maxUses: 1 });
+  await liveSvc.redeemInviteCode('u_user2', paidCode.code, { nowMs });
+  const foundingCtx = await liveSvc.resolveUserContext('u_user2', nowMs);
+  const foundingLease = liveSvc.issueOfflineLeaseForContext(foundingCtx, nowMs);
+  assert.ok(foundingLease);
+  assert.equal(foundingLease.payload.tier, 'founding');
+  assert.equal(Date.parse(foundingLease.payload.leaseExpiresAt) - nowMs, 30 * 86400_000);
+
+  // Tampered payload MUST fail signature check
+  const tampered = {
+    ...proLease,
+    payload: { ...proLease.payload, tier: 'founding', membershipExpiresAt: null }
+  };
+  assert.equal(
+    verifyOfflineLease(tampered, { publicKeyPem: liveSvc.getOfflineLeasePublicKey(), nowMs }).reason,
+    'invalid_signature'
+  );
+
+  // Expired lease MUST fail
+  const afterExpiry = Date.parse(proLease.payload.leaseExpiresAt) + 1000;
+  assert.equal(
+    verifyOfflineLease(proLease, { publicKeyPem: liveSvc.getOfflineLeasePublicKey(), nowMs: afterExpiry }).reason,
+    'expired'
+  );
+
+  // Clock rollback MUST fail
+  assert.equal(
+    verifyOfflineLease(proLease, {
+      publicKeyPem: liveSvc.getOfflineLeasePublicKey(),
+      nowMs: nowMs + 60_000,
+      maxSeenMs: nowMs + 2 * 86400_000
+    }).reason,
+    'clock_rollback'
+  );
 });

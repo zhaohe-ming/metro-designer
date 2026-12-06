@@ -131,10 +131,11 @@ import type { MembershipModalTab } from './components/MembershipModal';
 import type { FeedbackModalTab } from './components/FeedbackModal';
 import {
   applyPngCornerWatermark,
+  clearClientOfflineLease,
   DEFAULT_UNRESTRICTED_MEMBERSHIP,
-  fetchMyMembership,
   getTierDisplayMeta,
-  MembershipSnapshot
+  MembershipSnapshot,
+  resolveClientMembership
 } from './lib/membership';
 import {
   detectClientPlatform,
@@ -751,18 +752,14 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!userProfile?.id) {
-      setMembership(DEFAULT_UNRESTRICTED_MEMBERSHIP);
-      return;
-    }
     let cancelled = false;
-    void fetchMyMembership().then((snap) => {
+    void resolveClientMembership({ userId: userProfile?.id || null }).then((snap) => {
       if (!cancelled) setMembership(snap);
     });
     return () => {
       cancelled = true;
     };
-  }, [userProfile?.id, membershipModalOpen]);
+  }, [userProfile?.id, membershipModalOpen, isOnline]);
 
   // ── 专业运营模式（Pro Operations Mode）旁路状态：普通绘制时保持冷引用，零拷贝、零包体加载 ──
   const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'pro'>('studio');
@@ -1136,6 +1133,7 @@ const App: React.FC = () => {
         // 偶发网络波动或后端冷启动保留 7 天有效期内的本地会话，避免把已登录用户误踢回登录页。
         if (getToken() === token && (error?.status === 401 || error?.status === 404)) {
           clearAuthSession();
+          void clearClientOfflineLease();
           setUserProfile(null);
         }
         if (mapOpeningRequestRef.current === 0) {
@@ -1680,6 +1678,7 @@ const App: React.FC = () => {
     if (!/^\/(gallery|works)(\/|$)/.test(window.location.pathname)) window.history.replaceState({}, '', '/');
     revokeBlobUrl(userProfile?.avatar);
     clearAuthSession();
+    void clearClientOfflineLease();
     try { localStorage.removeItem(LAST_MAP_KEY); } catch { /* ignore */ }
     setUserProfile(null);
     setLines([]);
@@ -4654,12 +4653,19 @@ const App: React.FC = () => {
             <MembershipModal
               open={membershipModalOpen}
               membership={membership}
+              isSignedIn={Boolean(userProfile)}
+              userId={userProfile?.id || null}
               initialTab={membershipModalTab}
               gateReason={membershipGateReason}
               language={language}
               onClose={() => {
                 setMembershipModalOpen(false);
                 setMembershipGateReason(null);
+              }}
+              onRequireLogin={() => {
+                setMembershipModalOpen(false);
+                setMembershipGateReason(null);
+                requestGuestAuth(null);
               }}
               onMembershipChange={(next) => {
                 setMembership(next);

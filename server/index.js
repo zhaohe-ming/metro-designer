@@ -531,7 +531,8 @@ const membership = createMembershipService({
   readJsonDb,
   writeJsonDb,
   storage,
-  galleryAdmins: resolveGalleryAdmins(process.env.GALLERY_ADMIN_EMAILS)
+  galleryAdmins: resolveGalleryAdmins(process.env.GALLERY_ADMIN_EMAILS),
+  leaseSecret: JWT_SECRET
 });
 console.log(
   `[membership] mode=${membership.getMode()} inviteGate=${membership.getInviteGateMode()} earlyBirdEndAt=${membership.getEarlyBirdEndAt() || 'unset'}`

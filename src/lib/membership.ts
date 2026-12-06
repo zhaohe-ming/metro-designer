@@ -1,13 +1,39 @@
 import { ApiError } from '../api';
 import { getStoredToken } from './authSession';
+import type { DesktopOfflineEntitlementState } from './desktopClient';
 
 const API_BASE_URL = (process.env.REACT_APP_API_BASE_URL || '').replace(/\/$/, '');
+const CLIENT_ENTITLEMENT_CACHE_KEY = 'metro_entitlement_cache_v1';
+const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 
 export type MembershipMode = 'off' | 'admin_only' | 'live';
 export type InviteGateMode = 'off' | 'required';
 export type LaunchPhase = 'early_bird' | 'public_launch';
 export type MembershipTier = 'free' | 'pro' | 'founding';
 export type InviteCodeKind = 'beta_free' | 'beta_founding' | 'single' | 'campaign' | 'referral' | 'edu';
+
+export interface OfflineLeasePayload {
+  v: 1;
+  userId: string;
+  tier: 'pro' | 'founding';
+  mode: MembershipMode;
+  isAdmin: boolean;
+  foundingNumber: number | null;
+  source: string;
+  membershipExpiresAt: string | null;
+  issuedAt: string;
+  leaseExpiresAt: string;
+  limits: MembershipLimits;
+}
+
+export interface OfflineEntitlementLease {
+  v: 1;
+  alg: 'Ed25519';
+  kid: string;
+  payload: OfflineLeasePayload;
+  signature: string;
+  publicKeyPem: string;
+}
 
 export interface PricingCatalog {
   earlyBirdFoundingCny: number;
@@ -30,6 +56,7 @@ export const DEFAULT_PRICING_CATALOG: PricingCatalog = {
 };
 
 export interface RegistrationPolicy {
+  membershipMode?: MembershipMode;
   phase: LaunchPhase;
   earlyBirdActive: boolean;
   earlyBirdEndAt: string | null;
@@ -124,7 +151,26 @@ export interface MembershipSnapshot {
   usage: MembershipUsage | null;
   myReferralCode: InviteCodeRecord | null;
   redeemedCodes: InviteRedemptionRecord[];
+  offlineLease?: OfflineEntitlementLease | null;
+  offlineActive?: boolean;
 }
+
+export const FREE_TIER_LIMITS: MembershipLimits = {
+  maxCloudMaps: 5,
+  maxPublicGallery: 3,
+  allowSvgExport: false,
+  allowSignageSvg: false,
+  pngMaxScale: 2,
+  exportWatermark: true,
+  videoMaxResolution: '720p',
+  videoMaxFps: 30,
+  videoWatermark: true,
+  maxProOpsPatterns: 2,
+  maxProOpsExpressPatterns: 1,
+  allowFullRidership: false,
+  aiDailyEditLimit: 5,
+  aiDailyTranslateLimit: 20
+};
 
 export const DEFAULT_UNRESTRICTED_MEMBERSHIP: MembershipSnapshot = {
   mode: 'admin_only',
@@ -163,8 +209,76 @@ export const DEFAULT_UNRESTRICTED_MEMBERSHIP: MembershipSnapshot = {
   },
   usage: null,
   myReferralCode: null,
-  redeemedCodes: []
+  redeemedCodes: [],
+  offlineLease: null,
+  offlineActive: false
 };
+
+export function createFreeEnforcedMembership(
+  policy?: RegistrationPolicy | null,
+  options?: { isAdmin?: boolean; mode?: MembershipMode; offlineActive?: boolean }
+): MembershipSnapshot {
+  const mode: MembershipMode = options?.mode || policy?.membershipMode || 'live';
+  return {
+    mode,
+    inviteGateMode: policy?.inviteGateMode || 'off',
+    phase: policy?.phase || 'early_bird',
+    earlyBirdActive: policy ? policy.earlyBirdActive : true,
+    earlyBirdEndAt: policy?.earlyBirdEndAt ?? null,
+    graceActive: policy ? policy.graceActive : false,
+    pricing: policy?.pricing || DEFAULT_PRICING_CATALOG,
+    uiVisible: true,
+    enforced: true,
+    isAdmin: Boolean(options?.isAdmin),
+    effectiveTier: 'free',
+    realTier: 'free',
+    source: options?.offlineActive ? 'offline_free' : 'default',
+    expiresAt: null,
+    foundingNumber: null,
+    adminOverrideTier: null,
+    adminOverridePhase: null,
+    pendingInviteCode: null,
+    limits: { ...FREE_TIER_LIMITS },
+    usage: null,
+    myReferralCode: null,
+    redeemedCodes: [],
+    offlineLease: null,
+    offlineActive: Boolean(options?.offlineActive)
+  };
+}
+
+export function createOfflineLeaseMembership(
+  lease: OfflineEntitlementLease,
+  policy?: RegistrationPolicy | null
+): MembershipSnapshot {
+  const p = lease.payload;
+  return {
+    mode: p.mode,
+    inviteGateMode: policy?.inviteGateMode || 'off',
+    phase: policy?.phase || 'early_bird',
+    earlyBirdActive: policy ? policy.earlyBirdActive : true,
+    earlyBirdEndAt: policy?.earlyBirdEndAt ?? null,
+    graceActive: policy ? policy.graceActive : false,
+    pricing: policy?.pricing || DEFAULT_PRICING_CATALOG,
+    uiVisible: true,
+    enforced: true,
+    isAdmin: Boolean(p.isAdmin),
+    effectiveTier: p.tier,
+    realTier: p.tier,
+    source: 'offline_lease',
+    expiresAt: p.membershipExpiresAt,
+    foundingNumber: p.foundingNumber,
+    adminOverrideTier: null,
+    adminOverridePhase: null,
+    pendingInviteCode: null,
+    limits: { ...p.limits },
+    usage: null,
+    myReferralCode: null,
+    redeemedCodes: [],
+    offlineLease: lease,
+    offlineActive: true
+  };
+}
 
 export function getTierDisplayMeta(
   tier: MembershipTier,
@@ -241,25 +355,251 @@ export async function previewPublicInviteCode(code: string): Promise<InvitePrevi
   return data as InvitePreviewResult;
 }
 
-export async function fetchMyMembership(): Promise<MembershipSnapshot> {
-  const token = getStoredToken();
-  if (!token) return DEFAULT_UNRESTRICTED_MEMBERSHIP;
+interface LocalEntitlementCache {
+  mode: MembershipMode;
+  maxSeenMs: number;
+  lease: OfflineEntitlementLease | null;
+  adminOfflineFreeUserId: string | null;
+}
+
+function normalizeMembershipMode(raw: unknown, fallback: MembershipMode = 'admin_only'): MembershipMode {
+  if (raw === 'off' || raw === 'admin_only' || raw === 'live') return raw;
+  return fallback;
+}
+
+export function getDefaultMembershipMode(): MembershipMode {
+  return normalizeMembershipMode(
+    String(process.env.REACT_APP_MEMBERSHIP_DEFAULT_MODE || '').trim().toLowerCase(),
+    'admin_only'
+  );
+}
+
+function readLocalEntitlementCache(): LocalEntitlementCache {
+  const defaultMode = getDefaultMembershipMode();
   try {
-    return await membershipRequest<MembershipSnapshot>('/api/membership/me', { method: 'GET' });
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { mode: defaultMode, maxSeenMs: 0, lease: null, adminOfflineFreeUserId: null };
+    }
+    const raw = window.localStorage.getItem(CLIENT_ENTITLEMENT_CACHE_KEY);
+    if (!raw) return { mode: defaultMode, maxSeenMs: 0, lease: null, adminOfflineFreeUserId: null };
+    const parsed = JSON.parse(raw);
+    return {
+      mode: normalizeMembershipMode(parsed?.mode, defaultMode),
+      maxSeenMs: Number.isFinite(Number(parsed?.maxSeenMs)) ? Math.max(0, Number(parsed.maxSeenMs)) : 0,
+      lease: parsed?.lease && typeof parsed.lease === 'object' ? (parsed.lease as OfflineEntitlementLease) : null,
+      adminOfflineFreeUserId:
+        typeof parsed?.adminOfflineFreeUserId === 'string' && parsed.adminOfflineFreeUserId
+          ? parsed.adminOfflineFreeUserId
+          : null
+    };
   } catch {
-    return DEFAULT_UNRESTRICTED_MEMBERSHIP;
+    return { mode: defaultMode, maxSeenMs: 0, lease: null, adminOfflineFreeUserId: null };
   }
 }
 
+function writeLocalEntitlementCache(next: LocalEntitlementCache): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(CLIENT_ENTITLEMENT_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+function isLocalLeaseTemporallyValid(
+  lease: OfflineEntitlementLease | null,
+  maxSeenMs: number,
+  nowMs = Date.now()
+): lease is OfflineEntitlementLease {
+  if (!lease || lease.v !== 1 || lease.alg !== 'Ed25519' || !lease.signature || !lease.payload) return false;
+  const p = lease.payload;
+  if (!p.userId || (p.tier !== 'pro' && p.tier !== 'founding') || !p.limits) return false;
+  if (maxSeenMs > 0 && nowMs + CLOCK_SKEW_TOLERANCE_MS < maxSeenMs) return false;
+  const issuedMs = Date.parse(p.issuedAt);
+  const leaseExpMs = Date.parse(p.leaseExpiresAt);
+  if (!Number.isFinite(issuedMs) || !Number.isFinite(leaseExpMs)) return false;
+  if (issuedMs > nowMs + CLOCK_SKEW_TOLERANCE_MS || leaseExpMs <= nowMs) return false;
+  if (p.membershipExpiresAt) {
+    const memberExpMs = Date.parse(p.membershipExpiresAt);
+    if (!Number.isFinite(memberExpMs) || memberExpMs <= nowMs) return false;
+  }
+  return true;
+}
+
+async function readOfflineEntitlementState(nowMs = Date.now()): Promise<DesktopOfflineEntitlementState> {
+  const bridge = typeof window !== 'undefined' ? window.metroDesktop : undefined;
+  if (bridge && typeof bridge.getOfflineEntitlementState === 'function') {
+    try {
+      const desktopState = await bridge.getOfflineEntitlementState();
+      if (desktopState && typeof desktopState === 'object') {
+        return {
+          mode: normalizeMembershipMode(desktopState.mode, getDefaultMembershipMode()),
+          lease: desktopState.lease || null,
+          leaseStatus: desktopState.leaseStatus || 'none',
+          maxSeenMs: Number(desktopState.maxSeenMs) || 0,
+          adminOfflineFreeUserId: desktopState.adminOfflineFreeUserId || null
+        };
+      }
+    } catch {
+      /* fallback to local cache */
+    }
+  }
+  const local = readLocalEntitlementCache();
+  const rolledBack = local.maxSeenMs > 0 && nowMs + CLOCK_SKEW_TOLERANCE_MS < local.maxSeenMs;
+  if (!rolledBack && nowMs > local.maxSeenMs + 60_000) {
+    writeLocalEntitlementCache({ ...local, maxSeenMs: nowMs });
+  }
+  const validLease = isLocalLeaseTemporallyValid(local.lease, local.maxSeenMs, nowMs) ? local.lease : null;
+  return {
+    mode: local.mode,
+    lease: validLease,
+    leaseStatus: validLease ? 'valid' : rolledBack ? 'clock_rollback' : local.lease ? 'expired' : 'none',
+    maxSeenMs: Math.max(local.maxSeenMs, rolledBack ? local.maxSeenMs : nowMs),
+    adminOfflineFreeUserId: local.adminOfflineFreeUserId
+  };
+}
+
+async function syncOfflineEntitlementState(
+  patch: {
+    mode?: MembershipMode;
+    lease?: OfflineEntitlementLease | null;
+    clearLease?: boolean;
+    adminOfflineFreeUserId?: string | null;
+  },
+  nowMs = Date.now()
+): Promise<void> {
+  const prev = readLocalEntitlementCache();
+  const next: LocalEntitlementCache = {
+    mode: patch.mode ? normalizeMembershipMode(patch.mode, prev.mode) : prev.mode,
+    maxSeenMs: Math.max(prev.maxSeenMs, nowMs),
+    lease: patch.clearLease ? null : patch.lease !== undefined ? patch.lease : prev.lease,
+    adminOfflineFreeUserId: patch.clearLease
+      ? null
+      : patch.adminOfflineFreeUserId !== undefined
+        ? patch.adminOfflineFreeUserId
+        : prev.adminOfflineFreeUserId
+  };
+  writeLocalEntitlementCache(next);
+
+  const bridge = typeof window !== 'undefined' ? window.metroDesktop : undefined;
+  if (bridge && typeof bridge.syncOfflineEntitlementState === 'function') {
+    try {
+      await bridge.syncOfflineEntitlementState(patch);
+    } catch {
+      /* ignore transient IPC failure */
+    }
+  }
+}
+
+export async function syncClientEntitlementFromSnapshot(
+  snap: MembershipSnapshot,
+  userId?: string | null
+): Promise<void> {
+  const effectiveUserId = userId || snap.offlineLease?.payload?.userId || null;
+  const hasValidLease = Boolean(snap.offlineLease);
+  const adminOfflineFreeUserId =
+    !hasValidLease && snap.isAdmin && snap.enforced && snap.effectiveTier === 'free' && effectiveUserId
+      ? String(effectiveUserId)
+      : null;
+  await syncOfflineEntitlementState({
+    mode: snap.mode,
+    lease: snap.offlineLease || null,
+    clearLease: !hasValidLease && !adminOfflineFreeUserId,
+    adminOfflineFreeUserId
+  });
+}
+
+export async function clearClientOfflineLease(): Promise<void> {
+  const prev = readLocalEntitlementCache();
+  writeLocalEntitlementCache({
+    mode: prev.mode,
+    maxSeenMs: Math.max(prev.maxSeenMs, Date.now()),
+    lease: null,
+    adminOfflineFreeUserId: null
+  });
+  const bridge = typeof window !== 'undefined' ? window.metroDesktop : undefined;
+  if (bridge && typeof bridge.clearOfflineEntitlementLease === 'function') {
+    try {
+      await bridge.clearOfflineEntitlementLease();
+    } catch {
+      /* ignore transient IPC failure */
+    }
+  }
+}
+
+/**
+ * 统一解析当前端（Web / 桌面端）的有效会员快照：
+ * - 管理员内测模式（admin_only）下，未登录与普通用户默认不受限制；管理员可完整测试含离线凭证在内的全链路；
+ * - 正式开启收费（live）后，未登录或离线 Free 用户默认按 Free 档执行，避免退登/断网绕过限制；
+ * - 付费 Pro / Founding 用户在桌面端登录一次后获得 Ed25519 签名的 14/30 天离线凭证，断网期间照常离线使用全功能，联网自动静默续期。
+ */
+export async function resolveClientMembership(options: {
+  userId?: string | null;
+  nowMs?: number;
+} = {}): Promise<MembershipSnapshot> {
+  const nowMs = options.nowMs ?? Date.now();
+  const userId = options.userId ? String(options.userId) : null;
+  const token = getStoredToken();
+
+  if (userId && token) {
+    try {
+      const snap = await membershipRequest<MembershipSnapshot>('/api/membership/me', { method: 'GET' });
+      await syncClientEntitlementFromSnapshot(snap, userId);
+      return snap;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        await clearClientOfflineLease();
+      } else {
+        const offline = await readOfflineEntitlementState(nowMs);
+        if (offline.lease && String(offline.lease.payload?.userId) === userId) {
+          return createOfflineLeaseMembership(offline.lease);
+        }
+        if (offline.mode === 'live') {
+          return createFreeEnforcedMembership(null, { mode: 'live', offlineActive: true });
+        }
+        if (offline.mode === 'admin_only' && offline.adminOfflineFreeUserId === userId) {
+          return createFreeEnforcedMembership(null, { mode: 'admin_only', isAdmin: true, offlineActive: true });
+        }
+        return DEFAULT_UNRESTRICTED_MEMBERSHIP;
+      }
+    }
+  }
+
+  // 未登录（或凭证失效）：若在线拉到注册策略则更新最新模式；
+  // 仅当明确登出 / 401 时由调用方清空离线凭证，这样 14/30 天桌面离线凭证不会因 7 天免登会话空闲过期而被误删。
+  const policy = await fetchRegistrationPolicy();
+  if (policy?.membershipMode) {
+    await syncOfflineEntitlementState({ mode: policy.membershipMode }, nowMs);
+  }
+  const persisted = await readOfflineEntitlementState(nowMs);
+  const resolvedMode = policy?.membershipMode || persisted.mode;
+  // 桌面端处于离线状态且主进程 DPAPI 持有未过期的有效签名离线凭证（且未被显式登出清理）时，继续平滑放行离线权益
+  const isDesktop = typeof window !== 'undefined' && Boolean(window.metroDesktop?.getOfflineEntitlementState);
+  if (isDesktop && !policy && persisted.lease) {
+    return createOfflineLeaseMembership(persisted.lease, null);
+  }
+  if (resolvedMode === 'live') {
+    return createFreeEnforcedMembership(policy, { mode: 'live', offlineActive: !policy });
+  }
+  return DEFAULT_UNRESTRICTED_MEMBERSHIP;
+}
+
+export async function fetchMyMembership(userId?: string | null): Promise<MembershipSnapshot> {
+  return resolveClientMembership({ userId });
+}
+
 export async function setAdminMembershipOverride(
-  patch: MembershipTier | null | { tier?: MembershipTier | null; phase?: LaunchPhase | null }
+  patch: MembershipTier | null | { tier?: MembershipTier | null; phase?: LaunchPhase | null },
+  userId?: string | null
 ): Promise<MembershipSnapshot> {
   const body =
     patch && typeof patch === 'object' ? patch : { tier: patch };
-  return membershipRequest<MembershipSnapshot>('/api/membership/admin-override', {
+  const snap = await membershipRequest<MembershipSnapshot>('/api/membership/admin-override', {
     method: 'PUT',
     body: JSON.stringify(body)
   });
+  await syncClientEntitlementFromSnapshot(snap, userId);
+  return snap;
 }
 
 export async function previewInviteCode(code: string): Promise<InvitePreviewResult> {
@@ -270,16 +610,25 @@ export async function previewInviteCode(code: string): Promise<InvitePreviewResu
 }
 
 export async function redeemInviteCode(
-  code: string
+  code: string,
+  userId?: string | null
 ): Promise<{
   ok: boolean;
   redemption: { code: string; grantedTier: string; grantedDays: number | null; description: string };
   membership: MembershipSnapshot;
 }> {
-  return membershipRequest('/api/invites/redeem', {
+  const res = await membershipRequest<{
+    ok: boolean;
+    redemption: { code: string; grantedTier: string; grantedDays: number | null; description: string };
+    membership: MembershipSnapshot;
+  }>('/api/invites/redeem', {
     method: 'POST',
     body: JSON.stringify({ code: code.trim() })
   });
+  if (res?.membership) {
+    await syncClientEntitlementFromSnapshot(res.membership, userId);
+  }
+  return res;
 }
 
 export async function listAdminInvites(): Promise<{ codes: InviteCodeRecord[] }> {

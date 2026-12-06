@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { createOfflineLeaseSigner, verifyOfflineLease } = require('./offlineLease');
 
 const VALID_MODES = new Set(['off', 'admin_only', 'live']);
 const VALID_GATE_MODES = new Set(['off', 'required']);
@@ -291,9 +292,17 @@ function createMembershipService({
   modeOverride,
   inviteGateModeOverride,
   earlyBirdEndAtOverride,
-  aiDefaults
+  aiDefaults,
+  leaseSecret,
+  offlineLeaseSigner
 }) {
   let schemaPromise = null;
+  const leaseSigner =
+    offlineLeaseSigner ||
+    createOfflineLeaseSigner({
+      privateKeyPem: process.env.OFFLINE_LEASE_PRIVATE_KEY,
+      secretSeed: leaseSecret || process.env.JWT_SECRET
+    });
 
   function getMode() {
     return resolveMembershipMode(modeOverride !== undefined ? modeOverride : process.env.MEMBERSHIP_MODE);
@@ -315,6 +324,7 @@ function createMembershipService({
     const phaseState = getRealLaunchPhase(nowMs);
     const inviteGateMode = getInviteGateMode();
     return {
+      membershipMode: getMode(),
       phase: phaseState.phase,
       earlyBirdActive: phaseState.earlyBirdActive,
       earlyBirdEndAt: phaseState.earlyBirdEndAt,
@@ -324,6 +334,26 @@ function createMembershipService({
       inviteRequired: inviteGateMode === 'required' && phaseState.earlyBirdActive,
       pricing: PRICING_CATALOG
     };
+  }
+
+  function issueOfflineLeaseForContext(ctx, nowMs = Date.now()) {
+    if (!ctx || !ctx.active || !ctx.user?.id) return null;
+    if (ctx.effectiveTier !== 'pro' && ctx.effectiveTier !== 'founding') return null;
+    return leaseSigner.issueLease({
+      userId: ctx.user.id,
+      tier: ctx.effectiveTier,
+      mode: ctx.mode,
+      isAdmin: ctx.isAdmin,
+      foundingNumber: ctx.foundingNumber ?? null,
+      source: ctx.source || 'invite',
+      membershipExpiresAt: ctx.expiresAt || null,
+      limits: ctx.limits,
+      nowMs
+    });
+  }
+
+  function getOfflineLeasePublicKey() {
+    return leaseSigner.publicKeyPem;
   }
 
   function isAdminEmail(email) {
@@ -1150,7 +1180,9 @@ function createMembershipService({
     listUserRedemptions,
     generateAdminInvites,
     listAdminInvites,
-    toggleAdminInvite
+    toggleAdminInvite,
+    issueOfflineLeaseForContext,
+    getOfflineLeasePublicKey
   };
 }
 
@@ -1165,5 +1197,6 @@ module.exports = {
   isMembershipActiveForUser,
   normalizeInviteCode,
   describeCodeBenefit,
+  verifyOfflineLease,
   createMembershipService
 };

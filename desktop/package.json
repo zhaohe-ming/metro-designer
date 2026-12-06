@@ -28,6 +28,7 @@
       "preload.cjs",
       "localProtocol.cjs",
       "projectIo.cjs",
+      "entitlementStore.cjs",
       "updates.cjs",
       "policy.cjs",
       "offline.html",

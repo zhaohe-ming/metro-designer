@@ -36,10 +36,13 @@ export type MembershipModalTab = 'plans' | 'invite' | 'admin';
 interface MembershipModalProps {
   open: boolean;
   membership: MembershipSnapshot;
+  isSignedIn?: boolean;
+  userId?: string | null;
   initialTab?: MembershipModalTab;
   gateReason?: string | null;
   language: 'zh-CN' | 'en-US';
   onClose: () => void;
+  onRequireLogin?: () => void;
   onMembershipChange: (next: MembershipSnapshot) => void;
   onOpenAdminStats?: () => void;
 }
@@ -47,10 +50,13 @@ interface MembershipModalProps {
 const MembershipModal: React.FC<MembershipModalProps> = ({
   open,
   membership,
+  isSignedIn = true,
+  userId = null,
   initialTab = 'plans',
   gateReason,
   language,
   onClose,
+  onRequireLogin,
   onMembershipChange,
   onOpenAdminStats
 }) => {
@@ -143,6 +149,10 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
   };
 
   const handleRedeem = async () => {
+    if (!isSignedIn) {
+      onRequireLogin?.();
+      return;
+    }
     const val = inviteInput.trim();
     if (!val) {
       message.warning(isEn ? 'Please enter an invite code' : '请输入内测免费码或早鸟付费买断码');
@@ -150,7 +160,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
     }
     setRedeemLoading(true);
     try {
-      const res = await redeemInviteCode(val);
+      const res = await redeemInviteCode(val, userId);
       onMembershipChange(res.membership);
       setInviteInput('');
       setPreview(null);
@@ -169,7 +179,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
   const handleSwitchTier = async (nextTier: MembershipTier | null) => {
     setOverrideLoading(true);
     try {
-      const updated = await setAdminMembershipOverride({ tier: nextTier });
+      const updated = await setAdminMembershipOverride({ tier: nextTier }, userId);
       onMembershipChange(updated);
       const label = nextTier
         ? getTierDisplayMeta(nextTier, isEn).label
@@ -187,7 +197,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
   const handleSwitchPhase = async (nextPhase: LaunchPhase | null) => {
     setOverrideLoading(true);
     try {
-      const updated = await setAdminMembershipOverride({ phase: nextPhase });
+      const updated = await setAdminMembershipOverride({ phase: nextPhase }, userId);
       onMembershipChange(updated);
       const label =
         nextPhase === 'early_bird'
@@ -314,9 +324,15 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
           <div className="metro-mm-gate-banner__body">
             <div className="metro-mm-gate-banner__text">{gateReason}</div>
             <div className="metro-mm-gate-banner__actions">
-              <Button size="small" type="primary" onClick={() => setActiveTab('invite')}>
-                {isEarlyBird ? '输入早鸟付费码永久解锁' : '输入兑换码解锁'}
-              </Button>
+              {!isSignedIn && onRequireLogin ? (
+                <Button size="small" type="primary" onClick={onRequireLogin}>
+                  {isEn ? 'Sign in to unlock Pro / Founding' : '登录账号解锁 / 同步权益'}
+                </Button>
+              ) : (
+                <Button size="small" type="primary" onClick={() => setActiveTab('invite')}>
+                  {isEarlyBird ? '输入早鸟付费码永久解锁' : '输入兑换码解锁'}
+                </Button>
+              )}
               {membership.isAdmin ? (
                 <Button
                   size="small"
@@ -351,6 +367,12 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
               {membership.adminOverrideTier ? (
                 <div className="metro-mm-status-sub">
                   当前为管理员模拟视角（真实权益：{realMeta.label}），随时可在「内测控制台」切换。
+                </div>
+              ) : membership.offlineActive ? (
+                <div className="metro-mm-status-sub">
+                  {membership.offlineLease
+                    ? `当前离线运行中：已通过签名离线权益凭证解锁 ${tierMeta.shortLabel}（凭证有效至 ${membership.offlineLease.payload.leaseExpiresAt.slice(0, 10)}，联网后自动静默续期）。`
+                    : '当前离线 / 未登录：本地 .metro 工程读写与基础功能永久免费，联网登录 Pro / Founding 账号后将自动缓存离线权益凭证。'}
                 </div>
               ) : (
                 <div className="metro-mm-status-sub">
@@ -661,9 +683,23 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
             <p className="metro-mm-box-desc">
               免费码（<code>FREE-</code>）每个账号限兑 1 次，赠 {pricing.freeBetaTrialDays} 天 Pro 体验；早鸟付费码（<code>PAID-</code>）支持新号与 Pro 过期老号直接永久买断 Founding。
             </p>
+            {!isSignedIn && onRequireLogin ? (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message={isEn ? 'Sign in required to redeem or sync Pro / Founding' : '请先登录账号再核销兑换码或同步已有会员权益'}
+                action={
+                  <Button size="small" type="primary" onClick={onRequireLogin}>
+                    {isEn ? 'Sign in' : '去登录'}
+                  </Button>
+                }
+              />
+            ) : null}
             <div className="metro-mm-redeem-row">
               <Input
                 value={inviteInput}
+                disabled={!isSignedIn}
                 onChange={(e) => {
                   setInviteInput(e.target.value.toUpperCase());
                   setPreview(null);
@@ -672,10 +708,10 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                 placeholder="输入免费码 (FREE-...) 或早鸟付费码 (PAID-...)"
                 maxLength={32}
               />
-              <Button loading={previewLoading} onClick={() => handlePreviewCode()}>
+              <Button loading={previewLoading} disabled={!isSignedIn} onClick={() => handlePreviewCode()}>
                 核验
               </Button>
-              <Button type="primary" loading={redeemLoading} onClick={handleRedeem}>
+              <Button type="primary" loading={redeemLoading} disabled={!isSignedIn} onClick={handleRedeem}>
                 立即兑换
               </Button>
             </div>
@@ -745,6 +781,17 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                   环境变量：<code>MEMBERSHIP_MODE={membership.mode}</code> ·{' '}
                   <code>INVITE_GATE_MODE={membership.inviteGateMode}</code> ·{' '}
                   <code>EARLY_BIRD_END_AT={membership.earlyBirdEndAt ? membership.earlyBirdEndAt.slice(0, 10) : '未设置(早鸟中)'}</code>
+                  <br />
+                  桌面离线凭证：
+                  {membership.offlineLease ? (
+                    <>
+                      <code>{membership.offlineLease.alg}</code> 已签发（<code>{membership.offlineLease.payload.tier}</code>，有效至{' '}
+                      <code>{membership.offlineLease.payload.leaseExpiresAt.slice(0, 10)}</code>
+                      {membership.offlineActive ? ' · 当前离线降级生效中' : ' · 联网自动续期'}）
+                    </>
+                  ) : (
+                    <span>未签发（Free 档离线按基础限制执行）</span>
+                  )}
                 </p>
               </div>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

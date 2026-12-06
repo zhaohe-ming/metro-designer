@@ -26,6 +26,14 @@ export type DesktopMenuCommand =
   | { type: 'new' | 'open' | 'save' | 'save-as' | 'export-png' | 'export-video' }
   | { type: 'open-project-data'; filePath: string; name: string; content: string };
 
+export interface DesktopOfflineEntitlementState {
+  mode: 'off' | 'admin_only' | 'live';
+  lease: any | null;
+  leaseStatus: 'valid' | 'expired' | 'clock_rollback' | 'invalid_signature' | 'malformed' | 'invalid_payload' | 'invalid_dates' | 'missing_key' | 'none';
+  maxSeenMs: number;
+  adminOfflineFreeUserId: string | null;
+}
+
 export interface MetroDesktopBridge {
   version: string;
   openProjectDialog: () => Promise<DesktopProjectOpenResult>;
@@ -47,6 +55,14 @@ export interface MetroDesktopBridge {
     dirty: boolean;
     filePath?: string | null;
   }) => void;
+  getOfflineEntitlementState?: () => Promise<DesktopOfflineEntitlementState>;
+  syncOfflineEntitlementState?: (patch: {
+    mode?: 'off' | 'admin_only' | 'live';
+    lease?: any | null;
+    clearLease?: boolean;
+    adminOfflineFreeUserId?: string | null;
+  }) => Promise<DesktopOfflineEntitlementState>;
+  clearOfflineEntitlementLease?: () => Promise<DesktopOfflineEntitlementState>;
 }
 
 declare global {

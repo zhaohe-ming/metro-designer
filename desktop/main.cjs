@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
@@ -6,10 +6,12 @@ const { attachUpdates } = require('./updates.cjs');
 const { SITE_URL, START_URL, API_ORIGIN, isSite, isExternalLink, isExport } = require('./policy.cjs');
 const { hasBundledWeb, attachLocalFirstProtocol } = require('./localProtocol.cjs');
 const { extractProjectArg, createProjectController } = require('./projectIo.cjs');
+const { createDesktopEntitlementStore } = require('./entitlementStore.cjs');
 
 let mainWindow = null;
 let protocolAttached = false;
 let projectController = null;
+let entitlementStore = null;
 let pendingLaunchPath = extractProjectArg(
   process.argv,
   process.cwd(),
@@ -79,11 +81,33 @@ function setupIpcHandlers() {
     onRecentChanged: () => rebuildApplicationMenu()
   });
 
+  entitlementStore = createDesktopEntitlementStore({
+    userDataDir: app.getPath('userData'),
+    safeStorage,
+    pinnedPublicKeyPem: process.env.TRANSITCANVAS_LEASE_PUBLIC_KEY || '',
+    defaultMode: process.env.TRANSITCANVAS_MEMBERSHIP_DEFAULT_MODE || 'admin_only'
+  });
+
   const assertTrustedSender = (event) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
       throw new Error('Untrusted IPC sender');
     }
   };
+
+  ipcMain.handle('metro:get-entitlement-state', async (event) => {
+    assertTrustedSender(event);
+    return entitlementStore.getVerifiedState();
+  });
+
+  ipcMain.handle('metro:sync-entitlement-state', async (event, patch) => {
+    assertTrustedSender(event);
+    return entitlementStore.syncState(patch && typeof patch === 'object' ? patch : {});
+  });
+
+  ipcMain.handle('metro:clear-entitlement-lease', async (event) => {
+    assertTrustedSender(event);
+    return entitlementStore.clearLease();
+  });
 
   ipcMain.handle('metro:open-project-dialog', async (event) => {
     assertTrustedSender(event);

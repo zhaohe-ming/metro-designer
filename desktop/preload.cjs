@@ -23,5 +23,8 @@ contextBridge.exposeInMainWorld('metroDesktop', {
   },
   setDocumentWindowState: (state) => {
     ipcRenderer.send('metro:window-state', state);
-  }
+  },
+  getOfflineEntitlementState: () => ipcRenderer.invoke('metro:get-entitlement-state'),
+  syncOfflineEntitlementState: (patch) => ipcRenderer.invoke('metro:sync-entitlement-state', patch),
+  clearOfflineEntitlementLease: () => ipcRenderer.invoke('metro:clear-entitlement-lease')
 });
