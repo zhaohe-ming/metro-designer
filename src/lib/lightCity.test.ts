@@ -407,4 +407,24 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(normalized.baseMap.lightCity?.archetype).toBe('paris_wide');
     expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
+
+  test('china_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'china_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'china_wide',
+          seed: 202608,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'cn_lbl', type: 'label', kind: 'water', x: 0, y: 0, text: '台湾海峡' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('china_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
+  });
 });

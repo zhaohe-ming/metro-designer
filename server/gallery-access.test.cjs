@@ -215,6 +215,42 @@ test('official Greater London 2026 all-mode gallery seed validates with 21 TfL l
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
+test('official China HSR 2026 (incl. HK/Macau/Taiwan) gallery seed validates with 34 lines, 250+ stations, china_wide basemap, and intact coastline', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const { publication } = require('./lib/galleryDomain');
+  const cn = seeds.find(item => item.id === 'example-china-hsr-full');
+  assert.ok(cn, 'official China HSR seed should be registered in gallerySeeds');
+  assert.equal(cn.category, 'real');
+  assert.equal(cn.city, '中国（含港澳台）');
+  const pub = publication(cn, cn.snapshot, cn.author);
+  const clean = pub.snapshot;
+  assert.equal(clean.lines.length, 34, 'China HSR seed should contain 34 national/regional/HK-MO-TW lines');
+  assert.ok(clean.stations.length >= 250, 'China HSR seed should have 250+ unique hub stations');
+  assert.equal(clean.mapSettings.hideWaypoints, true);
+  assert.equal(clean.mapSettings.labelDensity, 'adaptive');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'china_wide');
+  const seaPoly = clean.mapSettings.baseMap.lightCity.features.find(f => f.type === 'waterArea' && f.id.startsWith('cn_sea_'));
+  assert.ok(seaPoly && seaPoly.points.length >= 180 && seaPoly.points.length <= 395, 'China ocean polygon must stay intact under 400-vertex cap');
+  const islands = clean.mapSettings.baseMap.lightCity.features.filter(f => f.type === 'zone' && f.kind === 'island');
+  assert.ok(islands.length >= 4, 'china_wide basemap should include Taiwan, Hainan, and coastal Chinese islands');
+  const lineByName = new Map(clean.lines.map(l => [l.name, l]));
+  for (const requiredLine of ['京沪高铁', '京广—广深港高铁', '京哈高铁', '沪昆高铁', '京兰—兰新高铁', '台湾高速铁路（THSR）', '澳门轻轨（氹仔—横琴线）', '海南环岛高速铁路', '拉林铁路（雪域复兴号）']) {
+    assert.ok(lineByName.has(requiredLine), `missing required China HSR line: ${requiredLine}`);
+  }
+  assert.equal(lineByName.get('京沪高铁').lineStyle, 'hsr-double');
+  assert.equal(lineByName.get('台湾高速铁路（THSR）').lineStyle, 'hsr-double');
+  assert.equal(lineByName.get('澳门轻轨（氹仔—横琴线）').lineStyle, 'tram-fine');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['北京南', '上海虹桥', '广州南', '深圳北', '香港西九龙', '珠海（拱北口岸）', '横琴（澳门口岸）', '澳门·妈阁', '澳门·莲花', '澳门国际机场', '南港', '台北', '台中', '左营', '海口', '三亚', '拉萨', '林芝', '乌鲁木齐', '哈尔滨', '武汉', '成都东', '重庆北', '西安北', '郑州东', '昆明南']) {
+    assert.ok(names.has(required), `missing required China HSR station: ${required}`);
+  }
+  const art = artwork(pub);
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
 test('official Greater Paris 2026 all-mode gallery seed validates with 40 IDFM lines, 770+ stations, RATP line styles, and paris_wide basemap', () => {
   const seeds = require('./lib/gallerySeeds');
   const { publication } = require('./lib/galleryDomain');
@@ -237,6 +273,42 @@ test('official Greater Paris 2026 all-mode gallery seed validates with 40 IDFM l
   const names = new Set(clean.stations.map(s => s.name));
   for (const required of ['Châtelet', 'Châtelet–Les Halles', 'Gare du Nord', 'Gare de Lyon', 'La Défense', 'Charles de Gaulle–Étoile', 'Nation', 'République', 'Bastille', 'Montparnasse–Bienvenüe', 'Aéroport Charles de Gaulle 2-TGV', "Aéroport d'Orly", 'Marne-la-Vallée–Chessy', 'Versailles Château Rive Gauche', 'Saint-Denis Pleyel', 'Massy–Palaiseau']) {
     assert.ok(names.has(required), `missing required Paris station: ${required}`);
+  }
+  const art = artwork(pub);
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
+test('official China HSR 2026 (incl. HK/Macau/Taiwan) gallery seed validates with 34 lines, 250+ stations, china_wide basemap, and intact coastline', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const { publication } = require('./lib/galleryDomain');
+  const cn = seeds.find(item => item.id === 'example-china-hsr-full');
+  assert.ok(cn, 'official China HSR seed should be registered in gallerySeeds');
+  assert.equal(cn.category, 'real');
+  assert.equal(cn.city, '中国（含港澳台）');
+  const pub = publication(cn, cn.snapshot, cn.author);
+  const clean = pub.snapshot;
+  assert.equal(clean.lines.length, 34, 'China HSR seed should contain 34 national/regional/HK-MO-TW lines');
+  assert.ok(clean.stations.length >= 250, 'China HSR seed should have 250+ unique hub stations');
+  assert.equal(clean.mapSettings.hideWaypoints, true);
+  assert.equal(clean.mapSettings.labelDensity, 'adaptive');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'china_wide');
+  const seaPoly = clean.mapSettings.baseMap.lightCity.features.find(f => f.type === 'waterArea' && f.id.startsWith('cn_sea_'));
+  assert.ok(seaPoly && seaPoly.points.length >= 180 && seaPoly.points.length <= 395, 'China ocean polygon must stay intact under 400-vertex cap');
+  const islands = clean.mapSettings.baseMap.lightCity.features.filter(f => f.type === 'zone' && f.kind === 'island');
+  assert.ok(islands.length >= 4, 'china_wide basemap should include Taiwan, Hainan, and coastal Chinese islands');
+  const lineByName = new Map(clean.lines.map(l => [l.name, l]));
+  for (const requiredLine of ['京沪高铁', '京广—广深港高铁', '京哈高铁', '沪昆高铁', '京兰—兰新高铁', '台湾高速铁路（THSR）', '澳门轻轨（氹仔—横琴线）', '海南环岛高速铁路', '拉林铁路（雪域复兴号）']) {
+    assert.ok(lineByName.has(requiredLine), `missing required China HSR line: ${requiredLine}`);
+  }
+  assert.equal(lineByName.get('京沪高铁').lineStyle, 'hsr-double');
+  assert.equal(lineByName.get('台湾高速铁路（THSR）').lineStyle, 'hsr-double');
+  assert.equal(lineByName.get('澳门轻轨（氹仔—横琴线）').lineStyle, 'tram-fine');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['北京南', '上海虹桥', '广州南', '深圳北', '香港西九龙', '珠海（拱北口岸）', '横琴（澳门口岸）', '澳门·妈阁', '澳门·莲花', '澳门国际机场', '南港', '台北', '台中', '左营', '海口', '三亚', '拉萨', '林芝', '乌鲁木齐', '哈尔滨', '武汉', '成都东', '重庆北', '西安北', '郑州东', '昆明南']) {
+    assert.ok(names.has(required), `missing required China HSR station: ${required}`);
   }
   const art = artwork(pub);
   assert.match(art.svg, /<svg /);
@@ -274,9 +346,10 @@ test('all 6 fictional gallery seeds have bespoke light-city basemaps, full uniqu
   }
 });
 
-test('all 7 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
+test('all 8 official real-world network seeds include chronological videoExport segments and valid proOps service patterns', () => {
   const seeds = require('./lib/gallerySeeds');
   const expected = [
+    { id: 'example-china-hsr-full', minSegs: 55, minPatterns: 6 },
     { id: 'example-paris-full', minSegs: 60, minPatterns: 6 },
     { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },
     { id: 'example-beijing-full', minSegs: 28, minPatterns: 4 },

@@ -84,6 +84,7 @@ export function getLightCityPalette(isDark = false): LightCityPalette {
  * 实景精细轻地图（伦敦/东京/巴黎/纽约/上海）采用无底框纸面融合 + 外圈 360° 径向羽化渐隐，不绘制人工大椭圆底色块
  */
 const FEATHERED_REAL_CITY_ARCHETYPES = new Set<LightCityArchetype>([
+  'china_wide',
   'shanghai_wide',
   'london',
   'tokyo',
