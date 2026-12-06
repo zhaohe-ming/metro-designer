@@ -42,6 +42,7 @@ function normalizeLightCitySettings(raw) {
     'tokyo_wide',
     'newyork_wide',
     'london_wide',
+    'paris_wide',
     'london',
     'tokyo',
     'paris',

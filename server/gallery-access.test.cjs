@@ -215,6 +215,35 @@ test('official Greater London 2026 all-mode gallery seed validates with 21 TfL l
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
+test('official Greater Paris 2026 all-mode gallery seed validates with 40 IDFM lines, 770+ stations, RATP line styles, and paris_wide basemap', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const { publication } = require('./lib/galleryDomain');
+  const par = seeds.find(item => item.id === 'example-paris-full');
+  assert.ok(par, 'official Paris seed should be registered in gallerySeeds');
+  assert.equal(par.category, 'real');
+  assert.equal(par.city, '巴黎');
+  const pub = publication(par, par.snapshot, par.author);
+  const clean = pub.snapshot;
+  assert.equal(clean.lines.length, 40, 'Paris seed should contain 40 Metro/RER/Tram/VAL/Cable lines');
+  assert.ok(clean.stations.length >= 770, 'Paris seed should have 770+ unique transfer-merged stations');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'paris_wide');
+  const lineByName = new Map(clean.lines.map(l => [l.name, l]));
+  for (const requiredLine of ['M1', 'M2', 'M3', 'M3bis', 'M4', 'M5', 'M6', 'M7', 'M7bis', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M18', 'RER A', 'RER B', 'RER C', 'RER D', 'RER E', 'T1', 'T2', 'T3a', 'T3b', 'T14', 'Orlyval', 'CDGVAL', 'Câble C1']) {
+    assert.ok(lineByName.has(requiredLine), `missing required Paris line: ${requiredLine}`);
+  }
+  assert.equal(lineByName.get('RER A').lineStyle, 'suburban-casing');
+  assert.equal(lineByName.get('T3a').lineStyle, 'tram-fine');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['Châtelet', 'Châtelet–Les Halles', 'Gare du Nord', 'Gare de Lyon', 'La Défense', 'Charles de Gaulle–Étoile', 'Nation', 'République', 'Bastille', 'Montparnasse–Bienvenüe', 'Aéroport Charles de Gaulle 2-TGV', "Aéroport d'Orly", 'Marne-la-Vallée–Chessy', 'Versailles Château Rive Gauche', 'Saint-Denis Pleyel', 'Massy–Palaiseau']) {
+    assert.ok(names.has(required), `missing required Paris station: ${required}`);
+  }
+  const art = artwork(pub);
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
 test('all 6 fictional gallery seeds have bespoke light-city basemaps, full unique station names, paper labelDensity, and label-free covers', () => {
   const seeds = require('./lib/gallerySeeds');
   const fictionalIds = [
@@ -245,9 +274,10 @@ test('all 6 fictional gallery seeds have bespoke light-city basemaps, full uniqu
   }
 });
 
-test('all 6 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
+test('all 7 official mega-city seeds include chronological videoExport segments and valid proOps service patterns', () => {
   const seeds = require('./lib/gallerySeeds');
   const expected = [
+    { id: 'example-paris-full', minSegs: 60, minPatterns: 6 },
     { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },
     { id: 'example-beijing-full', minSegs: 28, minPatterns: 4 },
     { id: 'example-gba-full', minSegs: 70, minPatterns: 5 },

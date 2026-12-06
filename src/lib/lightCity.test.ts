@@ -387,4 +387,24 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(normalized.baseMap.lightCity?.archetype).toBe('london_wide');
     expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
+
+  test('paris_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'paris_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'paris_wide',
+          seed: 202607,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'par_lbl', type: 'label', kind: 'district', x: 0, y: 0, text: 'CHÂTELET · ÎLE DE LA CITÉ' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('paris_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
+  });
 });

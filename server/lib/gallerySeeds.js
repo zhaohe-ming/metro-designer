@@ -1,5 +1,6 @@
-// 官方真实都市全网（东京、北京、大湾区、上海、纽约、伦敦）与六份手工设计的架空城市线网，封面与预览均由同一份几何生成。
+// 官方真实都市全网（巴黎、伦敦、东京、北京、大湾区、上海、纽约）与六份手工设计的架空城市线网，封面与预览均由同一份几何生成。
 
+const parisFullSeed = require('./parisGallerySeed.json');
 const tokyoFullSeed = require('./tokyoGallerySeed.json');
 const beijingFullSeed = require('./beijingGallerySeed.json');
 const gbaFullSeed = require('./gbaGallerySeed.json');
@@ -696,6 +697,7 @@ const linjiangSeed = buildFictionalCity({
 });
 
 module.exports = [
+  parisFullSeed,
   londonFullSeed,
   tokyoFullSeed,
   beijingFullSeed,
