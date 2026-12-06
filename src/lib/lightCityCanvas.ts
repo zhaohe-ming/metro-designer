@@ -85,6 +85,7 @@ export function getLightCityPalette(isDark = false): LightCityPalette {
  */
 const FEATHERED_REAL_CITY_ARCHETYPES = new Set<LightCityArchetype>([
   'china_wide',
+  'chengdu_wide',
   'shanghai_wide',
   'london',
   'tokyo',

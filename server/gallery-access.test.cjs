@@ -320,6 +320,39 @@ test('official China HSR 2026 (incl. HK/Macau/Taiwan) gallery seed validates wit
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
+test('official Chengdu 2026 all-mode gallery seed validates with 20 lines, 390+ stations, 2025-2026 new lines, chengdu_wide basemap, and label-free cover', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const { publication } = require('./lib/galleryDomain');
+  const cd = seeds.find(item => item.id === 'example-chengdu-full');
+  assert.ok(cd, 'official Chengdu seed should be registered in gallerySeeds');
+  assert.equal(cd.category, 'real');
+  assert.equal(cd.city, '成都');
+  const pub = publication(cd, cd.snapshot, cd.author);
+  const clean = pub.snapshot;
+  assert.equal(clean.lines.length, 20, 'Chengdu seed should contain 20 operating metro/suburban/tram lines & branches');
+  assert.ok(clean.stations.length >= 390, `Chengdu seed should have 390+ unique physical stations (got ${clean.stations.length})`);
+  assert.equal(clean.mapSettings.hideWaypoints, true);
+  assert.equal(clean.mapSettings.labelDensity, 'adaptive');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'chengdu_wide');
+  const lineByName = new Map(clean.lines.map(l => [l.name, l]));
+  for (const requiredLine of ['1号线', '1号线（五根松支线）', '2号线', '3号线', '4号线', '5号线', '6号线', '7号线（环线）', '8号线', '9号线', '10号线', '13号线', '17号线', '18号线', '19号线', '27号线', '30号线', 'S3资阳线', '有轨电车蓉2号线', '蓉2号线（仁和支线）']) {
+    assert.ok(lineByName.has(requiredLine), `missing required Chengdu line: ${requiredLine}`);
+  }
+  assert.equal(lineByName.get('18号线').lineStyle, 'suburban-casing');
+  assert.equal(lineByName.get('19号线').lineStyle, 'suburban-casing');
+  assert.equal(lineByName.get('S3资阳线').lineStyle, 'hsr-double');
+  assert.equal(lineByName.get('有轨电车蓉2号线').lineStyle, 'tram-fine');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['天府广场', '春熙路', '骡马市', '火车北站', '火车南站', '成都东客站', '成都西站', '犀浦', '中医大·省医院', '宽窄巷子', '省体育馆', '太平园', '武侯祠', '高升桥', '杜甫草堂', '瓦窑滩', '龙安', '石佛', '蜀鑫路', '高洪', '双流机场2航站楼', '双流机场2航站楼东', '龙泉驿火车站', '龙泉驿火车站南', '兴隆湖', '科学城', '五根松', '西博城', '天府站', '三岔', '福田', '天府机场1号2号航站楼', '天府机场北', '资阳北站', '望丛祠', '郫县西站', '仁和']) {
+    assert.ok(names.has(required), `missing required Chengdu station: ${required}`);
+  }
+  const art = artwork(pub);
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
 test('all 6 fictional gallery seeds have bespoke light-city basemaps, full unique station names, paper labelDensity, and label-free covers', () => {
   const seeds = require('./lib/gallerySeeds');
   const fictionalIds = [
@@ -350,10 +383,11 @@ test('all 6 fictional gallery seeds have bespoke light-city basemaps, full uniqu
   }
 });
 
-test('all 8 official real-world network seeds include chronological videoExport segments and valid proOps service patterns', () => {
+test('all 9 official real-world network seeds include chronological videoExport segments and valid proOps service patterns', () => {
   const seeds = require('./lib/gallerySeeds');
   const expected = [
     { id: 'example-china-hsr-full', minSegs: 145, minPatterns: 8 },
+    { id: 'example-chengdu-full', minSegs: 36, minPatterns: 8 },
     { id: 'example-paris-full', minSegs: 60, minPatterns: 6 },
     { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },
     { id: 'example-beijing-full', minSegs: 28, minPatterns: 4 },

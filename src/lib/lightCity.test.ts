@@ -427,4 +427,24 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(normalized.baseMap.lightCity?.archetype).toBe('china_wide');
     expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
+
+  test('chengdu_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'chengdu_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'chengdu_wide',
+          seed: 202612,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'cd_lbl', type: 'label', kind: 'water', x: 0, y: 0, text: '锦江（府南河）' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('chengdu_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
+  });
 });
