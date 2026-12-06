@@ -57,14 +57,40 @@ export const DEFAULT_PRICING_CATALOG: PricingCatalog = {
 
 export interface RegistrationPolicy {
   membershipMode?: MembershipMode;
-  phase: LaunchPhase;
-  earlyBirdActive: boolean;
-  earlyBirdEndAt: string | null;
-  graceActive: boolean;
-  graceEndAt: string | null;
+  phase?: LaunchPhase;
+  earlyBirdActive?: boolean;
+  earlyBirdEndAt?: string | null;
+  graceActive?: boolean;
+  graceEndAt?: string | null;
   inviteGateMode: InviteGateMode;
   inviteRequired: boolean;
-  pricing: PricingCatalog;
+  pricing?: PricingCatalog;
+}
+
+export interface AdminInviteSimulationScenario {
+  phaseMode?: 'simulated' | 'early_bird' | 'grace' | 'public_launch';
+  accountState?: 'simulated' | 'free' | 'pro_active' | 'pro_expired' | 'founding' | 'already_used_free';
+}
+
+export interface AdminInviteSimulationResult {
+  simulatedOnly: true;
+  code: string;
+  kind: InviteCodeKind | null;
+  phaseMode: string;
+  accountState: string;
+  simulatedPhase: LaunchPhase;
+  graceActive: boolean;
+  beforeTier: MembershipTier;
+  beforeExpiresAt: string | null;
+  afterTier: MembershipTier;
+  afterExpiresAt: string | null;
+  remainingUsesUnchanged: number;
+  wouldSucceed: boolean;
+  grantedTier?: 'pro' | 'founding';
+  grantedDays?: number | null;
+  description?: string;
+  reason?: string;
+  summary: string;
 }
 
 export interface MembershipLimits {
@@ -223,9 +249,9 @@ export function createFreeEnforcedMembership(
     mode,
     inviteGateMode: policy?.inviteGateMode || 'off',
     phase: policy?.phase || 'early_bird',
-    earlyBirdActive: policy ? policy.earlyBirdActive : true,
+    earlyBirdActive: policy?.earlyBirdActive ?? true,
     earlyBirdEndAt: policy?.earlyBirdEndAt ?? null,
-    graceActive: policy ? policy.graceActive : false,
+    graceActive: policy?.graceActive ?? false,
     pricing: policy?.pricing || DEFAULT_PRICING_CATALOG,
     uiVisible: true,
     enforced: true,
@@ -256,9 +282,9 @@ export function createOfflineLeaseMembership(
     mode: p.mode,
     inviteGateMode: policy?.inviteGateMode || 'off',
     phase: policy?.phase || 'early_bird',
-    earlyBirdActive: policy ? policy.earlyBirdActive : true,
+    earlyBirdActive: policy?.earlyBirdActive ?? true,
     earlyBirdEndAt: policy?.earlyBirdEndAt ?? null,
-    graceActive: policy ? policy.graceActive : false,
+    graceActive: policy?.graceActive ?? false,
     pricing: policy?.pricing || DEFAULT_PRICING_CATALOG,
     uiVisible: true,
     enforced: true,
@@ -658,6 +684,16 @@ export async function toggleAdminInvite(
   return membershipRequest(`/api/admin/invites/${encodeURIComponent(code)}/toggle`, {
     method: 'POST',
     body: JSON.stringify({ disabled })
+  });
+}
+
+export async function simulateAdminInvite(
+  code: string,
+  scenario?: AdminInviteSimulationScenario
+): Promise<{ ok: boolean; simulation: AdminInviteSimulationResult }> {
+  return membershipRequest('/api/admin/invites/simulate', {
+    method: 'POST',
+    body: JSON.stringify({ code: code.trim(), scenario })
   });
 }
 

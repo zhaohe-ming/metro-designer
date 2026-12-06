@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Select, Tag, message } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Tag, message } from 'antd';
 import {
   BarChartOutlined,
   CheckOutlined,
@@ -14,6 +14,8 @@ import {
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import {
+  AdminInviteSimulationResult,
+  AdminInviteSimulationScenario,
   DEFAULT_PRICING_CATALOG,
   formatMembershipExpiry,
   generateAdminInvites,
@@ -28,6 +30,7 @@ import {
   previewInviteCode,
   redeemInviteCode,
   setAdminMembershipOverride,
+  simulateAdminInvite,
   toggleAdminInvite
 } from '../lib/membership';
 
@@ -79,6 +82,10 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
   const [genCustomCode, setGenCustomCode] = useState('');
   const [genBatchTag, setGenBatchTag] = useState('beta-wave1');
   const [genLoading, setGenLoading] = useState(false);
+  const [simPhaseMode, setSimPhaseMode] = useState<NonNullable<AdminInviteSimulationScenario['phaseMode']>>('simulated');
+  const [simAccountState, setSimAccountState] = useState<NonNullable<AdminInviteSimulationScenario['accountState']>>('simulated');
+  const [simLoadingCode, setSimLoadingCode] = useState<string | null>(null);
+  const [simResult, setSimResult] = useState<AdminInviteSimulationResult | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -148,16 +155,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
     }
   };
 
-  const handleRedeem = async () => {
-    if (!isSignedIn) {
-      onRequireLogin?.();
-      return;
-    }
-    const val = inviteInput.trim();
-    if (!val) {
-      message.warning(isEn ? 'Please enter an invite code' : '请输入内测免费码或早鸟付费买断码');
-      return;
-    }
+  const executeRealRedeem = async (val: string) => {
     setRedeemLoading(true);
     try {
       const res = await redeemInviteCode(val, userId);
@@ -173,6 +171,46 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
       message.error(err?.message || (isEn ? 'Redemption failed' : '兑换失败'));
     } finally {
       setRedeemLoading(false);
+    }
+  };
+
+  const handleRedeem = async () => {
+    if (!isSignedIn) {
+      onRequireLogin?.();
+      return;
+    }
+    const val = inviteInput.trim();
+    if (!val) {
+      message.warning(isEn ? 'Please enter an invite code' : '请输入内测免费码或早鸟付费买断码');
+      return;
+    }
+    if (membership.isAdmin) {
+      Modal.confirm({
+        title: isEn ? 'Confirm real code redemption?' : '确认执行真实核销？',
+        content: isEn
+          ? `Redeeming ${val} will consume 1 real use and permanently update your real account entitlement. To test expiry/grace/upgrade rules safely without mutating data, use "Simulate" in the Admin tab.`
+          : `核销 ${val} 会真实消耗该码 1 个名额，并永久修改你当前账号的真实会员权益（切回模拟档位不会撤销）。如果只想测试过期、宽限期或升级规则，请到「内测控制台」使用「模拟演练」。`,
+        okText: isEn ? 'Redeem for real' : '确认真实核销',
+        cancelText: isEn ? 'Cancel' : '取消',
+        onOk: () => executeRealRedeem(val)
+      });
+      return;
+    }
+    await executeRealRedeem(val);
+  };
+
+  const handleSimulateCode = async (code: string) => {
+    setSimLoadingCode(code);
+    try {
+      const res = await simulateAdminInvite(code, {
+        phaseMode: simPhaseMode,
+        accountState: simAccountState
+      });
+      setSimResult(res.simulation);
+    } catch (err: any) {
+      message.error(err?.message || '模拟演练失败');
+    } finally {
+      setSimLoadingCode(null);
     }
   };
 
@@ -511,7 +549,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                     <li><CheckOutlined /><span>最高 <strong>1080p</strong>、目标 <strong>60 fps</strong> 无水印演进视频导出（按本机编码能力输出 MP4 或 WebM）</span></li>
                     <li><CheckOutlined /><span>每份工程最多保存 <strong>200 条运营交路</strong> + 完整四阶段客流预测与拥堵诊断</span></li>
                     <li><CheckOutlined /><span><strong>当前包含最多 100 张云端地图</strong> · 创始编号徽章 · Web / Win / Android 云端同步（Windows 支持本地离线绘图）</span></li>
-                    <li><CheckOutlined /><span>每日 15 次官方 AI 额度；自有 API Key 不占官方每日额度（需联网并受频率限制）</span></li>
+                    <li><CheckOutlined /><span>官方 AI 每日 <strong>15 次绘图 / 60 次翻译</strong>；自有 API Key 不占官方每日额度（需联网并受频率限制）</span></li>
                   </ul>
                 </div>
               </div>
@@ -646,7 +684,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                     <li><CheckOutlined /><span><strong>一次激活无需续费</strong>，包含 Pro 全部专业功能</span></li>
                     <li><CheckOutlined /><span><strong>当前包含最多 100 张云端地图</strong> + 创始徽章</span></li>
                     <li><CheckOutlined /><span>Web / Windows / Android 云端同步（Windows 客户端另支持本地 .metro 离线绘图）</span></li>
-                    <li><CheckOutlined /><span>每日 15 次官方 AI 额度；自有 Key 不占官方每日额度</span></li>
+                    <li><CheckOutlined /><span>官方 AI 每日 <strong>15 次绘图 / 60 次翻译</strong>；自有 Key 不占官方每日额度</span></li>
                   </ul>
                 </div>
               </div>
@@ -683,6 +721,15 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
             <p className="metro-mm-box-desc">
               免费码（<code>FREE-</code>）每个账号限兑 1 次，赠 {pricing.freeBetaTrialDays} 天 Pro 体验；早鸟付费码（<code>PAID-</code>）支持新号与 Pro 过期老号直接永久买断 Founding。
             </p>
+            {membership.isAdmin ? (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="管理员提示：此处「立即兑换」会真实消耗 1 个名额并修改账号真实权益（按服务器真实时间判定）"
+                description="若仅需验证过期、7 天宽限期、重复领免费码或升级规则，请切到「内测控制台」点击「模拟演练」，不会写入任何真实数据。"
+              />
+            ) : null}
             {!isSignedIn && onRequireLogin ? (
               <Alert
                 type="info"
@@ -852,7 +899,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                 </Button>
               </div>
 
-              <span className="metro-mm-override-label">2. 模拟商业发布阶段（预览两套价目表）：</span>
+              <span className="metro-mm-override-label">2. 模拟商业发布阶段（仅用于预览价目表与下方模拟演练；真实核销按服务器真实时间）：</span>
               <div className="metro-mm-override-btns">
                 <Button
                   size="small"
@@ -978,6 +1025,60 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
               </Button>
             </div>
 
+            <div className="metro-mm-gen-grid" style={{ marginTop: 12, marginBottom: 10 }}>
+              <label>
+                <span>模拟演练 · 商业阶段</span>
+                <Select
+                  size="small"
+                  value={simPhaseMode}
+                  onChange={(v) => setSimPhaseMode(v)}
+                  options={[
+                    { value: 'simulated', label: '跟随上方模拟阶段' },
+                    { value: 'early_bird', label: '早鸟内测期（免费/付费码均开放）' },
+                    { value: 'grace', label: '截止后 7 天宽限期（仅付费码可兑）' },
+                    { value: 'public_launch', label: '宽限期结束后（早鸟码全部关闭）' }
+                  ]}
+                />
+              </label>
+              <label>
+                <span>模拟演练 · 账号状态</span>
+                <Select
+                  size="small"
+                  value={simAccountState}
+                  onChange={(v) => setSimAccountState(v)}
+                  options={[
+                    { value: 'simulated', label: '跟随上方模拟档位' },
+                    { value: 'free', label: 'Free 新账号' },
+                    { value: 'pro_active', label: 'Pro 生效中（剩余 10 天）' },
+                    { value: 'pro_expired', label: 'Pro 已过期（回落 Free）' },
+                    { value: 'already_used_free', label: '已领过 1 次免费码' },
+                    { value: 'founding', label: '已是 Founding 买断会员' }
+                  ]}
+                />
+              </label>
+            </div>
+
+            {simResult ? (
+              <Alert
+                type={simResult.wouldSucceed ? 'success' : 'info'}
+                showIcon
+                closable
+                onClose={() => setSimResult(null)}
+                style={{ marginBottom: 10 }}
+                message={`模拟演练结果（不扣名额 · 不改真实权益）：${simResult.code}`}
+                description={
+                  <div>
+                    <div>{simResult.summary}</div>
+                    <div style={{ marginTop: 4, opacity: 0.85, fontSize: 12 }}>
+                      阶段：{simResult.graceActive ? '早鸟截止后 7 天宽限期' : simResult.simulatedPhase === 'early_bird' ? '早鸟内测期' : '正式发布后'}
+                      {' · '}档位变化：{simResult.beforeTier.toUpperCase()} → {simResult.afterTier.toUpperCase()}
+                      {' · '}该码真实剩余名额未变（仍为 {simResult.remainingUsesUnchanged} 次）
+                    </div>
+                  </div>
+                }
+              />
+            ) : null}
+
             <div className="metro-mm-code-table">
               {adminCodes.length === 0 ? (
                 <div className="metro-mm-empty">暂未生成内测码，点击上方按钮即可创建免费码或早鸟付费码</div>
@@ -1006,6 +1107,16 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                         <Button
                           size="small"
                           type="link"
+                          loading={simLoadingCode === item.code}
+                          onClick={() => {
+                            void handleSimulateCode(item.code);
+                          }}
+                        >
+                          模拟演练
+                        </Button>
+                        <Button
+                          size="small"
+                          type="link"
                           disabled={item.disabled || item.remainingUses <= 0}
                           onClick={() => {
                             setInviteInput(item.code);
@@ -1013,7 +1124,7 @@ const MembershipModal: React.FC<MembershipModalProps> = ({
                             void handlePreviewCode(item.code);
                           }}
                         >
-                          去兑换测试
+                          使用此码
                         </Button>
                         <Button
                           size="small"

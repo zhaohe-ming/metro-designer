@@ -348,3 +348,187 @@ test('offline entitlement lease signing respects admin_only vs live mode, caps p
     'clock_rollback'
   );
 });
+
+test('admin_only hides public pricing/phase and blocks non-admin registration auto-redeem & direct redemption', async () => {
+  const { db, service } = createMockEnv('admin_only');
+  const pubPolicy = service.getPublicRegistrationPolicy();
+  assert.equal(pubPolicy.membershipMode, 'admin_only');
+  assert.equal(pubPolicy.inviteRequired, false);
+  assert.equal('pricing' in pubPolicy, false, 'admin_only public policy must omit draft pricing');
+  assert.equal('phase' in pubPolicy, false, 'admin_only public policy must omit launch phase');
+
+  // Internal runtime policy still exposes mode/phase for admin dashboard
+  const runtime = service.getRuntimePolicy();
+  assert.equal(runtime.mode, 'admin_only');
+  assert.equal(runtime.phase, 'early_bird');
+
+  assert.equal(service.canEmailUseRegistrationInvite('fan@example.test'), false);
+  assert.equal(service.canEmailUseRegistrationInvite('3855166698@qq.com'), true);
+
+  const [freeCode] = await service.generateAdminInvites('u_admin', { kind: 'beta_free', count: 1, maxUses: 3 });
+
+  // Direct redeem by non-admin in admin_only MUST be rejected with 404 without mutating code or entitlement
+  await assert.rejects(() => service.redeemInviteCode('u_user1', freeCode.code), (err) => err.status === 404);
+
+  // Even if pendingInviteCode was stored on a regular user, email verify MUST NOT redeem or consume quota
+  await service.setPendingInviteCode('u_user1', freeCode.code);
+  const verifyOutcome = await service.consumePendingInviteOnVerify('u_user1');
+  assert.equal(verifyOutcome.status, 'none');
+  const peekOutcome = await service.peekPendingInviteStatus('u_user1');
+  assert.equal(peekOutcome.status, 'none');
+
+  assert.equal(db.invite_codes.find(c => c.code === freeCode.code).usedCount, 0);
+  assert.equal(db.invite_redemptions.length, 0);
+  const ctxUser = await service.resolveUserContext('u_user1');
+  assert.equal(ctxUser.realTier, 'free');
+});
+
+test('simulateAdminRedeemInvite evaluates expiry, grace, duplicate free, and upgrade rules with zero side effects', async () => {
+  const { db, service } = createMockEnv('admin_only');
+  const [freeCode] = await service.generateAdminInvites('u_admin', { kind: 'beta_free', count: 1, maxUses: 5 });
+  const [paidCode] = await service.generateAdminInvites('u_admin', { kind: 'beta_founding', count: 1, maxUses: 1 });
+
+  await assert.rejects(
+    () => service.simulateAdminRedeemInvite('u_user1', freeCode.code),
+    (err) => err.status === 403
+  );
+
+  // Free code in early_bird on fresh Free -> succeeds in dry-run
+  const s1 = await service.simulateAdminRedeemInvite('u_admin', freeCode.code, {
+    scenario: { phaseMode: 'early_bird', accountState: 'free' }
+  });
+  assert.equal(s1.simulatedOnly, true);
+  assert.equal(s1.wouldSucceed, true);
+  assert.equal(s1.afterTier, 'pro');
+
+  // Free code inside 7d grace window -> rejected
+  const s2 = await service.simulateAdminRedeemInvite('u_admin', freeCode.code, {
+    scenario: { phaseMode: 'grace', accountState: 'free' }
+  });
+  assert.equal(s2.wouldSucceed, false);
+  assert.match(s2.reason, /失效/);
+
+  // Free code on account that already used beta_free -> rejected
+  const s3 = await service.simulateAdminRedeemInvite('u_admin', freeCode.code, {
+    scenario: { phaseMode: 'early_bird', accountState: 'already_used_free' }
+  });
+  assert.equal(s3.wouldSucceed, false);
+  assert.match(s3.reason, /仅可核销一次/);
+
+  // Paid founding code on expired Pro inside 7d grace window -> succeeds -> Founding
+  const s4 = await service.simulateAdminRedeemInvite('u_admin', paidCode.code, {
+    scenario: { phaseMode: 'grace', accountState: 'pro_expired' }
+  });
+  assert.equal(s4.wouldSucceed, true);
+  assert.equal(s4.graceActive, true);
+  assert.equal(s4.afterTier, 'founding');
+
+  // Paid founding code after grace window ends -> rejected
+  const s5 = await service.simulateAdminRedeemInvite('u_admin', paidCode.code, {
+    scenario: { phaseMode: 'public_launch', accountState: 'free' }
+  });
+  assert.equal(s5.wouldSucceed, false);
+  assert.match(s5.reason, /宽限期已结束/);
+
+  // ZERO mutation on real codes, redemptions, or admin realTier
+  assert.equal(db.invite_codes.find(c => c.code === freeCode.code).usedCount, 0);
+  assert.equal(db.invite_codes.find(c => c.code === paidCode.code).usedCount, 0);
+  assert.equal(db.invite_redemptions.length, 0);
+  const adminAfter = await service.resolveUserContext('u_admin');
+  assert.equal(adminAfter.realTier, 'free');
+});
+
+test('gallery 3-work Free limit counts pending works accurately and re-checks quota on admin approval', async () => {
+  const registerGalleryRoutes = require('./lib/galleryRoutes');
+  const { db, storage, service } = createMockEnv('admin_only');
+  // Admin simulates Free tier (3-work gallery limit)
+  await service.setAdminOverride('u_admin', 'free');
+
+  const sampleMap = (id, name) => ({
+    id,
+    userId: 'u_admin',
+    name,
+    updatedAt: new Date().toISOString(),
+    lines: [{ id: 'l1', name: '1号线', color: '#2563eb', stationIds: ['s1', 's2'], sectionIds: ['e1'] }],
+    stations: [
+      { id: 's1', name: '甲站', x: 0, y: 0 },
+      { id: 's2', name: '乙站', x: 100, y: 0 }
+    ],
+    sections: [{ id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2' }],
+    mapSettings: {}
+  });
+  for (let i = 1; i <= 5; i += 1) {
+    db.maps.push(sampleMap(`m${i}`, `线网${i}`));
+  }
+  storage.getMap = async (userId, mapId) => db.maps.find(m => m.userId === String(userId) && m.id === String(mapId)) || null;
+
+  // Minimal Express-like route capture harness
+  const routes = new Map();
+  const app = {
+    get: (p, ...hs) => routes.set(`GET ${p}`, hs),
+    post: (p, ...hs) => routes.set(`POST ${p}`, hs),
+    put: (p, ...hs) => routes.set(`PUT ${p}`, hs)
+  };
+  const passThrough = (req, _res, next) => next();
+  const galleryApi = registerGalleryRoutes(app, {
+    storage,
+    pgPool: null,
+    readJsonDb: () => db,
+    writeJsonDb: () => {},
+    auth: passThrough,
+    JWT_SECRET: 'test-secret',
+    galleryAdmins: new Set(['3855166698@qq.com']),
+    clientKey: () => '127.0.0.1',
+    buildLimiter: () => passThrough,
+    membership: service
+  });
+
+  const invoke = async (key, { userId = 'u_admin', params = {}, body = {} } = {}) => {
+    const handlers = routes.get(key);
+    assert.ok(handlers, `route ${key} must exist`);
+    const req = { userId, params, body, query: {}, headers: {} };
+    let statusCode = 200;
+    let payload = null;
+    const res = {
+      set: () => res,
+      status(code) { statusCode = code; return res; },
+      json(data) { payload = data; return res; },
+      end() { return res; }
+    };
+    const handler = handlers[handlers.length - 1];
+    let caught = null;
+    await handler(req, res, (err) => { caught = err; });
+    if (caught) throw caught;
+    return { statusCode, payload };
+  };
+
+  // Seed 2 already-public works + verify count = 2
+  const w1 = (await invoke('POST /api/gallery/works', { body: { sourceMapId: 'm1', title: '作品1', category: 'fictional' } })).payload.work;
+  const w2 = (await invoke('POST /api/gallery/works', { body: { sourceMapId: 'm2', title: '作品2', category: 'fictional' } })).payload.work;
+  const approveW1 = await invoke('POST /api/gallery/admin/works/:id/review', { params: { id: w1.id }, body: { action: 'approve', version: 1 } });
+  const approveW2 = await invoke('POST /api/gallery/admin/works/:id/review', { params: { id: w2.id }, body: { action: 'approve', version: 1 } });
+  assert.equal(approveW1.statusCode, 200);
+  assert.equal(approveW2.statusCode, 200);
+  assert.equal(await galleryApi.countUserPublicWorks('u_admin'), 2);
+
+  // Acceptance case: "已有 2 件公开，再提交 2 件" -> 3rd (pending) succeeds, 4th is blocked!
+  const w3 = (await invoke('POST /api/gallery/works', { body: { sourceMapId: 'm3', title: '作品3', category: 'fictional' } })).payload.work;
+  assert.equal(w3.reviewStatus, 'pending');
+  assert.equal(await galleryApi.countUserPublicWorks('u_admin'), 3);
+
+  const res4 = await invoke('POST /api/gallery/works', { body: { sourceMapId: 'm4', title: '作品4', category: 'fictional' } });
+  assert.equal(res4.statusCode, 403);
+  assert.equal(res4.payload.code, 'MEMBERSHIP_LIMIT_GALLERY');
+
+  // Simulate author having been Pro when submitting m4, then downgraded to Free before approval -> approve MUST re-check quota!
+  await service.setAdminOverride('u_admin', 'pro');
+  const w4 = (await invoke('POST /api/gallery/works', { body: { sourceMapId: 'm4', title: '作品4', category: 'fictional' } })).payload.work;
+  await service.setAdminOverride('u_admin', 'free');
+  // Approve w3 (public count 2 -> 3) succeeds
+  const approveW3 = await invoke('POST /api/gallery/admin/works/:id/review', { params: { id: w3.id }, body: { action: 'approve', version: 1 } });
+  assert.equal(approveW3.statusCode, 200);
+  // Approving w4 would push public count to 4 > 3 -> MUST be rejected!
+  const approveW4 = await invoke('POST /api/gallery/admin/works/:id/review', { params: { id: w4.id }, body: { action: 'approve', version: 1 } });
+  assert.equal(approveW4.statusCode, 403);
+  assert.equal(approveW4.payload.code, 'MEMBERSHIP_LIMIT_GALLERY');
+});

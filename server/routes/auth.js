@@ -47,6 +47,7 @@ module.exports = function registerAuthRoutes(app, ctx) {
 
     const regPolicy = membership?.getPublicRegistrationPolicy?.();
     const rawInviteCode = String(req.body?.inviteCode || '').trim();
+    const canAcceptInvite = membership?.canEmailUseRegistrationInvite?.(emailCheck.value) ?? false;
     let validatedInviteCode = null;
     if (regPolicy?.inviteRequired) {
       if (!rawInviteCode) {
@@ -61,9 +62,10 @@ module.exports = function registerAuthRoutes(app, ctx) {
         return res.status(400).json({ code: 'INVITE_CODE_INVALID', message: preview.reason || '邀请码无效' });
       }
       validatedInviteCode = preview.code;
-    } else if (rawInviteCode && membership) {
+    } else if (rawInviteCode && membership && canAcceptInvite) {
       const preview = await membership.previewInviteCode(rawInviteCode);
       if (!preview.valid) {
+        await escalateViolation('invite_guess', clientKey(req), req);
         return res.status(400).json({ code: 'INVITE_CODE_INVALID', message: preview.reason || '邀请码无效' });
       }
       validatedInviteCode = preview.code;

@@ -320,20 +320,68 @@ function createMembershipService({
     return resolveLaunchPhase({ earlyBirdEndAt: getEarlyBirdEndAt(), nowMs });
   }
 
-  function getPublicRegistrationPolicy(nowMs = Date.now()) {
+  function getRuntimePolicy(nowMs = Date.now()) {
+    const mode = getMode();
     const phaseState = getRealLaunchPhase(nowMs);
     const inviteGateMode = getInviteGateMode();
     return {
-      membershipMode: getMode(),
+      mode,
+      membershipMode: mode,
       phase: phaseState.phase,
       earlyBirdActive: phaseState.earlyBirdActive,
       earlyBirdEndAt: phaseState.earlyBirdEndAt,
       graceActive: phaseState.graceActive,
       graceEndAt: phaseState.graceEndAt,
       inviteGateMode,
-      inviteRequired: inviteGateMode === 'required' && phaseState.earlyBirdActive,
+      inviteRequired: mode === 'live' && inviteGateMode === 'required' && phaseState.earlyBirdActive,
       pricing: PRICING_CATALOG
     };
+  }
+
+  function getPublicRegistrationPolicy(nowMs = Date.now()) {
+    const runtime = getRuntimePolicy(nowMs);
+    // 管理员内测模式（admin_only）与关闭模式（off）不对外公布未定档期和价格表，且不强制普通用户输邀请码
+    if (runtime.membershipMode !== 'live') {
+      return {
+        membershipMode: runtime.membershipMode,
+        inviteGateMode: runtime.inviteGateMode,
+        inviteRequired: false
+      };
+    }
+    return {
+      membershipMode: runtime.membershipMode,
+      phase: runtime.phase,
+      earlyBirdActive: runtime.earlyBirdActive,
+      earlyBirdEndAt: runtime.earlyBirdEndAt,
+      graceActive: runtime.graceActive,
+      graceEndAt: runtime.graceEndAt,
+      inviteGateMode: runtime.inviteGateMode,
+      inviteRequired: runtime.inviteRequired,
+      pricing: runtime.pricing
+    };
+  }
+
+  function canEmailUseRegistrationInvite(email) {
+    const mode = getMode();
+    if (mode === 'live') return true;
+    if (mode === 'admin_only') return isAdminEmail(email);
+    return false;
+  }
+
+  async function canUserAcquireEntitlement(userId) {
+    const mode = getMode();
+    if (mode === 'off') {
+      return { allowed: false, mode, isAdmin: false, status: 404, reason: '会员功能当前未开放' };
+    }
+    const user = userId ? await storage.findUserById(userId) : null;
+    if (!user) {
+      return { allowed: false, mode, isAdmin: false, status: 404, reason: '用户不存在' };
+    }
+    const isAdmin = isAdminEmail(user.email);
+    if (!isMembershipActiveForUser(mode, isAdmin)) {
+      return { allowed: false, mode, isAdmin, status: 404, reason: '会员内测功能当前仅对管理员开放' };
+    }
+    return { allowed: true, mode, isAdmin, user };
   }
 
   function issueOfflineLeaseForContext(ctx, nowMs = Date.now()) {
@@ -662,6 +710,11 @@ function createMembershipService({
   }
 
   async function consumePendingInviteOnVerify(userId, opts = {}) {
+    const access = await canUserAcquireEntitlement(userId);
+    if (!access.allowed) {
+      // 管理员内测/关闭模式下，普通账号验邮绝不触发自动核销、不扣邀请码名额、不写入真实会员权益
+      return { status: 'none' };
+    }
     const ent = await readEntitlement(userId);
     const pending = ent?.pendingInviteCode;
     if (!pending) return { status: 'none' };
@@ -687,6 +740,8 @@ function createMembershipService({
   }
 
   async function peekPendingInviteStatus(userId) {
+    const access = await canUserAcquireEntitlement(userId);
+    if (!access.allowed) return { status: 'none' };
     const ent = await readEntitlement(userId);
     const pending = ent?.pendingInviteCode;
     if (!pending) return { status: 'none' };
@@ -747,7 +802,7 @@ function createMembershipService({
     return mapInviteRow(record);
   }
 
-  function validateCodeLifecycle(codeRow, nowMs = Date.now()) {
+  function validateCodeLifecycle(codeRow, nowMs = Date.now(), phaseOverrideState = null) {
     if (!codeRow) return { ok: false, status: 404, reason: '未找到该邀请码，请检查拼写' };
     if (codeRow.disabled) return { ok: false, status: 400, reason: '该邀请码已停用' };
     if (codeRow.expiresAt && Date.parse(codeRow.expiresAt) <= nowMs) {
@@ -756,7 +811,7 @@ function createMembershipService({
     if (codeRow.usedCount >= codeRow.maxUses) {
       return { ok: false, status: 400, reason: '该邀请码名额已领完' };
     }
-    const phaseState = getRealLaunchPhase(nowMs);
+    const phaseState = phaseOverrideState || getRealLaunchPhase(nowMs);
     if (codeRow.kind === 'beta_free' && !phaseState.freeCodesOpen) {
       return { ok: false, status: 400, reason: '内测免费邀请码已随正式上线失效，现在可直接注册使用' };
     }
@@ -766,18 +821,20 @@ function createMembershipService({
     return { ok: true };
   }
 
-  async function previewInviteCode(rawCode, { nowMs = Date.now() } = {}) {
-    const code = normalizeInviteCode(rawCode);
-    if (!code) return { valid: false, reason: '邀请码格式无效（需 4–32 位字母数字）' };
-    let row = null;
+  async function findInviteRow(code) {
     if (pgPool) {
       await ensureSchema();
       const { rows } = await pgPool.query('SELECT * FROM invite_codes WHERE code = $1 LIMIT 1', [code]);
-      row = mapInviteRow(rows[0]);
-    } else {
-      const db = ensureJsonSections(readJsonDb());
-      row = mapInviteRow(db.invite_codes.find(c => c.code === code));
+      return mapInviteRow(rows[0]);
     }
+    const db = ensureJsonSections(readJsonDb());
+    return mapInviteRow(db.invite_codes.find(c => c.code === code));
+  }
+
+  async function previewInviteCode(rawCode, { nowMs = Date.now() } = {}) {
+    const code = normalizeInviteCode(rawCode);
+    if (!code) return { valid: false, reason: '邀请码格式无效（需 4–32 位字母数字）' };
+    const row = await findInviteRow(code);
     const life = validateCodeLifecycle(row, nowMs);
     if (!life.ok) return { valid: false, reason: life.reason };
     return {
@@ -791,7 +848,159 @@ function createMembershipService({
     };
   }
 
+  /**
+   * 管理员纯只读模拟演练：按选定的商业阶段（含宽限期）与模拟账号状态推演兑换结果，
+   * 绝不扣减邀请码名额、绝不修改任何用户真实权益或兑换记录。
+   */
+  async function simulateAdminRedeemInvite(adminUserId, rawCode, { nowMs = Date.now(), scenario = {} } = {}) {
+    const adminUser = await storage.findUserById(adminUserId);
+    if (!adminUser || !isAdminEmail(adminUser.email)) {
+      throw Object.assign(new Error('仅管理员可执行模拟兑换演练'), { status: 403 });
+    }
+    const code = normalizeInviteCode(rawCode);
+    if (!code) {
+      throw Object.assign(new Error('邀请码格式无效（需 4–32 位字母数字）'), { status: 400 });
+    }
+    const codeRow = await findInviteRow(code);
+    const ctx = await resolveUserContext(adminUserId, nowMs);
+
+    const phaseMode = String(scenario?.phaseMode || 'simulated').trim().toLowerCase();
+    let phaseState;
+    if (phaseMode === 'early_bird') {
+      phaseState = {
+        phase: 'early_bird',
+        earlyBirdActive: true,
+        freeCodesOpen: true,
+        foundingCodesOpen: true,
+        graceActive: false
+      };
+    } else if (phaseMode === 'grace') {
+      phaseState = {
+        phase: 'public_launch',
+        earlyBirdActive: false,
+        freeCodesOpen: false,
+        foundingCodesOpen: true,
+        graceActive: true
+      };
+    } else if (phaseMode === 'public_launch') {
+      phaseState = {
+        phase: 'public_launch',
+        earlyBirdActive: false,
+        freeCodesOpen: false,
+        foundingCodesOpen: false,
+        graceActive: false
+      };
+    } else {
+      phaseState = resolveLaunchPhase({
+        earlyBirdEndAt: getEarlyBirdEndAt(),
+        nowMs,
+        phaseOverride: ctx.adminOverridePhase
+      });
+    }
+
+    const accountState = String(scenario?.accountState || 'simulated').trim().toLowerCase();
+    let simTier = ctx.effectiveTier;
+    let simExpiresAt = ctx.expiresAt;
+    let simAlreadyUsedFree = false;
+    let simAlreadyRedeemedSameCode = false;
+
+    if (accountState === 'free') {
+      simTier = 'free';
+      simExpiresAt = null;
+    } else if (accountState === 'pro_active') {
+      simTier = 'pro';
+      simExpiresAt = new Date(nowMs + 10 * 86400_000).toISOString();
+    } else if (accountState === 'pro_expired') {
+      simTier = 'free';
+      simExpiresAt = new Date(nowMs - 2 * 86400_000).toISOString();
+    } else if (accountState === 'founding') {
+      simTier = 'founding';
+      simExpiresAt = null;
+    } else if (accountState === 'already_used_free') {
+      simTier = 'free';
+      simExpiresAt = null;
+      simAlreadyUsedFree = true;
+    } else {
+      // 'simulated' 跟随管理员当前模拟档位，同时参考其真实核销历史
+      const history = await listUserRedemptions(adminUserId);
+      simAlreadyUsedFree = history.some(r => r.codeKind === 'beta_free');
+      simAlreadyRedeemedSameCode = history.some(r => r.code === code);
+      if (simTier === 'pro' && !simExpiresAt) {
+        simExpiresAt = new Date(nowMs + 14 * 86400_000).toISOString();
+      }
+    }
+
+    const baseResult = {
+      simulatedOnly: true,
+      code: codeRow?.code || code,
+      kind: codeRow?.kind || null,
+      phaseMode,
+      accountState,
+      simulatedPhase: phaseState.phase,
+      graceActive: Boolean(phaseState.graceActive),
+      beforeTier: simTier,
+      beforeExpiresAt: simExpiresAt,
+      remainingUsesUnchanged: codeRow ? codeRow.remainingUses : 0
+    };
+
+    const life = validateCodeLifecycle(codeRow, nowMs, phaseState);
+    if (!life.ok) {
+      return {
+        ...baseResult,
+        wouldSucceed: false,
+        afterTier: simTier,
+        afterExpiresAt: simExpiresAt,
+        reason: life.reason,
+        summary: `演练拦截：${life.reason}`
+      };
+    }
+    if (codeRow.kind === 'referral' && codeRow.createdByUserId === String(adminUserId)) {
+      const reason = '不能兑换自己生成的专属邀请码';
+      return { ...baseResult, wouldSucceed: false, afterTier: simTier, afterExpiresAt: simExpiresAt, reason, summary: `演练拦截：${reason}` };
+    }
+    if (simAlreadyRedeemedSameCode) {
+      const reason = '您已兑换过该邀请码';
+      return { ...baseResult, wouldSucceed: false, afterTier: simTier, afterExpiresAt: simExpiresAt, reason, summary: `演练拦截：${reason}` };
+    }
+    if (codeRow.kind === 'beta_free' && simAlreadyUsedFree) {
+      const reason = '每个账号仅可核销一次内测免费体验码；如需长期解锁 Pro，可使用早鸟付费买断码';
+      return { ...baseResult, wouldSucceed: false, afterTier: simTier, afterExpiresAt: simExpiresAt, reason, summary: `演练拦截：${reason}` };
+    }
+    if (codeRow.grantTier === 'founding' && simTier === 'founding') {
+      const reason = '您已是 Founding 创始终身会员，无需重复兑换付费买断码';
+      return { ...baseResult, wouldSucceed: false, afterTier: simTier, afterExpiresAt: simExpiresAt, reason, summary: `演练拦截：${reason}` };
+    }
+
+    let afterTier = simTier;
+    let afterExpiresAt = simExpiresAt;
+    if (codeRow.grantTier === 'founding') {
+      afterTier = 'founding';
+      afterExpiresAt = null;
+    } else if (simTier !== 'founding') {
+      afterTier = 'pro';
+      afterExpiresAt = addDaysFromBase(simTier === 'pro' ? simExpiresAt : null, codeRow.grantDays || 14, nowMs);
+    }
+
+    return {
+      ...baseResult,
+      wouldSucceed: true,
+      grantedTier: codeRow.grantTier,
+      grantedDays: codeRow.grantDays,
+      afterTier,
+      afterExpiresAt,
+      description: describeCodeBenefit(codeRow),
+      summary:
+        afterTier === 'founding'
+          ? `演练通过：账号将从 ${simTier.toUpperCase()} 升级为 FOUNDING 永久买断（未消耗真实名额）`
+          : `演练通过：账号将变为 PRO（有效期至 ${afterExpiresAt ? afterExpiresAt.slice(0, 10) : '长期'}，未消耗真实名额）`
+    };
+  }
+
   async function redeemInviteCode(userId, rawCode, { nowMs = Date.now() } = {}) {
+    const access = await canUserAcquireEntitlement(userId);
+    if (!access.allowed) {
+      throw Object.assign(new Error(access.reason), { status: access.status });
+    }
     const code = normalizeInviteCode(rawCode);
     if (!code) {
       throw Object.assign(new Error('邀请码格式无效'), { status: 400 });
@@ -1167,7 +1376,10 @@ function createMembershipService({
     getInviteGateMode,
     getEarlyBirdEndAt,
     getRealLaunchPhase,
+    getRuntimePolicy,
     getPublicRegistrationPolicy,
+    canEmailUseRegistrationInvite,
+    canUserAcquireEntitlement,
     isAdminEmail,
     resolveUserContext,
     setAdminOverride,
@@ -1176,6 +1388,7 @@ function createMembershipService({
     peekPendingInviteStatus,
     ensurePersonalReferralCode,
     previewInviteCode,
+    simulateAdminRedeemInvite,
     redeemInviteCode,
     listUserRedemptions,
     generateAdminInvites,

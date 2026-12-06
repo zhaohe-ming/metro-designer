@@ -24,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import {
   api,
+  TOKEN_KEY,
   bootstrapAuthSession,
   clearAuthSession,
   getToken,
@@ -496,10 +497,10 @@ const App: React.FC = () => {
     const previewParam = params.get('preview') === '1';
     const workbenchParam = params.get('workbench') === '1';
     const guestActive = hasGuestSession();
-    // 7 天内活跃登录态下，点「返回工作台」(?workbench=1) 直接进入云端工作台；
-    // 未登录或已超时状态下，?workbench=1 / ?preview=1 / 已有访客草稿会话均直接进入免登录预览工作台。
+    // 7 天内活跃登录态下，点「返回工作台」(?workbench=1) 直接进入云端工作台，且不被其他标签页的访客标记劫持；
+    // 仅当当前标签页显式带 ?preview=1 时才进入预览；未登录状态下 ?workbench=1 / ?preview=1 / 访客会话进入免登录预览。
     const nextPreviewMode = hasActiveAuth
-      ? (previewParam || guestActive)
+      ? previewParam
       : (previewParam || workbenchParam || guestActive);
 
     let lastMapId: string | null = null;
@@ -536,7 +537,7 @@ const App: React.FC = () => {
   const [authVisible, setAuthVisible] = useState(false);
   const [authAction, setAuthAction] = useState<'save' | 'maps' | 'ai' | 'video' | 'profile' | null>(null);
   const guestBootRef = useRef(false);
-  const guestPreviewRequestedRef = useRef(previewMode || hasGuestSession());
+  const guestPreviewRequestedRef = useRef(previewMode);
   const guestRestorePromiseRef = useRef<Promise<void> | null>(null);
   const requestGuestAuth = (action: typeof authAction) => {
     setAuthAction(action);
@@ -1092,7 +1093,7 @@ const App: React.FC = () => {
         // 自动恢复上次编辑的方案。任何一步失败就清掉指针并保持空白工作台。
         let lastMapId: string | null = null;
         try { lastMapId = localStorage.getItem(LAST_MAP_KEY); } catch { /* ignore */ }
-        if (lastMapId && !launchProjectClaimedRef.current && !guestPreviewRequestedRef.current && !hasGuestSession()) {
+        if (lastMapId && !launchProjectClaimedRef.current && !guestPreviewRequestedRef.current) {
           const openingRequest = ++mapOpeningRequestRef.current;
           setIsMapOpening(true);
           try {
@@ -1145,6 +1146,42 @@ const App: React.FC = () => {
     };
     boot();
   }, []);
+
+  // 跨标签页登录态同步：同浏览器多标签页共享 localStorage，当另一标签页退出登录或切换账号时，
+  // 本页立即同步登录状态（绝不清空当前画布未保存内容），避免继续操作时突然弹出「未登录」报错。
+  useEffect(() => {
+    const onStorageSync = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== TOKEN_KEY) return;
+      const latestToken = getToken();
+      if (!latestToken) {
+        if (userProfileRef.current) {
+          setUserProfile(null);
+          setAuthBooting(false);
+          setPreviewMode(true);
+          message.warning({
+            key: 'cross-tab-auth',
+            duration: 6,
+            content:
+              language === 'en-US'
+                ? 'Signed out in another tab. Your current canvas is preserved; sign in again before saving to cloud.'
+                : '检测到你在其他标签页已退出登录；当前画布内容已为你保留，云端保存前请重新登录。'
+          });
+        }
+        return;
+      }
+      const synced = bootstrapAuthSession();
+      if (synced.user) {
+        const prevId = userProfileRef.current?.id;
+        setUserProfile({ ...synced.user, avatar: synced.user.avatar || undefined, password: '' });
+        setAuthBooting(false);
+        if (prevId !== synced.user.id) {
+          void refreshSavedMaps(false);
+        }
+      }
+    };
+    window.addEventListener('storage', onStorageSync);
+    return () => window.removeEventListener('storage', onStorageSync);
+  }, [language]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1498,7 +1535,10 @@ const App: React.FC = () => {
 
   const startGuestPreview = async () => {
     guestPreviewRequestedRef.current = true;
-    setGuestSession(true);
+    // 仅在未登录时写入全局访客标记，避免已登录用户在另一标签页免登录预览时影响其他已登录标签页
+    if (!getToken()) {
+      setGuestSession(true);
+    }
     if (!isAuthCallbackURL()) {
       setPreviewMode(true);
       const params = new URLSearchParams(window.location.search);
@@ -2523,6 +2563,25 @@ const App: React.FC = () => {
       }
       return true;
     } catch (error: any) {
+      if (error?.status === 401) {
+        message.destroy('save-map');
+        if (!getToken()) {
+          clearAuthSession();
+          void clearClientOfflineLease();
+        }
+        setUserProfile(null);
+        setPreviewMode(true);
+        message.warning({
+          key: 'save-map',
+          duration: 6,
+          content:
+            language === 'en-US'
+              ? 'Session expired or signed out in another tab. Your canvas is preserved — please sign in again to save.'
+              : '登录状态已失效（可能在其他标签页退出了登录），当前画布已为你保留，请重新登录后保存'
+        });
+        requestGuestAuth('save');
+        return false;
+      }
       if (getToken() === requestToken) {
         const conflict = conflictTargetId
           ? extractSaveConflict(error, {
@@ -2617,6 +2676,25 @@ const App: React.FC = () => {
         message.success(language === 'en-US' ? 'Loaded latest cloud version' : '已同步云端最新版');
       }
     } catch (error: any) {
+      if (error?.status === 401) {
+        message.destroy('save-map');
+        if (!getToken()) {
+          clearAuthSession();
+          void clearClientOfflineLease();
+        }
+        setUserProfile(null);
+        setPreviewMode(true);
+        message.warning({
+          key: 'save-map',
+          duration: 6,
+          content:
+            language === 'en-US'
+              ? 'Session expired or signed out in another tab. Your canvas is preserved — please sign in again to save.'
+              : '登录状态已失效（可能在其他标签页退出了登录），当前画布已为你保留，请重新登录后保存'
+        });
+        requestGuestAuth('save');
+        return false;
+      }
       if (getToken() === requestToken) {
         message.error(error?.message || '拉取云端最新版失败');
       }

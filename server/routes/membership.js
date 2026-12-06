@@ -187,6 +187,14 @@ module.exports = function registerMembershipRoutes(app, ctx) {
     res.json({ ok: true, created, codes });
   }));
 
+  app.post('/api/admin/invites/simulate', auth, asyncHandler(async (req, res) => {
+    if (!(await assertAdminAccess(req, res))) return;
+    const simulation = await membership.simulateAdminRedeemInvite(req.userId, req.body?.code, {
+      scenario: req.body?.scenario
+    });
+    res.json({ ok: true, simulation });
+  }));
+
   app.post('/api/admin/invites/:code/toggle', auth, asyncHandler(async (req, res) => {
     if (!(await assertAdminAccess(req, res))) return;
     const updated = await membership.toggleAdminInvite(req.params.code, Boolean(req.body?.disabled));

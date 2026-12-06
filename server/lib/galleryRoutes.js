@@ -88,24 +88,35 @@ module.exports = function registerGallery(app, ctx) {
     const sourceToken=jwt.sign({purpose:'gallery-fork',origin},JWT_SECRET);
     res.set('Cache-Control','no-store').json({name:`${p.title} · 副本`,snapshot:p.snapshot,sourceToken,origin});
   }));
-  const countUserPublicWorks=async userId=>{
+  const countUserPublicWorks=async(userId,opts={})=>{
     if(!userId)return 0;
-    const all=await store.list();
-    return all.filter(w=>!w.example&&w.ownerId===String(userId)&&(w.visibility==='public'||w.reviewStatus==='pending')).length;
+    const {excludeWorkId=null,publicOnly=false}=opts||{};
+    // 必须按作者本人查询（store.list(userId)），否则默认公开列表会把首次提交的待审核作品直接过滤掉
+    const mine=await store.list(String(userId));
+    return mine.filter(w=>{
+      if(w.example)return false;
+      if(excludeWorkId&&w.id===excludeWorkId)return false;
+      if(publicOnly)return w.visibility==='public';
+      return w.visibility==='public'||w.reviewStatus==='pending';
+    }).length;
+  };
+  const assertGalleryPublishQuota=async(userId,{excludeWorkId=null,publicOnly=false,isAdminReview=false}={})=>{
+    if(!membership||!userId)return;
+    const m=await membership.resolveUserContext(userId);
+    if(!m.active||m.limits.maxPublicGallery===null)return;
+    const currentCount=await countUserPublicWorks(userId,{excludeWorkId,publicOnly});
+    if(currentCount>=m.limits.maxPublicGallery){
+      const msg=isAdminReview
+        ?`该作者当前方案最多同时公开 ${m.limits.maxPublicGallery} 件广场作品（当前已公开 ${currentCount} 件），请先下架既有作品或升级后再通过审核`
+        :`当前方案同时最多公开/待审 ${m.limits.maxPublicGallery} 件广场作品，升级 Pro 可享无限公开发布`;
+      const err=fail(msg,403);
+      err.code='MEMBERSHIP_LIMIT_GALLERY';
+      throw err;
+    }
   };
   app.post('/api/gallery/works',auth,submitLimit,wrap(async(req,res)=>{
     const user=await verified(req),map=await storage.getMap(req.userId,req.body.sourceMapId);if(!map)throw fail('请先保存地图',404);
-    if(membership){
-      const m=await membership.resolveUserContext(req.userId);
-      if(m.active&&m.limits.maxPublicGallery!==null){
-        const currentCount=await countUserPublicWorks(req.userId);
-        if(currentCount>=m.limits.maxPublicGallery){
-          const err=fail(`当前方案同时最多公开 ${m.limits.maxPublicGallery} 件广场作品，升级 Pro 可享无限公开发布`,403);
-          err.code='MEMBERSHIP_LIMIT_GALLERY';
-          throw err;
-        }
-      }
-    }
+    await assertGalleryPublishQuota(req.userId);
     const proRec=typeof storage.getMapProOps==='function'?await storage.getMapProOps(req.userId,map.id):null;
     const sourceMap=proRec?.proOps?{...map,proOps:proRec.proOps}:map;
     const pending=publication(req.body,sourceMap,author(user),await store.origin(map.id,req.userId));pending.cover=await cover(pending,`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(pending.coverCrop)}`);
@@ -114,6 +125,10 @@ module.exports = function registerGallery(app, ctx) {
   }));
   app.put('/api/gallery/works/:id',auth,submitLimit,wrap(async(req,res)=>{
     const user=await verified(req),work=await owned(req);version(req,work);
+    // 已撤回/退回的作品重新提交审核时会新占 1 个名额；已在公开或待审中的作品更新不额外占名额
+    if(work.visibility!=='public'&&work.reviewStatus!=='pending'){
+      await assertGalleryPublishQuota(req.userId,{excludeWorkId:work.id});
+    }
     const map=await storage.getMap(req.userId,work.sourceMapId);if(!map)throw fail('私人原稿已移除，请另存为地图后发布',404);
     const proRec=typeof storage.getMapProOps==='function'?await storage.getMapProOps(req.userId,map.id):null;
     const sourceMap=proRec?.proOps?{...map,proOps:proRec.proOps}:map;
@@ -128,10 +143,22 @@ module.exports = function registerGallery(app, ctx) {
   app.post('/api/gallery/admin/works/:id/review',auth,writeLimit,wrap(async(req,res)=>{
     await admin(req);const work=await store.get(req.params.id);if(!work)throw fail('作品不存在',404);version(req,work);
     const {action,note}=req.body;if(!['approve','return','hide','restore','feature','unfeature'].includes(action)||typeof(note||'')!=='string'||String(note||'').length>300)throw fail('审核操作无效');
-    if(action==='approve'){if(!work.pending)throw fail('暂无待审核版本');work.published=work.pending;work.pending=null;work.visibility='public';work.reviewStatus='approved';work.publishedAt=new Date().toISOString();}
+    if(action==='approve'){
+      if(!work.pending)throw fail('暂无待审核版本');
+      if(work.ownerId&&work.visibility!=='public'){
+        await assertGalleryPublishQuota(work.ownerId,{excludeWorkId:work.id,publicOnly:true,isAdminReview:true});
+      }
+      work.published=work.pending;work.pending=null;work.visibility='public';work.reviewStatus='approved';work.publishedAt=new Date().toISOString();
+    }
     if(action==='return'){if(!work.pending)throw fail('暂无待审核版本');if(!String(note||'').trim())throw fail('请填写修改建议');work.reviewStatus='returned';}
     if(action==='hide')work.visibility='hidden';
-    if(action==='restore'){if(!work.published)throw fail('请先审核通过一个版本');work.visibility='public';}
+    if(action==='restore'){
+      if(!work.published)throw fail('请先审核通过一个版本');
+      if(work.ownerId&&work.visibility!=='public'){
+        await assertGalleryPublishQuota(work.ownerId,{excludeWorkId:work.id,publicOnly:true,isAdminReview:true});
+      }
+      work.visibility='public';
+    }
     if(action==='feature')work.featured=true;if(action==='unfeature')work.featured=false;
     work.reviewNote=note||'';res.json({work:summary(await store.update(work,work.version),true)});
   }));

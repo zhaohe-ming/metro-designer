@@ -10,6 +10,7 @@ import { getActiveCustomAiHeaders } from './lib/aiCustomConfig';
 
 export {
   AUTH_IDLE_TTL_MS,
+  TOKEN_KEY,
   bootstrapAuthSession,
   clearAuthSession,
   saveAuthSession,

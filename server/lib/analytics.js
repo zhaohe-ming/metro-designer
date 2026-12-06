@@ -894,9 +894,11 @@ function createAnalyticsService({
       };
     });
 
-    const policy = membership && typeof membership.getPublicRegistrationPolicy === 'function'
-      ? membership.getPublicRegistrationPolicy()
-      : { mode: 'off', inviteGateMode: 'off', phase: 'early_bird', earlyBirdActive: true, earlyBirdEndAt: null };
+    const policy = membership && typeof membership.getRuntimePolicy === 'function'
+      ? membership.getRuntimePolicy(nowMs)
+      : membership && typeof membership.getPublicRegistrationPolicy === 'function'
+        ? membership.getPublicRegistrationPolicy(nowMs)
+        : { mode: 'off', inviteGateMode: 'off', phase: 'early_bird', earlyBirdActive: true, earlyBirdEndAt: null };
 
     return {
       generatedAt: new Date(nowMs).toISOString(),
