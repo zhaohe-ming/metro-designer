@@ -4370,18 +4370,20 @@ const App: React.FC = () => {
             </section>
 
             <section className="metro-user-panel">
-              {/* 移动端顶栏搜站入口（桌面端隐藏，桌面端由右下角 HUD / Ctrl+F 提供） */}
-              <button
-                type="button"
-                className="metro-mobile-search-btn"
-                aria-label={language === 'en-US' ? 'Find station' : '搜索站点'}
-                onClick={() => {
-                  setIsMobileSidebarOpen(false);
-                  setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'toggle_search' } });
-                }}
-              >
-                <SearchOutlined />
-              </button>
+              {/* 移动端顶栏搜站入口（桌面端隐藏；画布为空时自动隐藏，减少顶栏视觉噪音） */}
+              {stations.length > 0 ? (
+                <button
+                  type="button"
+                  className="metro-mobile-search-btn"
+                  aria-label={language === 'en-US' ? 'Find station' : '搜索站点'}
+                  onClick={() => {
+                    setIsMobileSidebarOpen(false);
+                    setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'toggle_search' } });
+                  }}
+                >
+                  <SearchOutlined />
+                </button>
+              ) : null}
               {/* AI 助手按钮：32px 同色系极光环，与顶栏控件齐高 */}
               <Tooltip title={!isOnline ? '离线状态：联网后可使用 AI 助手' : 'AI 助手 —— 用自然语言编辑线路图'}>
                 <button
@@ -4453,10 +4455,24 @@ const App: React.FC = () => {
 
               <Dropdown menu={{ items: userMenuItems }} overlayClassName="metro-user-dropdown" trigger={['click']} placement="bottomRight">
                 {isSignedInView ? (
-                  <button type="button" className="user-chip user-chip--trigger">
+                  <button
+                    type="button"
+                    className={`user-chip user-chip--trigger${membership.uiVisible ? ' has-mobile-tier-badge' : ''}`}
+                  >
                     <Avatar size={24} src={userProfile?.avatar || undefined} style={{ backgroundColor: 'var(--color-primary-600)' }}>
                       {userProfile?.avatar ? null : displayInitial}
                     </Avatar>
+                    {membership.uiVisible ? (
+                      <span
+                        className={`user-chip__tier-badge ${getTierDisplayMeta(membership.effectiveTier, language === 'en-US').toneClass}`}
+                        aria-hidden="true"
+                      >
+                        <CrownOutlined />
+                      </span>
+                    ) : null}
+                    {membership.uiVisible && membership.adminOverrideTier ? (
+                      <span className="user-chip__sim-dot" aria-hidden="true" />
+                    ) : null}
                     <span className="user-chip__name">{displayName}</span>
                     <DownOutlined className="user-chip__chevron" />
                   </button>

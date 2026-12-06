@@ -59,8 +59,14 @@ body[data-interface-theme="dark"] .metro-header-membership-pill.is-founding {
   color: #fcd34d;
 }
 
-/* 移动端与窄平板顶栏：将“会员徽章”收紧为圆形皇冠图标按钮，避免挤占方案名和搜索/AI按钮 */
-@media (max-width: 768px), (max-width: 1024px) and (max-height: 500px), (min-width: 769px) and (max-width: 960px) and (min-height: 501px) {
+/* 桌面端默认隐藏头像角标（由独立的 .metro-header-membership-pill 承载） */
+.user-chip__tier-badge,
+.user-chip__sim-dot {
+  display: none;
+}
+
+/* 窄平板顶栏（769px–960px）：将“会员徽章”收紧为圆形皇冠图标按钮 */
+@media (min-width: 769px) and (max-width: 960px) and (min-height: 501px) {
   .metro-header-membership-pill {
     position: relative;
     flex-shrink: 0;
@@ -86,12 +92,82 @@ body[data-interface-theme="dark"] .metro-header-membership-pill.is-founding {
   }
 }
 
-@media (max-width: 360px) {
+/* 手机竖屏 & 横屏紧凑态：将独立皇冠按钮并入头像角标（完整入口仍在头像下拉菜单中），释放顶栏空间 */
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 500px) {
   .metro-header-membership-pill {
-    width: 32px;
-    min-width: 32px;
-    height: 32px;
-    font-size: 13px;
+    display: none !important;
+  }
+
+  .metro-header .user-chip--trigger.has-mobile-tier-badge {
+    position: relative;
+    overflow: visible !important;
+  }
+
+  .user-chip__tier-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 8.5px;
+    line-height: 1;
+    box-shadow: 0 0 0 1.5px var(--color-surface, #ffffff), 0 1px 3px rgba(15, 23, 42, 0.16);
+    pointer-events: none;
+  }
+
+  .user-chip__tier-badge.is-pro {
+    background: linear-gradient(135deg, #2563eb, #0284c7);
+    color: #ffffff;
+  }
+
+  .user-chip__tier-badge.is-founding {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    color: #ffffff;
+  }
+
+  .user-chip__sim-dot {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    z-index: 2;
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #f59e0b;
+    box-shadow: 0 0 0 1.5px var(--color-surface, #ffffff);
+    pointer-events: none;
+  }
+
+  body[data-interface-theme="dark"] .user-chip__tier-badge,
+  .metro-app-shell[data-interface-theme="dark"] .user-chip__tier-badge {
+    background: #334155;
+    color: #e2e8f0;
+    box-shadow: 0 0 0 1.5px #0f172a, 0 1px 3px rgba(0, 0, 0, 0.45);
+  }
+
+  body[data-interface-theme="dark"] .user-chip__tier-badge.is-pro,
+  .metro-app-shell[data-interface-theme="dark"] .user-chip__tier-badge.is-pro {
+    background: linear-gradient(135deg, #3b82f6, #0ea5e9);
+    color: #ffffff;
+  }
+
+  body[data-interface-theme="dark"] .user-chip__tier-badge.is-founding,
+  .metro-app-shell[data-interface-theme="dark"] .user-chip__tier-badge.is-founding {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    color: #ffffff;
+  }
+
+  body[data-interface-theme="dark"] .user-chip__sim-dot,
+  .metro-app-shell[data-interface-theme="dark"] .user-chip__sim-dot {
+    box-shadow: 0 0 0 1.5px #0f172a;
   }
 }
 

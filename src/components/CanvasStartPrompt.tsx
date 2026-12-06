@@ -25,8 +25,8 @@ const CanvasStartPrompt: React.FC<CanvasStartPromptProps> = ({
         <h1 id="canvas-start-title">{english ? 'Start with your first line' : '从第一条线路开始'}</h1>
         <p>
           {english
-            ? 'Create a line on blank canvas, generate a minimalist Light City, or draw on a real map.'
-            : '新建线路，或启用「轻城市 / 地理底图」开启规划'}
+            ? 'Draw on blank canvas, or pick a basemap to start.'
+            : '空白画布绘制，或选底图开启规划'}
         </p>
         <div className="metro-canvas-start__actions">
           <Button type="primary" icon={<PlusOutlined />} onClick={onCreateLine}>

@@ -582,7 +582,7 @@ body {
 .metro-canvas-start__content { max-width: 560px; text-align: center; pointer-events: auto; }
 .metro-canvas-start__art { display: block; width: 288px; height: 144px; margin: 0 auto 24px; object-fit: contain; }
 .metro-canvas-start h1 { margin: 0; color: #0f172a; font-family: inherit; font-size: 32px; font-weight: 700; line-height: 1.4; }
-.metro-canvas-start p { margin: 12px 0 0; color: #52647d; font-size: 16px; line-height: 1.7; }
+.metro-canvas-start p { margin: 12px 0 0; color: #52647d; font-size: 16px; line-height: 1.7; text-wrap: balance; }
 .metro-canvas-start__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 16px; margin-top: 28px; }
 .metro-canvas-start__actions .ant-btn { min-width: 156px; height: 44px; padding: 0 24px; border-radius: 8px; font-size: 16px; }
 .metro-canvas-start__actions .ant-btn-default { min-width: 188px; border-color: #bfd3f7; background: #ffffff; color: #2563eb; }
@@ -4451,7 +4451,7 @@ body[data-android-client="true"] {
   .metro-canvas-start__content { max-width: 100%; }
   .metro-canvas-start__art { width: 168px; height: 88px; margin-bottom: 18px; }
   .metro-canvas-start h1 { font-size: 24px; }
-  .metro-canvas-start p { max-width: 320px; margin: 10px auto 0; font-size: 15px; }
+  .metro-canvas-start p { max-width: min(340px, 100%); margin: 10px auto 0; font-size: 14px; line-height: 1.6; text-wrap: balance; }
   .metro-canvas-start__actions { gap: 12px; margin-top: 22px; }
   .metro-canvas-start__actions .ant-btn { padding: 0 14px; font-size: 14px; }
   .metro-app-shell .metro-canvas-tools .metro-tool-group {
@@ -10747,13 +10747,13 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     gap: 8px !important;
     width: 100% !important;
     height: 48px !important;
-    overflow: hidden;
+    overflow: visible;
   }
 
   .metro-brand-panel {
     display: flex !important;
     align-items: center;
-    gap: 6px !important;
+    gap: 4px !important;
     min-width: 0 !important;
     max-width: 100%;
     overflow: hidden;
@@ -10767,17 +10767,46 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     min-height: 36px !important;
   }
 
+  /* 移动端方案名去外框白底，回归轻盈文档标题，释放顶栏呼吸感与标题展示宽度 */
   .metro-header-mapchip {
     flex: 0 1 auto;
     min-width: 0 !important;
     max-width: 100% !important;
     height: 32px !important;
-    padding: 0 9px !important;
+    padding: 0 6px 0 4px !important;
+    gap: 5px;
+    border: 0 !important;
+    border-radius: 8px !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: var(--color-text) !important;
+    font-size: 14.5px !important;
+    font-weight: 600;
     overflow: hidden;
+  }
+
+  .metro-header-mapchip:hover,
+  .metro-header-mapchip:active {
+    background: rgba(15, 23, 42, 0.055) !important;
+    color: var(--color-text) !important;
+  }
+
+  .metro-app-shell[data-interface-theme="dark"] .metro-header-mapchip {
+    background: transparent !important;
+    border: 0 !important;
+    color: #f1f5f9 !important;
+  }
+
+  .metro-app-shell[data-interface-theme="dark"] .metro-header-mapchip:hover,
+  .metro-app-shell[data-interface-theme="dark"] .metro-header-mapchip:active {
+    background: rgba(148, 163, 184, 0.14) !important;
+    color: #ffffff !important;
   }
 
   .metro-header-mapchip__icon {
     flex-shrink: 0;
+    font-size: 12px;
+    opacity: 0.72;
   }
 
   .metro-header-mapchip__name {
@@ -10804,11 +10833,48 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     display: flex !important;
     align-items: center;
     justify-content: flex-end !important;
-    gap: 5px !important;
+    gap: 8px !important;
     flex-shrink: 0;
   }
 
-  .metro-mobile-search-btn,
+  /* 有站点时的移动端搜站按钮：采用无底无框轻量化图标，避免与 AI / 保存圆形主按钮视觉抢戏 */
+  .metro-mobile-search-btn {
+    flex-shrink: 0;
+    width: 30px !important;
+    min-width: 30px !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 10px !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: var(--color-text-soft) !important;
+    font-size: 16px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .metro-mobile-search-btn:hover,
+  .metro-mobile-search-btn:active {
+    background: rgba(15, 23, 42, 0.06) !important;
+    color: var(--color-text) !important;
+  }
+
+  .metro-app-shell[data-interface-theme="dark"] .metro-mobile-search-btn {
+    background: transparent !important;
+    border: 0 !important;
+    color: #cbd5e1 !important;
+  }
+
+  .metro-app-shell[data-interface-theme="dark"] .metro-mobile-search-btn:hover,
+  .metro-app-shell[data-interface-theme="dark"] .metro-mobile-search-btn:active {
+    background: rgba(148, 163, 184, 0.14) !important;
+    color: #f8fafc !important;
+  }
+
   .metro-header-ai-btn,
   body .metro-header .metro-header-save-btn.ant-btn,
   .metro-header .user-chip--trigger {
@@ -10822,6 +10888,18 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
+  }
+
+  .metro-header .user-chip--trigger {
+    position: relative;
+    overflow: visible !important;
+  }
+
+  .metro-header .user-chip--trigger .ant-avatar {
+    width: 28px !important;
+    height: 28px !important;
+    line-height: 28px !important;
+    font-size: 13px !important;
   }
 
   body .metro-header .metro-header-save-btn.ant-btn > .ant-btn-icon + span {
@@ -10864,7 +10942,7 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     gap: 5px !important;
   }
   .metro-user-panel {
-    gap: 4px !important;
+    gap: 6px !important;
   }
   .metro-mobile-toggle {
     flex-basis: 32px;
@@ -10873,7 +10951,13 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     min-width: 32px !important;
     min-height: 32px !important;
   }
-  .metro-mobile-search-btn,
+  .metro-mobile-search-btn {
+    width: 28px !important;
+    min-width: 28px !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    font-size: 15px !important;
+  }
   .metro-header-ai-btn,
   body .metro-header .metro-header-save-btn.ant-btn,
   .metro-header .user-chip--trigger {
@@ -10881,6 +10965,12 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     min-width: 32px !important;
     height: 32px !important;
     min-height: 32px !important;
+  }
+  .metro-header .user-chip--trigger .ant-avatar {
+    width: 26px !important;
+    height: 26px !important;
+    line-height: 26px !important;
+    font-size: 12.5px !important;
   }
 }
 
