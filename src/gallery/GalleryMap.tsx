@@ -25,7 +25,7 @@ export default function GalleryMap({
     const migrated=migrateLegacyGcj02MapToWgs84({
       stations:graph.stations||[],
       sections:graph.sections||[],
-      mapSettings:normalizeMapSettings(graph.mapSettings)
+      mapSettings:normalizeMapSettings({ ...(graph.mapSettings || {}), hideWaypoints: true })
     });
     // 未配置个人高德 Key 时，广场只读预览自动按经纬度相对位置投影至纯净示意图，确保访客零门槛流畅浏览线网
     if (migrated.mapSettings.baseMap.mode === 'amap' && !isCustomAmapActive()) {

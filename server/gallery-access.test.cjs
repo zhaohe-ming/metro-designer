@@ -296,6 +296,20 @@ test('all 7 official mega-city seeds include chronological videoExport segments 
     assert.ok(clean.proOps.servicePatterns.length >= spec.minPatterns, `${spec.id} proOps patterns (${clean.proOps.servicePatterns.length}) < ${spec.minPatterns}`);
     assert.ok(Object.keys(clean.proOps.stationProfiles).length >= 2, `${spec.id} proOps should define passing/turnback stationProfiles`);
   }
+  // All gallery seeds (official + fictional) and normalized gallery snapshots must hide waypoint handles by default
+  for (const seed of seeds) {
+    assert.equal(seed.snapshot.mapSettings.hideWaypoints, true, `${seed.id} must set hideWaypoints: true`);
+  }
+  const forcedHidden = snapshot(
+    {
+      lines: [{ id: 'l1', name: 'L1', color: '#2563eb', stationIds: ['s1', 's2'], sectionIds: ['e1'] }],
+      stations: [{ id: 's1', name: 'A', x: 0, y: 0 }, { id: 's2', name: 'B', x: 100, y: 0 }],
+      sections: [{ id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2', waypoints: [{ x: 50, y: 20 }] }],
+      mapSettings: { hideWaypoints: false }
+    },
+    false
+  );
+  assert.equal(forcedHidden.mapSettings.hideWaypoints, true);
 });
 
 test('gallery snapshot preserves non-empty proOps and omits empty proOps cleanly', () => {

@@ -75,7 +75,8 @@ function snapshot(map, includeNotes) {
       ...(lineStyle ? { lineStyle } : {})
     };
   });
-  const mapSettings = normalizeMapSettings(map.mapSettings);
+  // 作品广场内的地图默认隐藏途经点控制柄，确保浏览与复刻后画面干净（用户复刻到工作台后仍可随时自行开启）
+  const mapSettings = normalizeMapSettings({ ...(map.mapSettings || {}), hideWaypoints: true });
   if (mapSettings.baseMap.mode === 'amap' && [...stations, ...sections.flatMap(edge => edge.waypoints || [])].some(item => !Number.isFinite(item.lng) || !Number.isFinite(item.lat))) throw fail('高德线网含有缺少经纬度的站点或折点，请补齐后发布');
   let proOps;
   if (map.proOps && typeof map.proOps === 'object' && !Array.isArray(map.proOps)) {
