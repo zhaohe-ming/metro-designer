@@ -1,15 +1,19 @@
-import { recordVideoCanvas } from './recordVideo';
+import { computeTargetVideoBitrate, recordVideoCanvas } from './recordVideo';
 
 class FakeRecorder {
   static instances: FakeRecorder[] = [];
   static isTypeSupported = () => true;
   state = 'inactive';
   mimeType = 'video/webm';
+  options?: MediaRecorderOptions;
   ondataavailable?: (event: { data: Blob }) => void;
   onstop?: () => void;
   onerror?: () => void;
   onstart?: () => void;
-  constructor() { FakeRecorder.instances.push(this); }
+  constructor(_stream?: MediaStream, opts?: MediaRecorderOptions) {
+    this.options = opts;
+    FakeRecorder.instances.push(this);
+  }
   start() { this.state = 'recording'; this.onstart?.(); }
   stop() {
     this.state = 'inactive';
@@ -174,6 +178,108 @@ test('支持 WebCodecs 的现代浏览器优先走离线极速 H.264 MP4 编码�
     expect(blob.type).toBe('video/mp4');
     expect(blob.size).toBeGreaterThan(100);
     expect(drawFrame).toHaveBeenCalledTimes(15);
+    expect(FakeRecorder.instances).toHaveLength(0);
+    // 优先请求 quality + variable VBR 高码率，而非低延迟 realtime CBR
+    expect(FakeVideoEncoder.isConfigSupported).toHaveBeenCalledWith(
+      expect.objectContaining({
+        codec: 'avc1.64002a',
+        width: 1280,
+        height: 720,
+        framerate: 30,
+        latencyMode: 'quality',
+        bitrateMode: 'variable',
+        bitrate: computeTargetVideoBitrate(1280, 720, 30)
+      })
+    );
+  } finally {
+    delete (global as any).VideoFrame;
+    delete (global as any).VideoEncoder;
+  }
+});
+
+test('computeTargetVideoBitrate 按分辨率与帧率动态分配高清晰度码率', () => {
+  expect(computeTargetVideoBitrate(1280, 720, 30)).toBe(11_000_000);
+  expect(computeTargetVideoBitrate(1280, 720, 60)).toBe(17_000_000);
+  expect(computeTargetVideoBitrate(1920, 1080, 30)).toBe(22_000_000);
+  expect(computeTargetVideoBitrate(1920, 1080, 60)).toBe(35_000_000);
+  expect(computeTargetVideoBitrate(1080, 1920, 60)).toBe(35_000_000);
+  expect(computeTargetVideoBitrate(320, 240, 24)).toBeGreaterThanOrEqual(10_000_000);
+  expect(computeTargetVideoBitrate(3840, 2160, 60)).toBeLessThanOrEqual(42_000_000);
+});
+
+test('WebCodecs 默认硬件编码器初始化失败时自动回退软件 quality VBR 编码', async () => {
+  jest.useRealTimers();
+  const fakeAvcC = new Uint8Array([1, 0x64, 0x00, 0x2a, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x2a, 1, 0, 2, 0x68, 0xee]);
+  const configuredWith: any[] = [];
+
+  class FakeVideoFrame {
+    timestamp: number;
+    constructor(_src: any, init: { timestamp: number }) {
+      this.timestamp = init.timestamp;
+    }
+    close() {}
+  }
+
+  class FallbackVideoEncoder {
+    static isConfigSupported = jest.fn(async (cfg: any) => ({ supported: true, config: cfg }));
+    state = 'unconfigured';
+    encodeQueueSize = 0;
+    private output: any;
+    private emittedKey = false;
+    constructor(init: any) {
+      this.output = init.output;
+    }
+    configure(cfg: any) {
+      configuredWith.push(cfg);
+      if (cfg.hardwareAcceleration !== 'prefer-software') {
+        throw new Error('HW MFT init failed');
+      }
+      this.state = 'configured';
+    }
+    encode(frame: any, opts?: { keyFrame?: boolean }) {
+      const sample = new Uint8Array([0, 0, 0, 4, opts?.keyFrame ? 0x65 : 0x41, 1, 2, 3]);
+      const meta = !this.emittedKey
+        ? {
+            decoderConfig: {
+              description: fakeAvcC.buffer,
+              colorSpace: { primaries: 'bt709', transfer: 'iec61966-2-1', matrix: 'bt709', fullRange: false }
+            }
+          }
+        : undefined;
+      this.emittedKey = true;
+      this.output(
+        {
+          type: opts?.keyFrame ? 'key' : 'delta',
+          timestamp: frame.timestamp,
+          byteLength: sample.byteLength,
+          copyTo: (dest: Uint8Array) => dest.set(sample)
+        },
+        meta
+      );
+    }
+    async flush() {}
+    close() {
+      this.state = 'closed';
+    }
+  }
+
+  (global as any).VideoFrame = FakeVideoFrame;
+  (global as any).VideoEncoder = FallbackVideoEncoder;
+
+  try {
+    const c = document.createElement('canvas');
+    c.width = 1920;
+    c.height = 1080;
+    const blob = await recordVideoCanvas({ canvas: c, fps: 60, totalFrames: 6, drawFrame: jest.fn() });
+    expect(blob.type).toBe('video/mp4');
+    expect(configuredWith).toHaveLength(2);
+    expect(configuredWith[0].hardwareAcceleration).toBeUndefined();
+    expect(configuredWith[1]).toMatchObject({
+      hardwareAcceleration: 'prefer-software',
+      latencyMode: 'quality',
+      bitrateMode: 'variable',
+      bitrate: 35_000_000
+    });
     expect(FakeRecorder.instances).toHaveLength(0);
   } finally {
     delete (global as any).VideoFrame;

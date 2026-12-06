@@ -1,6 +1,6 @@
 import { videoFrameAtTime } from './videoModel';
 import { addWebmDuration } from './webmDuration';
-import { EncodedAvcSample, muxAvcToMp4 } from './mp4Muxer';
+import { EncodedAvcSample, Mp4ColorSpaceMeta, muxAvcToMp4 } from './mp4Muxer';
 
 export interface VideoExportProgress {
   phase: 'preparing' | 'recording' | 'paused' | 'finalizing';
@@ -33,6 +33,85 @@ const WEBCODECS_H264_CANDIDATES = [
   'avc1.42001f'  // Baseline Profile Level 3.1
 ];
 
+const WEBCODECS_H264_HIGH_RES_CANDIDATES = [
+  'avc1.640033', // High Profile Level 5.1 (>1080p auto stage)
+  'avc1.4d0033', // Main Profile Level 5.1
+  ...WEBCODECS_H264_CANDIDATES
+];
+
+const WEBCODECS_ENCODER_MODE_TIERS: ReadonlyArray<{
+  latencyMode: 'quality' | 'realtime';
+  bitrateMode?: 'variable';
+}> = [
+  // 离线导出优先质量模式 + VBR，避免 WebRTC 低延迟 realtime CBR 在缩放/高密度线条时出现蚊式噪点与满屏色块
+  { latencyMode: 'quality', bitrateMode: 'variable' },
+  { latencyMode: 'quality' },
+  { latencyMode: 'realtime', bitrateMode: 'variable' },
+  { latencyMode: 'realtime' }
+];
+
+/**
+ * 按分辨率像素面积与帧率动态计算高清晰度导出目标码率（bps）。
+ * 1080p@30 -> 22 Mbps, 1080p@60 -> 35 Mbps, 720p@30 -> 11 Mbps, 720p@60 -> 17 Mbps。
+ */
+export function computeTargetVideoBitrate(width: number, height: number, fps: number): number {
+  const safeW = Math.max(2, Number.isFinite(width) && width > 0 ? width : 1280);
+  const safeH = Math.max(2, Number.isFinite(height) && height > 0 ? height : 720);
+  const safeFps = Math.max(15, Number.isFinite(fps) && fps > 0 ? fps : 30);
+  const areaRatio = (safeW * safeH) / (1920 * 1080);
+  const fpsFactor = Math.pow(safeFps / 30, 0.65);
+  const raw = 22_000_000 * Math.pow(Math.max(0.25, areaRatio), 0.85) * fpsFactor;
+  const roundedMbps = Math.round(raw / 1_000_000) * 1_000_000;
+  return Math.max(10_000_000, Math.min(42_000_000, roundedMbps));
+}
+
+async function selectSupportedWebCodecsConfig(
+  VideoEncoderCtor: any,
+  width: number,
+  height: number,
+  fps: number,
+  signal?: AbortSignal,
+  hardwareAcceleration?: 'no-preference' | 'prefer-hardware' | 'prefer-software'
+): Promise<any | null> {
+  if (width < 2 || height < 2 || typeof VideoEncoderCtor?.isConfigSupported !== 'function') {
+    return null;
+  }
+  const bitrate = computeTargetVideoBitrate(width, height, fps);
+  const codecs =
+    width * height > 1920 * 1080 ? WEBCODECS_H264_HIGH_RES_CANDIDATES : WEBCODECS_H264_CANDIDATES;
+
+  for (let tierIdx = 0; tierIdx < WEBCODECS_ENCODER_MODE_TIERS.length; tierIdx += 1) {
+    const tier = WEBCODECS_ENCODER_MODE_TIERS[tierIdx];
+    for (let i = 0; i < codecs.length; i += 1) {
+      throwIfVideoAborted(signal);
+      const cfg: Record<string, unknown> = {
+        codec: codecs[i],
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        latencyMode: tier.latencyMode,
+        avc: { format: 'avc' }
+      };
+      if (tier.bitrateMode) {
+        cfg.bitrateMode = tier.bitrateMode;
+      }
+      if (hardwareAcceleration) {
+        cfg.hardwareAcceleration = hardwareAcceleration;
+      }
+      try {
+        const support = await VideoEncoderCtor.isConfigSupported(cfg);
+        if (support && support.supported) {
+          return support.config || cfg;
+        }
+      } catch {
+        /* continue to next profile / tier */
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * 异步探测当前浏览器在目标分辨率与帧率下实际可用的导出视频容器格式（MP4 或 WebM），
  * 用于在导出面板中如实展示本机实际输出格式，避免不支持 H.264 的环境误标 MP4。
@@ -44,26 +123,9 @@ export async function detectPreferredVideoFormat(
 ): Promise<DetectedVideoFormat> {
   if (hasWebCodecsApi()) {
     const VideoEncoderCtor = (globalThis as any).VideoEncoder;
-    if (width >= 2 && height >= 2 && typeof VideoEncoderCtor?.isConfigSupported === 'function') {
-      const bitrate = fps >= 60 ? 10_000_000 : 8_000_000;
-      for (const codec of WEBCODECS_H264_CANDIDATES) {
-        try {
-          const support = await VideoEncoderCtor.isConfigSupported({
-            codec,
-            width,
-            height,
-            bitrate,
-            framerate: fps,
-            latencyMode: 'realtime',
-            avc: { format: 'avc' }
-          });
-          if (support && support.supported) {
-            return { ext: 'mp4', label: 'MP4' };
-          }
-        } catch {
-          /* continue to next profile */
-        }
-      }
+    const supportedCfg = await selectSupportedWebCodecsConfig(VideoEncoderCtor, width, height, fps);
+    if (supportedCfg) {
+      return { ext: 'mp4', label: 'MP4' };
     }
   }
   if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
@@ -138,192 +200,221 @@ async function tryRecordWithWebCodecsMp4(options: {
     return null;
   }
 
-  const candidateCodecs = [
-    'avc1.64002a', // High Profile Level 4.2 (1080p60)
-    'avc1.640028', // High Profile Level 4.0 (1080p30)
-    'avc1.4d002a', // Main Profile Level 4.2
-    'avc1.4d0028', // Main Profile Level 4.0
-    'avc1.420028', // Baseline Profile Level 4.0
-    'avc1.42001f'  // Baseline Profile Level 3.1
-  ];
-
-  const bitrate = fps >= 60 ? 10_000_000 : 8_000_000;
-  let chosenConfig: any = null;
-
-  for (let i = 0; i < candidateCodecs.length; i += 1) {
-    throwIfVideoAborted(signal);
-    const cfg = {
-      codec: candidateCodecs[i],
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-      latencyMode: 'realtime',
-      avc: { format: 'avc' }
-    };
-    try {
-      const support = await VideoEncoderCtor.isConfigSupported(cfg);
-      if (support && support.supported) {
-        chosenConfig = support.config || cfg;
-        break;
-      }
-    } catch {
-      /* try next profile */
-    }
-  }
-
+  const chosenConfig = await selectSupportedWebCodecsConfig(VideoEncoderCtor, width, height, fps, signal);
   if (!chosenConfig) return null;
 
-  const samples: EncodedAvcSample[] = [];
-  let decoderDescription: Uint8Array | undefined;
-  let encodeError: unknown = null;
+  const encodeWithConfig = async (encoderConfig: any): Promise<Blob | null> => {
+    const samples: EncodedAvcSample[] = [];
+    let decoderDescription: Uint8Array | undefined;
+    let decoderColorSpace: Mp4ColorSpaceMeta | undefined;
+    let encodeError: unknown = null;
 
-  const encoder = new VideoEncoderCtor({
-    output: (chunk: any, meta?: any) => {
-      const desc = meta?.decoderConfig?.description;
-      if (desc && !decoderDescription) {
-        decoderDescription =
-          desc instanceof ArrayBuffer
-            ? new Uint8Array(desc.slice(0))
-            : ArrayBuffer.isView(desc)
-              ? new Uint8Array(desc.buffer.slice(desc.byteOffset, desc.byteOffset + desc.byteLength))
-              : undefined;
+    const encoder = new VideoEncoderCtor({
+      output: (chunk: any, meta?: any) => {
+        const desc = meta?.decoderConfig?.description;
+        if (desc && !decoderDescription) {
+          decoderDescription =
+            desc instanceof ArrayBuffer
+              ? new Uint8Array(desc.slice(0))
+              : ArrayBuffer.isView(desc)
+                ? new Uint8Array(desc.buffer.slice(desc.byteOffset, desc.byteOffset + desc.byteLength))
+                : undefined;
+        }
+        const cs = meta?.decoderConfig?.colorSpace;
+        if (cs && !decoderColorSpace) {
+          decoderColorSpace = {
+            primaries: typeof cs.primaries === 'string' ? cs.primaries : null,
+            transfer: typeof cs.transfer === 'string' ? cs.transfer : null,
+            matrix: typeof cs.matrix === 'string' ? cs.matrix : null,
+            fullRange: typeof cs.fullRange === 'boolean' ? cs.fullRange : null
+          };
+        }
+        const bytes = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(bytes);
+        samples.push({
+          data: bytes,
+          isKeyframe: chunk.type === 'key',
+          timestampUs: typeof chunk.timestamp === 'number' && Number.isFinite(chunk.timestamp) ? chunk.timestamp : undefined
+        });
+      },
+      error: (err: unknown) => {
+        if (!encodeError) encodeError = err;
       }
-      const bytes = new Uint8Array(chunk.byteLength);
-      chunk.copyTo(bytes);
-      samples.push({
-        data: bytes,
-        isKeyframe: chunk.type === 'key'
-      });
-    },
-    error: (err: unknown) => {
-      if (!encodeError) encodeError = err;
-    }
-  });
+    });
 
-  const onAbort = () => {
+    const onAbort = () => {
+      try {
+        if (encoder.state !== 'closed') encoder.close();
+      } catch {
+        /* ignore */
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
-      if (encoder.state !== 'closed') encoder.close();
-    } catch {
-      /* ignore */
+      try {
+        encoder.configure(encoderConfig);
+      } catch {
+        return null;
+      }
+
+      const totalSec = totalFrames / fps;
+      const startWallMs = performance.now();
+      // 2 秒 GOP：在避免高复杂度线网 I 帧过度挤占 P 帧码率的同时保持丝滑拖拽定位
+      const keyframeInterval = Math.max(fps, fps * 2);
+
+      onProgress?.({
+        phase: 'recording',
+        percent: 1,
+        elapsedSec: 0,
+        totalSec,
+        mode: 'webcodecs-mp4',
+        renderedFrames: 0,
+        totalFrames,
+        detail: '正在编码 MP4 视频…'
+      });
+
+      for (let frame = 0; frame < totalFrames; frame += 1) {
+        throwIfVideoAborted(signal);
+        if (encodeError) {
+          throw encodeError instanceof Error ? encodeError : new Error('硬件视频编码器异常');
+        }
+
+        drawFrame(frame);
+
+        const timestampUs = Math.round((frame * 1_000_000) / fps);
+        const durationUs = Math.round(1_000_000 / fps);
+        const videoFrame = new VideoFrameCtor(canvas, { timestamp: timestampUs, duration: durationUs });
+        try {
+          encoder.encode(videoFrame, { keyFrame: frame === 0 || frame % keyframeInterval === 0 });
+        } finally {
+          videoFrame.close();
+        }
+
+        // 严格队列背压：把待编码帧控制在 <= 4 帧内，防止高速离线送帧撑爆硬件/软件编码器缓冲区引发花屏或码控失稳
+        let waitLoops = 0;
+        while (encoder.encodeQueueSize > 4 && waitLoops < 25 && !encodeError && !signal?.aborted) {
+          waitLoops += 1;
+          await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              encoder.ondequeue = null;
+              signal?.removeEventListener('abort', finish);
+              clearTimeout(fallbackTimer);
+              resolve();
+            };
+            const fallbackTimer = setTimeout(finish, 80);
+            encoder.ondequeue = finish;
+            signal?.addEventListener('abort', finish, { once: true });
+          });
+        }
+        if (waitLoops === 0 && frame % 12 === 11) {
+          await yieldFastMacrotask();
+        }
+
+        if (frame % 6 === 0 || frame === totalFrames - 1) {
+          const doneCount = frame + 1;
+          const ratio = doneCount / totalFrames;
+          const wallSec = (performance.now() - startWallMs) / 1000;
+          const etaSec = ratio > 0.03 ? Math.max(0, ((1 - ratio) / ratio) * wallSec) : undefined;
+          onProgress?.({
+            phase: 'recording',
+            percent: Math.min(97, Math.max(1, Math.round(ratio * 96))),
+            elapsedSec: doneCount / fps,
+            totalSec,
+            mode: 'webcodecs-mp4',
+            renderedFrames: doneCount,
+            totalFrames,
+            etaSec,
+            detail: `正在编码 MP4（${doneCount} / ${totalFrames} 帧）`
+          });
+        }
+      }
+
+      throwIfVideoAborted(signal);
+      onProgress?.({
+        phase: 'finalizing',
+        percent: 98,
+        elapsedSec: totalSec,
+        totalSec,
+        mode: 'webcodecs-mp4',
+        renderedFrames: totalFrames,
+        totalFrames,
+        detail: '正在封装 MP4 文件头…'
+      });
+
+      await encoder.flush();
+      if (encodeError) {
+        throw encodeError instanceof Error ? encodeError : new Error('视频编码器冲刷失败');
+      }
+      throwIfVideoAborted(signal);
+
+      if (!samples.length) {
+        return null;
+      }
+
+      return muxAvcToMp4({
+        width,
+        height,
+        fps,
+        samples,
+        decoderDescription,
+        colorSpace: decoderColorSpace
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      try {
+        if (encoder.state !== 'closed') encoder.close();
+      } catch {
+        /* ignore */
+      }
     }
   };
-  signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    try {
-      encoder.configure(chosenConfig);
-    } catch {
-      // 硬件初始化不支持时平滑回退 MediaRecorder
-      return null;
+    const primaryBlob = await encodeWithConfig(chosenConfig);
+    if (primaryBlob) return primaryBlob;
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err;
     }
-
-    const totalSec = totalFrames / fps;
-    const startWallMs = performance.now();
-    const keyframeInterval = Math.max(fps, fps * 2);
-
-    onProgress?.({
-      phase: 'recording',
-      percent: 1,
-      elapsedSec: 0,
-      totalSec,
-      mode: 'webcodecs-mp4',
-      renderedFrames: 0,
-      totalFrames,
-      detail: '正在编码 MP4 视频…'
-    });
-
-    for (let frame = 0; frame < totalFrames; frame += 1) {
-      throwIfVideoAborted(signal);
-      if (encodeError) {
-        throw encodeError instanceof Error ? encodeError : new Error('硬件视频编码器异常');
-      }
-
-      drawFrame(frame);
-
-      const timestampUs = Math.round((frame * 1_000_000) / fps);
-      const durationUs = Math.round(1_000_000 / fps);
-      const videoFrame = new VideoFrameCtor(canvas, { timestamp: timestampUs, duration: durationUs });
-      try {
-        encoder.encode(videoFrame, { keyFrame: frame === 0 || frame % keyframeInterval === 0 });
-      } finally {
-        videoFrame.close();
-      }
-
-      if (encoder.encodeQueueSize > 10) {
-        await new Promise<void>((resolve) => {
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            encoder.ondequeue = null;
-            signal?.removeEventListener('abort', finish);
-            resolve();
-          };
-          encoder.ondequeue = finish;
-          signal?.addEventListener('abort', finish, { once: true });
-          setTimeout(finish, 40);
-        });
-      } else if (frame % 12 === 11) {
-        await yieldFastMacrotask();
-      }
-
-      if (frame % 6 === 0 || frame === totalFrames - 1) {
-        const doneCount = frame + 1;
-        const ratio = doneCount / totalFrames;
-        const wallSec = (performance.now() - startWallMs) / 1000;
-        const etaSec = ratio > 0.03 ? Math.max(0, ((1 - ratio) / ratio) * wallSec) : undefined;
-        onProgress?.({
-          phase: 'recording',
-          percent: Math.min(97, Math.max(1, Math.round(ratio * 96))),
-          elapsedSec: (doneCount / fps),
-          totalSec,
-          mode: 'webcodecs-mp4',
-          renderedFrames: doneCount,
-          totalFrames,
-          etaSec,
-          detail: `正在编码 MP4（${doneCount} / ${totalFrames} 帧）`
-        });
-      }
+    if (chosenConfig.hardwareAcceleration === 'prefer-software') {
+      throw err;
     }
-
-    throwIfVideoAborted(signal);
-    onProgress?.({
-      phase: 'finalizing',
-      percent: 98,
-      elapsedSec: totalSec,
-      totalSec,
-      mode: 'webcodecs-mp4',
-      renderedFrames: totalFrames,
-      totalFrames,
-      detail: '正在封装 MP4 文件头…'
-    });
-
-    await encoder.flush();
-    if (encodeError) {
-      throw encodeError instanceof Error ? encodeError : new Error('视频编码器冲刷失败');
-    }
-    throwIfVideoAborted(signal);
-
-    if (!samples.length) {
-      return null;
-    }
-
-    return muxAvcToMp4({
+    // 硬件编码器中途异常时自动回退至软件 H.264（同样保持 quality + VBR 高码率）
+    const swConfig = await selectSupportedWebCodecsConfig(
+      VideoEncoderCtor,
       width,
       height,
       fps,
-      samples,
-      decoderDescription
-    });
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    try {
-      if (encoder.state !== 'closed') encoder.close();
-    } catch {
-      /* ignore */
+      signal,
+      'prefer-software'
+    );
+    if (swConfig) {
+      const swBlob = await encodeWithConfig(swConfig);
+      if (swBlob) return swBlob;
+    }
+    throw err;
+  }
+
+  // 默认配置 configure 返回不支持或无帧输出时，先尝试软件 H.264，再回退 MediaRecorder
+  if (chosenConfig.hardwareAcceleration !== 'prefer-software') {
+    const swConfig = await selectSupportedWebCodecsConfig(
+      VideoEncoderCtor,
+      width,
+      height,
+      fps,
+      signal,
+      'prefer-software'
+    );
+    if (swConfig) {
+      const swBlob = await encodeWithConfig(swConfig);
+      if (swBlob) return swBlob;
     }
   }
+  return null;
 }
 
 export async function recordVideoCanvas(options: {
@@ -357,7 +448,8 @@ export async function recordVideoCanvas(options: {
   try {
     const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
     if (!track) throw new Error('无法获取画布视频流');
-    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
+    const fallbackBitrate = computeTargetVideoBitrate(canvas.width || 1280, canvas.height || 720, fps);
+    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: fallbackBitrate });
     const chunks: BlobPart[] = [];
     let recordedDurationMs = (totalFrames * 1000) / fps;
     const blob = await new Promise<Blob>((resolve, reject) => {

@@ -4,6 +4,15 @@
 export interface EncodedAvcSample {
   data: Uint8Array;
   isKeyframe: boolean;
+  /** WebCodecs EncodedVideoChunk.timestamp（微秒），用于在启用 B 帧重排时生成合规的 ctts 盒 */
+  timestampUs?: number;
+}
+
+export interface Mp4ColorSpaceMeta {
+  primaries?: string | null;
+  transfer?: string | null;
+  matrix?: string | null;
+  fullRange?: boolean | null;
 }
 
 export interface MuxMp4Options {
@@ -12,6 +21,107 @@ export interface MuxMp4Options {
   fps: number;
   samples: EncodedAvcSample[];
   decoderDescription?: Uint8Array;
+  colorSpace?: Mp4ColorSpaceMeta | null;
+}
+
+function mapColorPrimariesCode(primaries?: string | null): number {
+  switch (primaries) {
+    case 'bt470bg':
+      return 5;
+    case 'smpte170m':
+      return 6;
+    case 'bt2020':
+      return 9;
+    case 'smpte432':
+      return 12;
+    case 'bt709':
+    default:
+      return 1;
+  }
+}
+
+function mapTransferCharacteristicsCode(transfer?: string | null): number {
+  switch (transfer) {
+    case 'smpte170m':
+      return 6;
+    case 'linear':
+      return 8;
+    case 'iec61966-2-1':
+      return 13;
+    case 'pq':
+      return 16;
+    case 'hlg':
+      return 18;
+    case 'bt709':
+    default:
+      return 1;
+  }
+}
+
+function mapMatrixCoefficientsCode(matrix?: string | null): number {
+  switch (matrix) {
+    case 'rgb':
+      return 0;
+    case 'bt470bg':
+      return 5;
+    case 'smpte170m':
+      return 6;
+    case 'bt2020-ncl':
+      return 9;
+    case 'bt709':
+    default:
+      return 1;
+  }
+}
+
+function buildCttsBoxIfNeeded(
+  samples: EncodedAvcSample[],
+  timescale: number,
+  sampleDelta: number
+): Uint8Array | null {
+  if (samples.length < 2) return null;
+  let hasReordered = false;
+  let minTsUs = Infinity;
+  for (let i = 0; i < samples.length; i += 1) {
+    const ts = samples[i].timestampUs;
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return null;
+    if (ts < minTsUs) minTsUs = ts;
+    if (i > 0 && ts < (samples[i - 1].timestampUs as number)) {
+      hasReordered = true;
+    }
+  }
+  if (!hasReordered) return null;
+
+  const rawOffsets = new Array<number>(samples.length);
+  let minOffset = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const dts = i * sampleDelta;
+    const pts = Math.round((((samples[i].timestampUs as number) - minTsUs) * timescale) / 1_000_000);
+    const offset = pts - dts;
+    rawOffsets[i] = offset;
+    if (offset < minOffset) minOffset = offset;
+  }
+
+  // 平移使全部 composition offset 非负，采用 version 0 (uint32) 以兼容全部系统/微信/QuickTime 解码器
+  const shift = minOffset < 0 ? -minOffset : 0;
+  const runs: Array<{ count: number; offset: number }> = [];
+  for (let i = 0; i < rawOffsets.length; i += 1) {
+    const off = Math.max(0, rawOffsets[i] + shift);
+    const last = runs[runs.length - 1];
+    if (last && last.offset === off) {
+      last.count += 1;
+    } else {
+      runs.push({ count: 1, offset: off });
+    }
+  }
+
+  const entries = new Uint8Array(runs.length * 8);
+  const view = new DataView(entries.buffer);
+  for (let i = 0; i < runs.length; i += 1) {
+    view.setUint32(i * 8, runs[i].count >>> 0, false);
+    view.setUint32(i * 8 + 4, runs[i].offset >>> 0, false);
+  }
+  return fullBox('ctts', 0, 0, u32(runs.length), entries);
 }
 
 const ASCII = (str: string): Uint8Array => {
@@ -158,7 +268,8 @@ export function normalizeAvcSamples(
     }
     return {
       data: vclAndSeiParts.length ? concatBytes(vclAndSeiParts) : sample.data,
-      isKeyframe: sample.isKeyframe
+      isKeyframe: sample.isKeyframe,
+      timestampUs: sample.timestampUs
     };
   });
 
@@ -185,6 +296,13 @@ export function muxAvcToMp4(options: MuxMp4Options): Blob {
   const timescale = 90000;
   const sampleDelta = Math.max(1, Math.round(timescale / fps));
   const totalDuration = samples.length * sampleDelta;
+  const cttsBox = buildCttsBoxIfNeeded(samples, timescale, sampleDelta);
+  const colorPrimaries = mapColorPrimariesCode(options.colorSpace?.primaries);
+  const colorTransfer = mapTransferCharacteristicsCode(options.colorSpace?.transfer);
+  const colorMatrix = mapMatrixCoefficientsCode(options.colorSpace?.matrix);
+  // H.264 默认采用 Limited Range (0x00, 16-235)；仅当编码器明确输出 fullRange=true 时才标记 0x80，
+  // 避免播放器把 16-235 强行拉伸导致浅底灰块噪点放大与色阶偏灰
+  const fullRangeFlag = options.colorSpace?.fullRange === true ? 0x80 : 0x00;
 
   const ftyp = box(
     'ftyp',
@@ -257,7 +375,14 @@ export function muxAvcToMp4(options: MuxMp4Options): Blob {
     const dinf = box('dinf', dref);
 
     const avcC = box('avcC', avcCBytes);
-    const colr = box('colr', ASCII('nclx'), u16(1), u16(1), u16(1), new Uint8Array([0x80]));
+    const colr = box(
+      'colr',
+      ASCII('nclx'),
+      u16(colorPrimaries),
+      u16(colorTransfer),
+      u16(colorMatrix),
+      new Uint8Array([fullRangeFlag])
+    );
     const avc1 = box(
       'avc1',
       new Uint8Array(6), // reserved
@@ -301,7 +426,10 @@ export function muxAvcToMp4(options: MuxMp4Options): Blob {
     chunkOffsets.forEach((off, i) => stcoView.setUint32(i * 4, off >>> 0, false));
     const stco = fullBox('stco', 0, 0, u32(chunkOffsets.length), stcoEntries);
 
-    const stbl = box('stbl', stsd, stts, stss, stsc, stsz, stco);
+    const stblChildren: Uint8Array[] = [stsd, stts];
+    if (cttsBox) stblChildren.push(cttsBox);
+    stblChildren.push(stss, stsc, stsz, stco);
+    const stbl = box('stbl', ...stblChildren);
     const minf = box('minf', vmhd, dinf, stbl);
     const mdia = box('mdia', mdhd, hdlr, minf);
     const trak = box('trak', tkhd, mdia);

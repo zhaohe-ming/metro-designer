@@ -1490,15 +1490,16 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
             ctx.restore();
           });
         } else {
-          // 精密制图坐标微点阵
+          // 精密制图坐标微点阵（整数像素对齐，避免镜头缩放/平移时全屏 1400+ 子像素闪烁消耗视频码率产生噪点）
           const step = Math.max(26, Math.round(38 * uiScale));
-          const offsetX = ((width / 2 - camera.x * camera.scale) % step + step) % step;
-          const offsetY = ((height / 2 - camera.y * camera.scale) % step + step) % step;
+          const offsetX = ((Math.round(width / 2 - camera.x * camera.scale) % step) + step) % step;
+          const offsetY = ((Math.round(height / 2 - camera.y * camera.scale) % step) + step) % step;
+          const dotSize = Math.max(1, Math.round(1.5 * uiScale));
           ctx.save();
-          ctx.fillStyle = usesDarkVideoSurface ? 'rgba(148, 197, 253, 0.08)' : 'rgba(100, 116, 139, 0.13)';
+          ctx.fillStyle = usesDarkVideoSurface ? 'rgba(148, 197, 253, 0.065)' : 'rgba(100, 116, 139, 0.095)';
           for (let gx = offsetX; gx < width; gx += step) {
             for (let gy = offsetY; gy < height; gy += step) {
-              ctx.fillRect(gx - 0.9, gy - 0.9, 1.8, 1.8);
+              ctx.fillRect(gx, gy, dotSize, dotSize);
             }
           }
           ctx.restore();
@@ -2904,11 +2905,14 @@ export async function exportVideoFromStage(opts: ExportVideoOptions): Promise<Bl
   const canvas = document.createElement('canvas');
   canvas.width = scene.width;
   canvas.height = scene.height;
-  const ctx = canvas.getContext('2d');
+  // 关闭 alpha 通道使画布使用不透明 RGBX 后备缓冲，消除 VideoFrame 预乘 Alpha 边缘伪影并加速 YUV 转换
+  const ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
   if (!ctx) {
     releaseMaps();
     throw new Error('浏览器不支持导出视频');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   try {
     return await recordVideoCanvas({
