@@ -94,14 +94,14 @@ export const LightCityPickerModal: React.FC<LightCityPickerModalProps> = ({
       onCancel={onCancel}
       width={688}
       footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, width: '100%' }}>
           <Button
             icon={<ReloadOutlined />}
             onClick={() => setSeedBase(Math.floor(100000 + Math.random() * 899999))}
           >
             {isEn ? 'Shuffle Layouts' : '换一批随机形态'}
           </Button>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
             <Button onClick={onCancel}>{isEn ? 'Cancel' : '取消'}</Button>
             <Button
               type="primary"
@@ -130,9 +130,10 @@ export const LightCityPickerModal: React.FC<LightCityPickerModalProps> = ({
         </div>
 
         <div
+          className="metro-lightcity-picker-grid"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(194px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(176px, 100%), 1fr))',
             gap: 12,
             maxHeight: '62vh',
             overflowY: 'auto',
