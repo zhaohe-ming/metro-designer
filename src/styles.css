@@ -12178,7 +12178,7 @@ body[data-interface-theme="dark"] .metro-station-route-btn:hover {
     box-shadow 0.16s ease;
 }
 
-.metro-station-badge-option:hover:not(:disabled) {
+.metro-station-badge-option:hover:not(:disabled):not(.is-selected) {
   background: #ffffff;
   border-color: rgba(100, 116, 139, 0.38);
   color: #0f172a;
@@ -12199,7 +12199,7 @@ body[data-interface-theme="dark"] .metro-station-route-btn:hover {
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-.metro-station-badge-option:hover:not(:disabled) .metro-station-badge-option__icon {
+.metro-station-badge-option:hover:not(:disabled):not(.is-selected) .metro-station-badge-option__icon {
   color: var(--badge-accent, #2563eb);
   border-color: var(--badge-border, rgba(37, 99, 235, 0.34));
 }
@@ -12223,7 +12223,15 @@ body[data-interface-theme="dark"] .metro-station-route-btn:hover {
     0 3px 10px rgba(15, 23, 42, 0.05);
 }
 
-.metro-station-badge-option.is-selected .metro-station-badge-option__icon {
+.metro-station-badge-option.is-selected:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 0.5px var(--badge-accent, #2563eb),
+    0 5px 12px rgba(15, 23, 42, 0.09);
+}
+
+.metro-station-badge-option.is-selected .metro-station-badge-option__icon,
+.metro-station-badge-option.is-selected:hover:not(:disabled) .metro-station-badge-option__icon {
   background: var(--badge-accent, #2563eb);
   border-color: var(--badge-accent, #2563eb);
   color: #ffffff;
@@ -12380,8 +12388,8 @@ body[data-interface-theme="dark"] .metro-station-badge-option {
   color: #94a3b8;
 }
 
-.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled),
-body[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled) {
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled):not(.is-selected),
+body[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled):not(.is-selected) {
   background: rgba(30, 41, 59, 0.98);
   border-color: rgba(100, 116, 139, 0.65);
   color: #f1f5f9;
@@ -12394,6 +12402,12 @@ body[data-interface-theme="dark"] .metro-station-badge-option__icon {
   color: #94a3b8;
 }
 
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled):not(.is-selected) .metro-station-badge-option__icon,
+body[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled):not(.is-selected) .metro-station-badge-option__icon {
+  color: var(--badge-accent-dark, #60a5fa);
+  border-color: var(--badge-border-dark, rgba(96, 165, 250, 0.44));
+}
+
 .metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option.is-selected,
 body[data-interface-theme="dark"] .metro-station-badge-option.is-selected {
   background: var(--badge-tint-dark, rgba(59, 130, 246, 0.18));
@@ -12402,7 +12416,9 @@ body[data-interface-theme="dark"] .metro-station-badge-option.is-selected {
 }
 
 .metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__icon,
-body[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__icon {
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option.is-selected:hover:not(:disabled) .metro-station-badge-option__icon,
+body[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__icon,
+body[data-interface-theme="dark"] .metro-station-badge-option.is-selected:hover:not(:disabled) .metro-station-badge-option__icon {
   background: var(--badge-accent-dark, #60a5fa);
   border-color: var(--badge-accent-dark, #60a5fa);
   color: #0b1120;
