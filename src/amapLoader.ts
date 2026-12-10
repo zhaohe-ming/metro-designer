@@ -22,8 +22,15 @@ class AmapWgs84AdapterMap {
   private realMap: any;
   private realAMap: any;
 
-  constructor(host: HTMLElement, opts: { center: [number, number]; zoom: number; viewMode?: string; mapStyle?: string; resizeEnable?: boolean }) {
-    const RealAMap = cachedRealAMap || (window as any).__metroRealAMap || (window as any).AMap;
+  constructor(
+    host: HTMLElement,
+    opts: { center: [number, number]; zoom: number; viewMode?: string; mapStyle?: string; resizeEnable?: boolean },
+    explicitRealAMap?: any
+  ) {
+    const RealAMap = explicitRealAMap || cachedRealAMap || (window as any).__metroRealAMap || (window as any).AMap;
+    if (!RealAMap || typeof RealAMap.Map !== 'function' || RealAMap.Map === AmapWgs84AdapterMap) {
+      throw new Error('高德地图 SDK 尚未就绪，请检查网络或重新配置 Key');
+    }
     this.realAMap = RealAMap;
     const gcjCenter = wgs84ToGcj02(opts.center[0], opts.center[1]);
     this.realMap = new RealAMap.Map(host, {
@@ -40,8 +47,11 @@ class AmapWgs84AdapterMap {
 
   getCenter(): { lng: number; lat: number } | null {
     const c = this.realMap.getCenter?.();
-    if (!c || !Number.isFinite(c.lng) || !Number.isFinite(c.lat)) return null;
-    const [lng, lat] = gcj02ToWgs84(Number(c.lng), Number(c.lat));
+    if (!c) return null;
+    const rawLng = Number(c.lng ?? c.getLng?.());
+    const rawLat = Number(c.lat ?? c.getLat?.());
+    if (!Number.isFinite(rawLng) || !Number.isFinite(rawLat)) return null;
+    const [lng, lat] = gcj02ToWgs84(rawLng, rawLat);
     return { lng, lat };
   }
 
@@ -103,10 +113,22 @@ class AmapWgs84AdapterMap {
     this.realMap.panBy?.(dx, dy);
   }
 
-  setBounds(bounds: GeoBounds | { sw: [number, number]; ne: [number, number] }, immediate = false, padding: [number, number, number, number] = [60, 60, 60, 60]) {
-    const sw = (bounds as any).sw;
-    const ne = (bounds as any).ne;
-    if (Array.isArray(sw) && Array.isArray(ne) && this.realAMap?.Bounds) {
+  setBounds(bounds: GeoBounds | { sw: [number, number]; ne: [number, number] } | any, immediate = false, padding: [number, number, number, number] = [60, 60, 60, 60]) {
+    let sw: [number, number] | null = Array.isArray(bounds?.sw) ? bounds.sw : null;
+    let ne: [number, number] | null = Array.isArray(bounds?.ne) ? bounds.ne : null;
+    if ((!sw || !ne) && typeof bounds?.getSouthWest === 'function' && typeof bounds?.getNorthEast === 'function') {
+      const rawSw = bounds.getSouthWest();
+      const rawNe = bounds.getNorthEast();
+      const swLng = Number(rawSw?.lng ?? rawSw?.getLng?.());
+      const swLat = Number(rawSw?.lat ?? rawSw?.getLat?.());
+      const neLng = Number(rawNe?.lng ?? rawNe?.getLng?.());
+      const neLat = Number(rawNe?.lat ?? rawNe?.getLat?.());
+      if ([swLng, swLat, neLng, neLat].every(Number.isFinite)) {
+        sw = [swLng, swLat];
+        ne = [neLng, neLat];
+      }
+    }
+    if (sw && ne && this.realAMap?.Bounds) {
       const gcjSw = wgs84ToGcj02(sw[0], sw[1]);
       const gcjNe = wgs84ToGcj02(ne[0], ne[1]);
       this.realMap.setBounds?.(new this.realAMap.Bounds(gcjSw, gcjNe), immediate, padding);
@@ -132,13 +154,33 @@ class AmapWgs84AdapterMap {
   }
 }
 
+function invalidateCachedAmapSdk() {
+  cachedScriptKey = '';
+  cachedRealAMap = null;
+  inflightLoadPromise = null;
+  if (typeof window !== 'undefined') {
+    delete (window as any).__metroRealAMap;
+  }
+}
+
+export function __resetAmapLoaderForTests() {
+  invalidateCachedAmapSdk();
+  if (typeof window !== 'undefined') {
+    delete (window as any).AMap;
+    delete (window as any)._AMapSecurityConfig;
+  }
+  if (typeof document !== 'undefined') {
+    document.getElementById('metro-custom-amap-js-sdk')?.remove();
+  }
+}
+
 function loadOfficialAmapJsSdk(apiKey: string, securityJsCode: string): Promise<any> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.reject(new Error('当前环境不支持加载高德地图脚本'));
   }
 
-  const cleanKey = apiKey.trim();
-  const cleanSec = securityJsCode.trim();
+  const cleanKey = apiKey.replace(/\s+/g, '');
+  const cleanSec = securityJsCode.replace(/\s+/g, '');
   const compositeKey = `${cleanKey}::${cleanSec}`;
 
   if (cachedRealAMap && cachedScriptKey === compositeKey) {
@@ -164,6 +206,8 @@ function loadOfficialAmapJsSdk(apiKey: string, securityJsCode: string): Promise<
   }
   cachedRealAMap = null;
   delete (window as any).__metroRealAMap;
+  // 切 Key / 安全密钥前先清掉旧全局命名空间，防止脚本未覆盖或新旧 Key 混用
+  delete (window as any).AMap;
 
   cachedScriptKey = compositeKey;
   inflightLoadPromise = new Promise((resolve, reject) => {
@@ -173,7 +217,8 @@ function loadOfficialAmapJsSdk(apiKey: string, securityJsCode: string): Promise<
     script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(cleanKey)}`;
 
     const timer = window.setTimeout(() => {
-      inflightLoadPromise = null;
+      invalidateCachedAmapSdk();
+      script.remove();
       reject(new Error('高德 JS API 脚本加载超时，请检查网络连接'));
     }, 12_000);
 
@@ -181,18 +226,20 @@ function loadOfficialAmapJsSdk(apiKey: string, securityJsCode: string): Promise<
       window.clearTimeout(timer);
       inflightLoadPromise = null;
       const injected = (window as any).AMap;
-      if (injected && typeof injected.Map === 'function') {
+      if (injected && typeof injected.Map === 'function' && injected.Map !== AmapWgs84AdapterMap) {
         cachedRealAMap = injected;
         (window as any).__metroRealAMap = injected;
         resolve(injected);
       } else {
+        invalidateCachedAmapSdk();
         reject(new Error('高德地图初始化失败：请确认填写的是「Web端 (JS API)」类型的 Key'));
       }
     };
 
     script.onerror = () => {
       window.clearTimeout(timer);
-      inflightLoadPromise = null;
+      invalidateCachedAmapSdk();
+      script.remove();
       reject(new Error('无法连接高德开放平台服务器（webapi.amap.com），请检查网络'));
     };
 
@@ -222,16 +269,20 @@ export const loadAmap = async (): Promise<GeoBaseMapSDK> => {
   }
   const cfg = loadCustomAmapConfig();
   const RealAMap = await loadOfficialAmapJsSdk(cfg.apiKey, cfg.securityJsCode);
-  const wrappedSdk: GeoBaseMapSDK = {
-    Map: AmapWgs84AdapterMap,
+  // 切勿覆盖 window.AMap：高德 JS API 2.0 内部样式/插件加载依赖原生 window.AMap 命名空间。
+  class BoundAmapWgs84AdapterMap extends AmapWgs84AdapterMap {
+    constructor(
+      host: HTMLElement,
+      opts: { center: [number, number]; zoom: number; viewMode?: string; mapStyle?: string; resizeEnable?: boolean }
+    ) {
+      super(host, opts, RealAMap);
+    }
+  }
+  return {
+    Map: BoundAmapWgs84AdapterMap,
     Pixel: GeoPixel,
     Bounds: GeoBounds
   };
-  if (typeof window !== 'undefined') {
-    (window as any).__metroRealAMap = RealAMap;
-    (window as any).AMap = wrappedSdk;
-  }
-  return wrappedSdk;
 };
 
 /**
@@ -241,7 +292,7 @@ export async function testCustomAmapConnection(
   apiKey: string,
   securityJsCode: string
 ): Promise<{ ok: boolean; latencyMs?: number; message: string }> {
-  const cleanKey = apiKey.trim();
+  const cleanKey = apiKey.replace(/\s+/g, '');
   if (cleanKey.length < 16) {
     return { ok: false, message: '请输入有效的 32 位高德 Web 端（JS API）Key' };
   }
@@ -261,6 +312,9 @@ export async function testCustomAmapConnection(
       const finish = (res: { ok: boolean; latencyMs?: number; message: string }) => {
         if (settled) return;
         settled = true;
+        if (!res.ok) {
+          invalidateCachedAmapSdk();
+        }
         try {
           mapInstance?.destroy?.();
         } catch {

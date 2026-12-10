@@ -114,6 +114,8 @@ export interface CanvasSelectionModalsProps {
   onImportImage: (event: React.ChangeEvent<HTMLInputElement>) => void;
   onSetStationInfoModal: React.Dispatch<React.SetStateAction<StationInfoModalState>>;
   onSaveStationNote: () => void;
+  onSetRouteOrigin?: (stationId: string) => void;
+  onSetRouteDestination?: (stationId: string) => void;
 }
 
 const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
@@ -171,7 +173,9 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
   onConfirmCanvasColor,
   onImportImage,
   onSetStationInfoModal,
-  onSaveStationNote
+  onSaveStationNote,
+  onSetRouteOrigin,
+  onSetRouteDestination
 }) => {
   return (
     <>
@@ -713,13 +717,52 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                 />
               )}
             </div>
-            {!readOnly && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+                paddingTop: 4
+              }}
+            >
+              {onSetRouteOrigin && onSetRouteDestination && !isJunctionStation(stationInfoModal.station) ? (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="metro-station-route-btn is-origin"
+                    onClick={() => {
+                      const id = stationInfoModal.station!.id;
+                      onSetStationInfoModal({ visible: false, station: null, note: '' });
+                      onSetRouteOrigin(id);
+                    }}
+                  >
+                    <i aria-hidden="true" />
+                    <span>{isEn ? 'Set as origin' : '设为起点'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="metro-station-route-btn is-dest"
+                    onClick={() => {
+                      const id = stationInfoModal.station!.id;
+                      onSetStationInfoModal({ visible: false, station: null, note: '' });
+                      onSetRouteDestination(id);
+                    }}
+                  >
+                    <i aria-hidden="true" />
+                    <span>{isEn ? 'Set as destination' : '设为终点'}</span>
+                  </button>
+                </div>
+              ) : (
+                <span />
+              )}
+              {!readOnly && (
                 <Button type="primary" onClick={onSaveStationNote}>
                   保存标注
                 </Button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
       </DraggableModal>

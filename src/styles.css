@@ -11233,3 +11233,769 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
     font-size: 12.5px !important;
   }
 }
+
+
+/* ============================================================
+   起点→终点 乘车路线规划浮层（工作台 & 作品广场共用）
+   ============================================================ */
+.metro-route-planner {
+  position: absolute;
+  top: 62px;
+  left: 14px;
+  z-index: 38;
+  width: 326px;
+  max-height: calc(100% - 134px);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+  overflow: hidden;
+  user-select: none;
+}
+
+.metro-route-planner.is-readonly {
+  top: 14px;
+  max-height: calc(100% - 54px);
+}
+
+.metro-route-planner__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.metro-route-planner__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #0f172a;
+}
+
+.metro-route-planner__title svg {
+  color: #2563eb;
+}
+
+.metro-route-planner__header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.metro-route-planner__text-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.metro-route-planner__text-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.metro-route-planner__icon-btn {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.metro-route-planner__icon-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.metro-route-planner__inputs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.metro-route-planner__fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.metro-route-planner__field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 7px 0 10px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  border: 1px solid transparent;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.metro-route-planner__field.is-focused {
+  background: #ffffff;
+  border-color: rgba(37, 99, 235, 0.55);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.metro-route-planner__field.is-picking {
+  background: #eff6ff;
+  border-color: #2563eb;
+}
+
+.metro-route-planner__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.metro-route-planner__dot.is-origin {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.metro-route-planner__dot.is-dest {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18);
+}
+
+.metro-route-planner__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.metro-route-planner__input::placeholder {
+  color: #94a3b8;
+}
+
+.metro-route-planner__mini-icon {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.metro-route-planner__mini-icon:hover {
+  background: rgba(148, 163, 184, 0.18);
+  color: #0f172a;
+}
+
+.metro-route-planner__mini-icon.is-active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.metro-route-planner__swap-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #f8fafc;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.metro-route-planner__swap-btn:hover:not(:disabled) {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.38);
+  color: #2563eb;
+}
+
+.metro-route-planner__swap-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.metro-route-planner__suggestions {
+  margin-top: 8px;
+  max-height: 230px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.metro-route-planner__suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #1e293b;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.metro-route-planner__suggestion:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.metro-route-planner__suggestion-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-route-planner__suggestion-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.metro-route-planner__suggestion-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.metro-route-planner__suggestion-dots small {
+  font-size: 10.5px;
+  color: #64748b;
+  margin-left: 2px;
+}
+
+.metro-route-planner__hint,
+.metro-route-planner__empty {
+  margin-top: 10px;
+  padding: 10px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.metro-route-planner__body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.metro-route-planner__options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.metro-route-planner__option {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: #f8fafc;
+  color: #0f172a;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.metro-route-planner__option:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  background: #f1f7ff;
+}
+
+.metro-route-planner__option.is-selected {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.1);
+}
+
+.metro-route-planner__option-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metro-route-planner__option-tag {
+  font-size: 12px;
+  font-weight: 650;
+  color: #2563eb;
+}
+
+.metro-route-planner__option-time {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.metro-route-planner__option-meta {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #64748b;
+  flex-wrap: wrap;
+}
+
+.metro-route-planner__option-badges {
+  margin-top: 5px;
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.metro-route-planner__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.metro-route-planner__badge.is-express {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.metro-route-planner__badge.is-through {
+  background: rgba(37, 99, 235, 0.13);
+  color: #1d4ed8;
+}
+
+.metro-route-planner__timeline {
+  margin-top: 10px;
+  padding-right: 2px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.metro-route-planner__leg {
+  display: flex;
+  flex-direction: column;
+}
+
+.metro-route-planner__stop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 3px 4px;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+  color: #0f172a;
+}
+
+.metro-route-planner__stop-row:hover {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.metro-route-planner__node-pin {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.metro-route-planner__node-pin.is-origin {
+  background: #10b981;
+  color: #ffffff;
+}
+
+.metro-route-planner__node-pin.is-dest {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.metro-route-planner__node-pin.is-transfer {
+  background: #ffffff;
+  color: #2563eb;
+  border: 2px solid #2563eb;
+}
+
+.metro-route-planner__stop-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-route-planner__transfer-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: #2563eb;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.metro-route-planner__segment {
+  margin-left: 13px;
+  padding: 6px 0 8px 15px;
+  border-left: 3px solid #2563eb;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.metro-route-planner__segment-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.metro-route-planner__line-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #ffffff;
+  line-height: 1.55;
+}
+
+.metro-route-planner__segment-sub {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.metro-route-planner__expand-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: #475569;
+  cursor: pointer;
+}
+
+.metro-route-planner__expand-btn:hover {
+  background: #f1f5f9;
+  color: #2563eb;
+}
+
+.metro-route-planner__mid-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+
+.metro-route-planner__mid-stop {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  padding: 3px 5px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #334155;
+  text-align: left;
+  cursor: pointer;
+}
+
+.metro-route-planner__mid-stop:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.metro-route-planner__mid-stop i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.8px solid #2563eb;
+  flex-shrink: 0;
+}
+
+.metro-route-planner__footer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.metro-route-planner__fit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  background: rgba(37, 99, 235, 0.06);
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.metro-route-planner__fit-btn:hover {
+  background: rgba(37, 99, 235, 0.13);
+}
+
+/* 画布点选起终点提示胶囊 */
+.metro-route-pick-banner {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 500;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+  white-space: nowrap;
+}
+
+.metro-route-pick-banner button {
+  border: 0;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.metro-route-pick-banner button:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* 站点右键菜单与站点信息弹窗里的「设为起点 / 设为终点」双键行 */
+.metro-station-route-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px 8px 6px;
+}
+
+.metro-station-route-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.metro-station-route-btn:hover {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.4);
+  color: #1d4ed8;
+}
+
+.metro-station-route-btn i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.metro-station-route-btn.is-origin i {
+  background: #10b981;
+}
+
+.metro-station-route-btn.is-dest i {
+  background: #ef4444;
+}
+
+/* 暗色主题适配 */
+.metro-canvas-surface.is-canvas-dark .metro-route-planner,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner,
+body[data-interface-theme="dark"] .metro-route-planner {
+  background: rgba(15, 23, 42, 0.94);
+  border-color: rgba(71, 85, 105, 0.55);
+  color: #f1f5f9;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__title,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__title,
+body[data-interface-theme="dark"] .metro-route-planner__title,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__input,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__input,
+body[data-interface-theme="dark"] .metro-route-planner__input,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__option-time,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__option-time,
+body[data-interface-theme="dark"] .metro-route-planner__option-time,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__stop-row,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__stop-row,
+body[data-interface-theme="dark"] .metro-route-planner__stop-row {
+  color: #f1f5f9;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__field,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__field,
+body[data-interface-theme="dark"] .metro-route-planner__field,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__option,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__option,
+body[data-interface-theme="dark"] .metro-route-planner__option,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__hint,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__hint,
+body[data-interface-theme="dark"] .metro-route-planner__hint,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__empty,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__empty,
+body[data-interface-theme="dark"] .metro-route-planner__empty,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__swap-btn,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__swap-btn,
+body[data-interface-theme="dark"] .metro-route-planner__swap-btn {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(71, 85, 105, 0.5);
+  color: #cbd5e1;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__field.is-focused,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__field.is-focused,
+body[data-interface-theme="dark"] .metro-route-planner__field.is-focused {
+  background: rgba(15, 23, 42, 0.95);
+  border-color: rgba(96, 165, 250, 0.7);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__option.is-selected,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__option.is-selected,
+body[data-interface-theme="dark"] .metro-route-planner__option.is-selected {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: #60a5fa;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__suggestion,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__suggestion,
+body[data-interface-theme="dark"] .metro-route-planner__suggestion,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__mid-stop,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__mid-stop,
+body[data-interface-theme="dark"] .metro-route-planner__mid-stop {
+  color: #e2e8f0;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__suggestion:hover,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__suggestion:hover,
+body[data-interface-theme="dark"] .metro-route-planner__suggestion:hover,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__mid-stop:hover,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__mid-stop:hover,
+body[data-interface-theme="dark"] .metro-route-planner__mid-stop:hover,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__text-btn:hover,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__text-btn:hover,
+body[data-interface-theme="dark"] .metro-route-planner__text-btn:hover,
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__icon-btn:hover,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__icon-btn:hover,
+body[data-interface-theme="dark"] .metro-route-planner__icon-btn:hover {
+  background: rgba(51, 65, 85, 0.72);
+  color: #f8fafc;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-route-btn,
+body[data-interface-theme="dark"] .metro-station-route-btn {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(71, 85, 105, 0.55);
+  color: #e2e8f0;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-route-btn:hover,
+body[data-interface-theme="dark"] .metro-station-route-btn:hover {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
+}
+
+@media (max-width: 768px) {
+  .metro-route-planner {
+    top: auto;
+    bottom: 68px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: 54vh;
+    padding: 10px;
+  }
+
+  .metro-route-planner.is-readonly {
+    top: auto;
+    bottom: 12px;
+    max-height: 58%;
+  }
+
+  .metro-route-pick-banner {
+    top: 66px;
+    max-width: calc(100% - 24px);
+    font-size: 12px;
+  }
+}

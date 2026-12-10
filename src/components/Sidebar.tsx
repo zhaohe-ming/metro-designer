@@ -8,6 +8,7 @@ import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import { LineStylePicker, LineStyleSwatch } from './LineStyleSwatch';
 import { reorderIdsByDrag, triggerLightHaptic } from '../lib/mobileTouchAim';
+import { RouteNavIcon } from './canvas/RoutePlannerPanel';
 
 const MODAL_LINE_COLORS = [...LINE_COLORS, '#1f2937', '#475569'];
 
@@ -71,6 +72,7 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   onFocusStation?: (stationId: string) => void;
   onOpenLineSignage?: (lineId: string) => void;
+  onOpenRoutePlanner?: () => void;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
@@ -88,7 +90,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onReorderLines,
   onCloseMobile,
   onFocusStation,
-  onOpenLineSignage
+  onOpenLineSignage,
+  onOpenRoutePlanner
 }) => {
   const text = language === 'en-US'
     ? {
@@ -142,6 +145,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         noMatchingLines: 'No matching lines',
         searchStations: 'Search stations',
         searchStationsPlaceholder: 'Filter stations (Enter to locate)',
+        routePlanner: 'Route planner (A → B)',
         noMatchingStations: 'No matching stations',
         clearSearch: 'Clear'
       }
@@ -196,6 +200,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         noMatchingLines: '未找到匹配线路',
         searchStations: '搜索站点',
         searchStationsPlaceholder: '搜索站名（回车定位）',
+        routePlanner: '路线规划（起点 → 终点）',
         noMatchingStations: '未找到匹配站点',
         clearSearch: '清空'
       };
@@ -1130,6 +1135,21 @@ const Sidebar: React.FC<SidebarProps> = ({
                   onClick={toggleStationSearch}
                   aria-label={stationSearchOpen ? text.closeSearch : text.searchStations}
                   aria-expanded={stationSearchOpen}
+                />
+              </Tooltip>
+            ) : null}
+            {visibleStations.length >= 2 && onOpenRoutePlanner ? (
+              <Tooltip title={text.routePlanner}>
+                <Button
+                  className="metro-sidebar__search-btn"
+                  size="small"
+                  type="text"
+                  icon={<RouteNavIcon size={13} />}
+                  onClick={() => {
+                    onOpenRoutePlanner();
+                    if (isMobileDrawer) onCloseMobile?.();
+                  }}
+                  aria-label={text.routePlanner}
                 />
               </Tooltip>
             ) : null}

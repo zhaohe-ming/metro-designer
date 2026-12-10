@@ -3,8 +3,14 @@ import { createRoot, Root } from 'react-dom/client';
 import { useAmapViewport } from './useAmapViewport';
 import { loadAmap } from '../amapLoader';
 import { AmapBaseMapSettings } from '../types';
+import { clearCustomAmapConfig, saveCustomAmapConfig } from './amapCustomConfig';
 
-jest.mock('../amapLoader', () => ({ getAmapConfig: () => ({ key: 'test', securityCode: 'test' }), loadAmap: jest.fn() }));
+let mockAmapKey = 'test';
+jest.mock('../amapLoader', () => ({
+  AMAP_KEY_REQUIRED_ERROR: 'AMAP_KEY_REQUIRED',
+  getAmapConfig: () => ({ key: mockAmapKey, securityCode: mockAmapKey ? 'test' : '' }),
+  loadAmap: jest.fn()
+}));
 
 class FakeMap {
   center: [number, number]; zoom: number; width = 960; height = 640;
@@ -41,6 +47,8 @@ const render = async (props: Props = {}) => { await act(async () => { root.rende
 const emit = (event: string, map = maps[maps.length - 1]) => act(() => map.emit(event));
 beforeEach(() => {
   jest.useFakeTimers(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  mockAmapKey = 'test';
+  window.localStorage.clear();
   maps.length = 0; commits.length = 0; onViewportChange.mockReset(); onInteractionChange.mockReset();
   (loadAmap as jest.Mock).mockReset().mockResolvedValue({ Map: FakeMap });
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
@@ -140,4 +148,58 @@ test('真实高德场景：切换第 2、第 3 个存档及切换风格时不再
   act(() => jest.advanceTimersByTime(32));
   expect(result.ready).toBe(true);
   expect(result.error).toBe('');
+});
+
+test('未填 Key 时提示需配置，填一次保存后立刻消除提示并正常加载，后续切换和重开均不再提示', async () => {
+  mockAmapKey = '';
+  let resolveSdk!: (value: any) => void;
+  (loadAmap as jest.Mock).mockImplementation(() => new Promise((done) => { resolveSdk = done; }));
+
+  // 1) 未填 Key 时显示 AMAP_KEY_REQUIRED
+  await render({ documentKey: 'map-1' });
+  expect(result.ready).toBe(false);
+  expect(result.error).toBe('AMAP_KEY_REQUIRED');
+
+  // 2) 用户填一次 Key 并保存：AMAP_KEY_REQUIRED 必须立刻清空进入加载态（不再停留在配置提示）
+  mockAmapKey = 'custom-amap:11112222333344445555666677778888:sec';
+  act(() => {
+    saveCustomAmapConfig({
+      enabled: true,
+      apiKey: '11112222333344445555666677778888',
+      securityJsCode: 'sec111122223333444455556666777788'
+    });
+  });
+  expect(result.error).toBe('');
+  expect(result.ready).toBe(false);
+
+  // 3) SDK 加载完成 + complete 触发 -> 地图就绪
+  await act(async () => resolveSdk({ Map: FakeMap }));
+  emit('complete');
+  expect(result.ready).toBe(true);
+  expect(result.error).toBe('');
+
+  // 4) 切到另一张带高德底图的地图，不再提示，直接加载就绪
+  (loadAmap as jest.Mock).mockResolvedValue({ Map: FakeMap });
+  await render({ documentKey: 'map-2', viewport: { center: [121.47, 31.23], zoom: 12, style: 'grey' } });
+  expect(result.error).toBe('');
+  act(() => jest.advanceTimersByTime(32));
+  expect(result.ready).toBe(true);
+
+  // 5) 模拟跨标签页通过 storage 事件清除后再写入 Key
+  mockAmapKey = '';
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'metro_custom_amap_config_v1' }));
+  });
+  expect(result.error).toBe('AMAP_KEY_REQUIRED');
+
+  mockAmapKey = 'custom-amap:11112222333344445555666677778888:sec';
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'metro_custom_amap_config_v1' }));
+  });
+  emit('complete');
+  expect(result.error).toBe('');
+  expect(result.ready).toBe(true);
+  act(() => {
+    clearCustomAmapConfig();
+  });
 });

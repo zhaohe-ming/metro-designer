@@ -1,6 +1,6 @@
 import { RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AMAP_KEY_REQUIRED_ERROR, getAmapConfig, loadAmap } from '../amapLoader';
-import { CUSTOM_AMAP_CHANGED_EVENT } from './amapCustomConfig';
+import { subscribeCustomAmapConfig } from './amapCustomConfig';
 import { AmapBaseMapSettings } from '../types';
 
 type Viewport = { center: [number, number]; zoom: number; style: string; width: number; height: number };
@@ -44,12 +44,7 @@ export function useAmapViewport(options: Options) {
   const { enabled, containerRef, viewport, documentKey, width, height } = options;
   const [longitude, latitude] = viewport.center;
   const [, setConfigVersion] = useState(0);
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onCfgChange = () => setConfigVersion((v) => v + 1);
-    window.addEventListener(CUSTOM_AMAP_CHANGED_EVENT, onCfgChange);
-    return () => window.removeEventListener(CUSTOM_AMAP_CHANGED_EVENT, onCfgChange);
-  }, []);
+  useEffect(() => subscribeCustomAmapConfig(() => setConfigVersion((v) => v + 1)), []);
   const { key } = getAmapConfig();
   const sceneKey = JSON.stringify([documentKey, viewport.style, width, height]);
   const latest = useRef({ ...options, sceneKey });
@@ -124,7 +119,10 @@ export function useAmapViewport(options: Options) {
     const map = mapRef.current;
     const input = latest.current;
     if (!map || !input.enabled || input.documentLoading) return;
-    const target: PendingViewport = { ...input.viewport, width: input.width, height: input.height, key: input.sceneKey };
+    const el = input.containerRef.current;
+    const expectedWidth = el && el.clientWidth > 0 ? Math.floor(el.clientWidth) : input.width;
+    const expectedHeight = el && el.clientHeight > 0 ? Math.floor(el.clientHeight) : input.height;
+    const target: PendingViewport = { ...input.viewport, width: expectedWidth, height: expectedHeight, key: input.sceneKey };
     const current = readViewport(map, appliedStyle.current);
     const needsMove = !current || Math.abs(current.center[0] - target.center[0]) > 0.0005 ||
       Math.abs(current.center[1] - target.center[1]) > 0.0005 || Math.abs(current.zoom - target.zoom) > 0.05;
@@ -172,6 +170,8 @@ export function useAmapViewport(options: Options) {
       setState({ readyKey: null, error: AMAP_KEY_REQUIRED_ERROR });
       return;
     }
+    // 配置保存后立即清掉残留的 AMAP_KEY_REQUIRED 提示，切入正常加载态
+    setState({ readyKey: null, error: '' });
     let disposed = false;
     let disposeMap: (() => void) | undefined;
     loadAmap().then(AMap => {
@@ -194,9 +194,12 @@ export function useAmapViewport(options: Options) {
           scheduleRender();
           return;
         }
-        // 若首次初始化期间用户切换了目标存档，或高德对初始缩放做了限幅，立即同步到最新目标视野。
+        // 若首次初始化期间用户切换了目标存档，或高德对初始缩放/尺寸做了限幅，立即同步到最新目标视野。
         if (!wasInitialized && pending.current && view) {
           const req = pending.current;
+          if (!sizeMatches(view, req)) {
+            map.resize?.();
+          }
           if (appliedStyle.current !== req.style) {
             appliedStyle.current = req.style;
             map.setMapStyle?.(`amap://styles/${req.style}`);

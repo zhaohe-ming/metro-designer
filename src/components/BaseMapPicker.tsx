@@ -3,9 +3,9 @@ import { Button } from 'antd';
 import { AmapStyle } from '../types';
 import DraggableModal from './DraggableModal';
 import {
-  CUSTOM_AMAP_CHANGED_EVENT,
   hasConfiguredCustomAmapKey,
-  isCustomAmapActive
+  isCustomAmapActive,
+  subscribeCustomAmapConfig
 } from '../lib/amapCustomConfig';
 
 const styles: { value: AmapStyle; zh: string; en: string; hint: string; hintEn: string }[] = [
@@ -22,6 +22,7 @@ interface BaseMapPickerProps {
   hasContent: boolean;
   onCancel: () => void;
   onConfirm: (style: AmapStyle) => void;
+  onStyleChange?: (style: AmapStyle) => void;
   onOpenAmapSettings?: () => void;
 }
 
@@ -32,21 +33,24 @@ const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
   hasContent,
   onCancel,
   onConfirm,
+  onStyleChange,
   onOpenAmapSettings
 }) => {
   const [selected, setSelected] = useState(initialStyle);
-  useEffect(() => {
-    if (open) setSelected(initialStyle);
-  }, [open, initialStyle]);
   const [amapActive, setAmapActive] = useState(() => isCustomAmapActive());
   const [hasKey, setHasKey] = useState(() => hasConfiguredCustomAmapKey());
+  useEffect(() => {
+    if (!open) return;
+    setSelected(initialStyle);
+    setAmapActive(isCustomAmapActive());
+    setHasKey(hasConfiguredCustomAmapKey());
+  }, [open, initialStyle]);
   useEffect(() => {
     const sync = () => {
       setAmapActive(isCustomAmapActive());
       setHasKey(hasConfiguredCustomAmapKey());
     };
-    window.addEventListener(CUSTOM_AMAP_CHANGED_EVENT, sync);
-    return () => window.removeEventListener(CUSTOM_AMAP_CHANGED_EVENT, sync);
+    return subscribeCustomAmapConfig(sync);
   }, []);
   const en = language === 'en-US';
   const ready = amapActive && hasKey;
@@ -108,7 +112,10 @@ const BaseMapPicker: React.FC<BaseMapPickerProps> = ({
                 name="amap-style"
                 value={style.value}
                 checked={selected === style.value}
-                onChange={() => setSelected(style.value)}
+                onChange={() => {
+                  setSelected(style.value);
+                  onStyleChange?.(style.value);
+                }}
               />
               {en ? style.en : style.zh}
             </span>

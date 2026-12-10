@@ -93,6 +93,7 @@ import {
 import { AppAction } from '../lib/commandParser';
 import { useAmapViewport } from '../lib/useAmapViewport';
 import { AMAP_KEY_REQUIRED_ERROR } from '../amapLoader';
+import { GeoBounds, lngLatToWorldPx } from '../lib/geoTileMap';
 import { createId } from '../utils/id';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import CanvasStartPrompt from './CanvasStartPrompt';
@@ -138,6 +139,9 @@ import CanvasHudOverlays from './canvas/CanvasHudOverlays';
 import CanvasTerrainLayer from './canvas/CanvasTerrainLayer';
 import CanvasSelectionModals from './canvas/CanvasSelectionModals';
 import CanvasContextMenus from './canvas/CanvasContextMenus';
+import RoutePlannerPanel, { RoutePickTarget } from './canvas/RoutePlannerPanel';
+import { planTransitRoutes, RouteOption } from '../lib/routePlanner';
+import type { ProOpsDocument } from '../pro-ops/types';
 
 export type { CanvasTool, CanvasOverlayRenderContext };
 
@@ -177,6 +181,7 @@ interface CanvasProps {
   sections: Section[];
   stations: Station[];
   mapSettings: MapSettings;
+  proOps?: ProOpsDocument | null;
   documentKey?: string;
   isDocumentLoading?: boolean;
   language?: 'zh-CN' | 'en-US';
@@ -227,6 +232,7 @@ const Canvas: React.FC<CanvasProps> = ({
   sections,
   stations,
   mapSettings,
+  proOps,
   documentKey = 'draft',
   isDocumentLoading = false,
   language = 'zh-CN',
@@ -366,10 +372,15 @@ const Canvas: React.FC<CanvasProps> = ({
   const isSpaceHeldRef = useRef(false);
   const isMiddlePanningRef = useRef(false);
 
-  // Ctrl+F 快速搜站 & 新手引导弹窗
+  // Ctrl+F 快速搜站、路线规划 & 新手引导弹窗
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [routePlannerOpen, setRoutePlannerOpen] = useState(false);
+  const [routeFromStationId, setRouteFromStationId] = useState<string | null>(null);
+  const [routeToStationId, setRouteToStationId] = useState<string | null>(null);
+  const [routePickTarget, setRoutePickTarget] = useState<RoutePickTarget>(null);
+  const [selectedRouteOptionIndex, setSelectedRouteOptionIndex] = useState(0);
   const [onboardingState, setOnboardingState] = useState<{ open: boolean; view: 'tour' | 'cheatsheet' }>({
     open: false,
     view: 'tour'
@@ -1049,6 +1060,17 @@ const Canvas: React.FC<CanvasProps> = ({
         return;
       }
 
+      if (e.key === 'Escape') {
+        if (routePickTarget) {
+          setRoutePickTarget(null);
+          return;
+        }
+        if (routePlannerOpen) {
+          setRoutePlannerOpen(false);
+          return;
+        }
+      }
+
       if (readOnly) return;
 
       if (e.key === 'Escape') {
@@ -1209,6 +1231,8 @@ const Canvas: React.FC<CanvasProps> = ({
     inlineRename,
     liftDrawingPen,
     readOnly,
+    routePickTarget,
+    routePlannerOpen,
     searchOpen,
     selectedStationIds.size,
     selectedTerrainFeatureId,
@@ -1321,9 +1345,7 @@ const Canvas: React.FC<CanvasProps> = ({
   const getLngLatFromContainerPoint = (point: { x: number; y: number }) => {
     const map = amapRef.current;
     if (!isAmapMode || !amapReady || !map) return null;
-    const AMap = (window as any).AMap;
-    const pixelArg = AMap?.Pixel ? new AMap.Pixel(point.x, point.y) : { x: point.x, y: point.y };
-    const lngLat = map.containerToLngLat?.(pixelArg);
+    const lngLat = map.containerToLngLat?.({ x: point.x, y: point.y });
     if (!lngLat) return null;
     return { lng: lngLat.lng, lat: lngLat.lat };
   };
@@ -1363,19 +1385,41 @@ const Canvas: React.FC<CanvasProps> = ({
         Number.isFinite(st.lat)
     );
 
-    if (previousMode === 'amap' && !isAmapMode && amapRef.current && hasGeoStations) {
-      // 同一份方案内手动从地理底图切换至纯画布/轻城市：
+    if (previousMode === 'amap' && !isAmapMode && hasGeoStations) {
+      // 同一份方案内手动从地理底图切换至纯画布/轻城市（含未配置 Key 时点击「转为纯画布继续」）：
       // 1) 将经纬度投影至屏幕像素后，围绕线网质心按标准参考缩放级（AMAP_REFERENCE_ZOOM = 11.8）与最小站间距（>= 78px）径向舒展世界坐标；
       // 2) 站点与途经点统一按同一质心与同一倍率同步变换（即使个别途经点缺失 lng/lat 也同步回退变换，杜绝站点与途经点比例撕裂）；
       // 3) 同步将初始画布视口设为 1 / stretch 并锚定质心，使切换瞬间屏幕视觉零跳变。
       const currentZoom =
-        amapRef.current.getZoom?.() || mapSettings.baseMap.amap?.zoom || AMAP_REFERENCE_ZOOM;
+        amapRef.current?.getZoom?.() || mapSettings.baseMap.amap?.zoom || AMAP_REFERENCE_ZOOM;
+      const fallbackWorldAnchor = (() => {
+        if (amapRef.current) return null;
+        const geoPts = stations
+          .filter((st) => typeof st.lng === 'number' && Number.isFinite(st.lng) && typeof st.lat === 'number' && Number.isFinite(st.lat))
+          .map((st) => lngLatToWorldPx(st.lng!, st.lat!, currentZoom));
+        if (!geoPts.length) return null;
+        const sumWx = geoPts.reduce((acc, p) => acc + p.x, 0);
+        const sumWy = geoPts.reduce((acc, p) => acc + p.y, 0);
+        return { x: sumWx / geoPts.length, y: sumWy / geoPts.length };
+      })();
+      const projectGeoToScreen = (lng?: number, lat?: number) => {
+        const direct = projectLngLatToContainerPoint(lng, lat);
+        if (direct) return direct;
+        if (fallbackWorldAnchor && typeof lng === 'number' && Number.isFinite(lng) && typeof lat === 'number' && Number.isFinite(lat)) {
+          const wp = lngLatToWorldPx(lng, lat, currentZoom);
+          return {
+            x: wp.x - fallbackWorldAnchor.x + stageSize.width / 2,
+            y: wp.y - fallbackWorldAnchor.y + stageSize.height / 2
+          };
+        }
+        return null;
+      };
       const projectedByStationId = new Map<string, { x: number; y: number }>();
       let sumX = 0;
       let sumY = 0;
       let count = 0;
       stations.forEach((st) => {
-        const pt = projectLngLatToContainerPoint(st.lng, st.lat) || { x: st.x, y: st.y };
+        const pt = projectGeoToScreen(st.lng, st.lat) || { x: st.x, y: st.y };
         projectedByStationId.set(st.id, pt);
         sumX += pt.x;
         sumY += pt.y;
@@ -1412,7 +1456,7 @@ const Canvas: React.FC<CanvasProps> = ({
       const stripAndProjectStation = (station: Station): Station => {
         const point =
           projectedByStationId.get(station.id) ||
-          projectLngLatToContainerPoint(station.lng, station.lat) || { x: station.x, y: station.y };
+          projectGeoToScreen(station.lng, station.lat) || { x: station.x, y: station.y };
         const { lng: _lng, lat: _lat, ...rest } = station;
         const stretched = stretchCoord(point);
         return { ...rest, x: stretched.x, y: stretched.y };
@@ -1420,7 +1464,7 @@ const Canvas: React.FC<CanvasProps> = ({
       const stripAndProjectSection = (section: Section): Section => {
         if (!section.waypoints?.length) return section;
         const nextWaypoints = section.waypoints.map((point) => {
-          const projected = projectLngLatToContainerPoint(point.lng, point.lat) || {
+          const projected = projectGeoToScreen(point.lng, point.lat) || {
             x: point.x,
             y: point.y
           };
@@ -1598,9 +1642,7 @@ const Canvas: React.FC<CanvasProps> = ({
         return pt;
       }
       const cPt = toContainerPoint(pt);
-      const AMap = (window as any).AMap;
-      const pixelArg = AMap?.Pixel ? new AMap.Pixel(cPt.x, cPt.y) : cPt;
-      const ll = map.containerToLngLat(pixelArg);
+      const ll = map.containerToLngLat({ x: cPt.x, y: cPt.y });
       if (!ll || !Number.isFinite(ll.lng) || !Number.isFinite(ll.lat)) return pt;
       return {
         ...pt,
@@ -1683,10 +1725,10 @@ const Canvas: React.FC<CanvasProps> = ({
     mainNetworkGroupRef.current?.visible?.(true);
     const layer = mainNetworkLayerRef.current;
     if (layer) {
-      layer.listening(canvasSceneReady && activeTool !== 'pan' && !isSpaceHeld);
+      layer.listening(canvasSceneReady && (readOnly || Boolean(routePickTarget) || activeTool !== 'pan') && !isSpaceHeld);
       layer.batchDraw?.();
     }
-  }, [canvasSceneReady, activeTool, isSpaceHeld]);
+  }, [canvasSceneReady, readOnly, routePickTarget, activeTool, isSpaceHeld]);
 
   useLayoutEffect(() => {
     committedViewportRef.current = { x: position.x, y: position.y, scale };
@@ -3504,8 +3546,7 @@ const Canvas: React.FC<CanvasProps> = ({
           Math.max(...lngLatStations.map((station) => station.lng!)),
           Math.max(...lngLatStations.map((station) => station.lat!))
         ];
-        const AMap = (window as any).AMap;
-        const bounds = AMap?.Bounds ? new AMap.Bounds(sw, ne) : { sw, ne };
+        const bounds = new GeoBounds(sw, ne);
         amapRef.current.setBounds?.(bounds, false, [80, 80, 80, 80]);
       }
       return;
@@ -3620,6 +3661,17 @@ const Canvas: React.FC<CanvasProps> = ({
       case 'toggle_search':
         setSearchOpen((v) => !v);
         break;
+      case 'open_route_planner':
+        setSearchOpen(false);
+        setRoutePlannerOpen(true);
+        break;
+      case 'toggle_route_planner':
+        setSearchOpen(false);
+        setRoutePlannerOpen((v) => {
+          if (v) setRoutePickTarget(null);
+          return !v;
+        });
+        break;
       case 'open_guide':
         setOnboardingState({ open: true, view: 'cheatsheet' });
         break;
@@ -3631,9 +3683,144 @@ const Canvas: React.FC<CanvasProps> = ({
     if (viewCommand) viewDispatchRef.current(viewCommand.action);
   }, [viewCommand]);
 
+  // 切换文档时自动重置路线规划起终点，避免跨图残留
+  useEffect(() => {
+    setRoutePlannerOpen(false);
+    setRouteFromStationId(null);
+    setRouteToStationId(null);
+    setRoutePickTarget(null);
+    setSelectedRouteOptionIndex(0);
+  }, [documentKey]);
+
+  // 站点被删或转为分岔点时自动清理无效起终点
+  useEffect(() => {
+    if (routeFromStationId) {
+      const st = stationById.get(routeFromStationId);
+      if (!st || isJunctionStation(st)) setRouteFromStationId(null);
+    }
+    if (routeToStationId) {
+      const st = stationById.get(routeToStationId);
+      if (!st || isJunctionStation(st)) setRouteToStationId(null);
+    }
+  }, [routeFromStationId, routeToStationId, stationById]);
+
+  const routePlanResult = useMemo(() => {
+    if (!routePlannerOpen || !routeFromStationId || !routeToStationId) return null;
+    return planTransitRoutes({
+      lines,
+      stations,
+      sections,
+      mapSettings,
+      proOps,
+      fromStationId: routeFromStationId,
+      toStationId: routeToStationId
+    });
+  }, [routePlannerOpen, routeFromStationId, routeToStationId, lines, stations, sections, mapSettings, proOps]);
+
+  const activeRouteOption: RouteOption | null = useMemo(() => {
+    if (!routePlannerOpen || !routePlanResult || routePlanResult.status !== 'ok' || !routePlanResult.options.length) {
+      return null;
+    }
+    return routePlanResult.options[Math.min(selectedRouteOptionIndex, routePlanResult.options.length - 1)];
+  }, [routePlannerOpen, routePlanResult, selectedRouteOptionIndex]);
+
+  const fitRouteView = useCallback(
+    (option: RouteOption | null) => {
+      if (!option) return;
+      const routeStations = Array.from(option.stationIdSet)
+        .map((id) => stationById.get(id))
+        .filter((s): s is Station => Boolean(s));
+      if (!routeStations.length) return;
+
+      if (isAmapMode && amapRef.current) {
+        const geo = routeStations.filter(
+          (s) => typeof s.lng === 'number' && Number.isFinite(s.lng) && typeof s.lat === 'number' && Number.isFinite(s.lat)
+        );
+        if (geo.length === 1) {
+          amapRef.current.setCenter?.([geo[0].lng!, geo[0].lat!]);
+        } else if (geo.length > 1) {
+          const sw: [number, number] = [
+            Math.min(...geo.map((s) => s.lng!)),
+            Math.min(...geo.map((s) => s.lat!))
+          ];
+          const ne: [number, number] = [
+            Math.max(...geo.map((s) => s.lng!)),
+            Math.max(...geo.map((s) => s.lat!))
+          ];
+          const leftPad = isCompact ? 60 : 370;
+          amapRef.current.setBounds?.(new GeoBounds(sw, ne), false, [80, 80, 80, leftPad]);
+        }
+        return;
+      }
+
+      const minX = Math.min(...routeStations.map((s) => s.x));
+      const maxX = Math.max(...routeStations.map((s) => s.x));
+      const minY = Math.min(...routeStations.map((s) => s.y));
+      const maxY = Math.max(...routeStations.map((s) => s.y));
+      const padLeft = isCompact ? 48 : 368;
+      const padRight = isCompact ? 48 : 72;
+      const padTop = isCompact ? 96 : 86;
+      const padBottom = isCompact ? Math.round(stageSize.height * 0.48) : 96;
+      const availW = Math.max(120, stageSize.width - padLeft - padRight);
+      const availH = Math.max(120, stageSize.height - padTop - padBottom);
+      const contentW = Math.max(60, maxX - minX);
+      const contentH = Math.max(60, maxY - minY);
+      const nextScale = Math.max(ZOOM_MIN, Math.min(availW / contentW, availH / contentH, 1.55));
+      applyCanvasViewport(nextScale, {
+        x: padLeft + (availW - (maxX - minX) * nextScale) / 2 - minX * nextScale,
+        y: padTop + (availH - (maxY - minY) * nextScale) / 2 - minY * nextScale
+      });
+    },
+    [amapRef, applyCanvasViewport, isAmapMode, isCompact, stageSize.height, stageSize.width, stationById]
+  );
+
+  // 每次算出新路径或切换备选方案时，自动柔和把整条推荐路径框进右侧可视视野
+  const lastFittedRouteKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!activeRouteOption) {
+      lastFittedRouteKeyRef.current = '';
+      return;
+    }
+    const key = `${routeFromStationId}->${routeToStationId}:${activeRouteOption.id}`;
+    if (lastFittedRouteKeyRef.current === key) return;
+    lastFittedRouteKeyRef.current = key;
+    fitRouteView(activeRouteOption);
+  }, [activeRouteOption, fitRouteView, routeFromStationId, routeToStationId]);
+
+  const handleSetRouteOrigin = useCallback((stationId: string) => {
+    setSearchOpen(false);
+    setRoutePlannerOpen(true);
+    setRoutePickTarget(null);
+    setSelectedRouteOptionIndex(0);
+    setRouteFromStationId(stationId);
+  }, []);
+
+  const handleSetRouteDestination = useCallback((stationId: string) => {
+    setSearchOpen(false);
+    setRoutePlannerOpen(true);
+    setRoutePickTarget(null);
+    setSelectedRouteOptionIndex(0);
+    setRouteToStationId(stationId);
+  }, []);
+
+  const handleSwapRouteStations = useCallback(() => {
+    setSelectedRouteOptionIndex(0);
+    setRouteFromStationId(routeToStationId);
+    setRouteToStationId(routeFromStationId);
+  }, [routeFromStationId, routeToStationId]);
+
   // ==================== 站点点击 / 双击 / 右键 / 背景设置 ====================
 
   const handleStationClick = (station: Station, e?: any) => {
+    if (routePickTarget && !isJunctionStation(station)) {
+      e?.evt?.preventDefault?.();
+      if (routePickTarget === 'from') {
+        handleSetRouteOrigin(station.id);
+      } else {
+        handleSetRouteDestination(station.id);
+      }
+      return;
+    }
     if (readOnly) {
       if (isJunctionStation(station)) return;
       if (onReadOnlyStationClick) {
@@ -3700,6 +3887,13 @@ const Canvas: React.FC<CanvasProps> = ({
   };
 
   const handleStationTap = (station: Station, e: any) => {
+    if (routePickTarget && !isJunctionStation(station)) {
+      if (touchTapAllowedRef.current) {
+        if (routePickTarget === 'from') handleSetRouteOrigin(station.id);
+        else handleSetRouteDestination(station.id);
+      }
+      return;
+    }
     if (readOnly) {
       if (touchTapAllowedRef.current) handleStationClick(station, e);
       return;
@@ -4610,8 +4804,9 @@ const Canvas: React.FC<CanvasProps> = ({
   canDragLineBadgesRef.current = canDragLineBadges;
 
   useLayoutEffect(() => {
-    const canListenLayer = canvasSceneReady && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld;
-    const canListenGroup = !terrainEditMode && !isMapInteracting && activeTool !== 'pan' && !isSpaceHeld;
+    const allowNodeHits = readOnly || Boolean(routePickTarget) || activeTool !== 'pan';
+    const canListenLayer = canvasSceneReady && !isMapInteracting && allowNodeHits && !isSpaceHeld;
+    const canListenGroup = !terrainEditMode && !isMapInteracting && allowNodeHits && !isSpaceHeld;
     if (!interactionSnapshotActiveRef.current) {
       mainNetworkLayerRef.current?.listening?.(canListenLayer);
     }
@@ -4630,6 +4825,8 @@ const Canvas: React.FC<CanvasProps> = ({
     canvasSceneReady,
     isMapInteracting,
     terrainEditMode,
+    readOnly,
+    routePickTarget,
     activeTool,
     isSpaceHeld,
     canDragEditableNodes,
@@ -5663,7 +5860,23 @@ const Canvas: React.FC<CanvasProps> = ({
                 </div>
               </>
             ) : (
-              <span>{amapError || (isEn ? 'Loading map and network…' : '正在加载地图与线网…')}</span>
+              <>
+                <span>{amapError || (isEn ? 'Loading map and network…' : '正在加载地图与线网…')}</span>
+                {amapError && (onOpenAmapSettings || onSwitchToPlainBaseMap) ? (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+                    {onOpenAmapSettings ? (
+                      <Button type="primary" onClick={onOpenAmapSettings}>
+                        {isEn ? 'Check / Edit AMap Key' : '检查 / 修改高德 Key'}
+                      </Button>
+                    ) : null}
+                    {onSwitchToPlainBaseMap ? (
+                      <Button onClick={onSwitchToPlainBaseMap}>
+                        {isEn ? 'Switch to Plain Canvas' : '转为纯画布继续'}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
         </div>
@@ -5904,6 +6117,61 @@ const Canvas: React.FC<CanvasProps> = ({
         )}
       </div>
 
+      <RoutePlannerPanel
+        open={routePlannerOpen}
+        readOnly={readOnly}
+        isCompact={isCompact}
+        language={language}
+        stations={stations}
+        stationById={stationById}
+        stationToLines={stationToLines}
+        fromStationId={routeFromStationId}
+        toStationId={routeToStationId}
+        pickTarget={routePickTarget}
+        planResult={routePlanResult}
+        selectedOptionIndex={selectedRouteOptionIndex}
+        onChangeFromStationId={(id) => {
+          setSelectedRouteOptionIndex(0);
+          setRouteFromStationId(id);
+        }}
+        onChangeToStationId={(id) => {
+          setSelectedRouteOptionIndex(0);
+          setRouteToStationId(id);
+        }}
+        onSwapStations={handleSwapRouteStations}
+        onSetPickTarget={setRoutePickTarget}
+        onSelectOptionIndex={setSelectedRouteOptionIndex}
+        onFitRoute={() => fitRouteView(activeRouteOption)}
+        onCenterOnStation={(stationId) => centerOnStation(stationId, true)}
+        onClear={() => {
+          setRouteFromStationId(null);
+          setRouteToStationId(null);
+          setRoutePickTarget(null);
+          setSelectedRouteOptionIndex(0);
+        }}
+        onClose={() => {
+          setRoutePlannerOpen(false);
+          setRoutePickTarget(null);
+        }}
+      />
+
+      {routePickTarget ? (
+        <div className="metro-route-pick-banner" role="status" onMouseDown={(e) => e.stopPropagation()}>
+          <span>
+            {routePickTarget === 'from'
+              ? isEn
+                ? 'Click a station on the map to set as Origin'
+                : '请在画布上点击一个站点设为起点'
+              : isEn
+                ? 'Click a station on the map to set as Destination'
+                : '请在画布上点击一个站点设为终点'}
+          </span>
+          <button type="button" onClick={() => setRoutePickTarget(null)}>
+            {isEn ? 'Cancel' : '取消'}
+          </button>
+        </div>
+      ) : null}
+
       <CanvasHudOverlays
         language={language}
         readOnly={readOnly}
@@ -5983,7 +6251,7 @@ const Canvas: React.FC<CanvasProps> = ({
           )}
         </Layer>
 
-        <Layer ref={mainNetworkLayerRef}>
+        <Layer ref={mainNetworkLayerRef} opacity={activeRouteOption ? 0.24 : 1}>
           {canvasSceneReady && (
             <>
               <Shape
@@ -6526,6 +6794,152 @@ const Canvas: React.FC<CanvasProps> = ({
             </>
           )}
         </Layer>
+
+        {/* 乘车路径规划高亮叠加层（工作台与广场通用：按真实圆弧与并行偏移精准发光高亮，并置顶展示起/换/终点） */}
+        {canvasSceneReady && activeRouteOption ? (
+          <Layer listening={false}>
+            {(() => {
+              const invScale = isAmapMode ? 1 : 1 / Math.max(0.22, viewportScaleForHit);
+              const coreWidth = Math.max(scaledLineWidth * 1.45, 5.2 * invScale);
+              const haloWidth = coreWidth + 9 * invScale;
+              const segById = new Map(preparedLineSegments.map((seg) => [seg.section.id, seg]));
+              const transferSet = new Set(activeRouteOption.transferStationIds);
+              const originId = activeRouteOption.legs[0]?.fromStationId;
+              const destId = activeRouteOption.legs[activeRouteOption.legs.length - 1]?.toStationId;
+
+              const highlightedTracks: React.ReactNode[] = [];
+              activeRouteOption.legs.forEach((leg, legIdx) => {
+                leg.sectionIds.forEach((secId, sIdx) => {
+                  const seg = segById.get(secId);
+                  if (!seg || seg.renderFlat.length < 4) return;
+                  highlightedTracks.push(
+                    <React.Fragment key={`rt-seg-${legIdx}-${sIdx}-${secId}`}>
+                      <Line
+                        points={seg.renderFlat}
+                        stroke={seg.line.color}
+                        strokeWidth={haloWidth}
+                        opacity={0.26}
+                        lineCap="round"
+                        lineJoin="round"
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                      <Line
+                        points={seg.renderFlat}
+                        stroke={seg.line.color}
+                        strokeWidth={coreWidth}
+                        lineCap="round"
+                        lineJoin="round"
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                    </React.Fragment>
+                  );
+                });
+              });
+
+              const stopColorByStation = new Map<string, string>();
+              activeRouteOption.legs.forEach((leg) => {
+                leg.stopStationIds.forEach((sid) => {
+                  if (!stopColorByStation.has(sid)) stopColorByStation.set(sid, leg.lineColor);
+                });
+              });
+
+              const stopNodes: React.ReactNode[] = [];
+              const badgeRadius = 11.5 * invScale;
+              const fontSize = Math.round(11 * invScale * 10) / 10;
+              const nameFontSize = Math.round(13.5 * invScale * 10) / 10;
+
+              stopColorByStation.forEach((color, sid) => {
+                const st = stationById.get(sid);
+                if (!st || isJunctionStation(st)) return;
+                const pt = stationDisplayPoints[sid] || { x: st.x, y: st.y };
+                const isOrigin = sid === originId;
+                const isDest = sid === destId;
+                const isTransfer = transferSet.has(sid);
+                const isMajor = isOrigin || isDest || isTransfer;
+
+                if (!isMajor) {
+                  stopNodes.push(
+                    <Circle
+                      key={`rt-dot-${sid}`}
+                      x={pt.x}
+                      y={pt.y}
+                      radius={Math.max(3.6 * invScale, scaledLineWidth * 0.65)}
+                      fill="#ffffff"
+                      stroke={color}
+                      strokeWidth={Math.max(2 * invScale, 2.2)}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                  );
+                  return;
+                }
+
+                const badgeFill = isOrigin ? '#10b981' : isDest ? '#ef4444' : '#ffffff';
+                const badgeStroke = isOrigin || isDest ? '#ffffff' : '#2563eb';
+                const badgeTextColor = isOrigin || isDest ? '#ffffff' : '#2563eb';
+                const badgeGlyph = isOrigin ? (isEn ? 'S' : '起') : isDest ? (isEn ? 'E' : '终') : isEn ? 'T' : '换';
+                const labelOffsetY = -(badgeRadius + nameFontSize + 5 * invScale);
+
+                stopNodes.push(
+                  <Group key={`rt-major-${sid}`} x={pt.x} y={pt.y} listening={false}>
+                    <Circle
+                      radius={badgeRadius + 4 * invScale}
+                      fill={isOrigin ? '#10b981' : isDest ? '#ef4444' : '#2563eb'}
+                      opacity={0.22}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                    <Circle
+                      radius={badgeRadius}
+                      fill={badgeFill}
+                      stroke={badgeStroke}
+                      strokeWidth={2.4 * invScale}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                    <Text
+                      x={-badgeRadius}
+                      y={-fontSize * 0.52}
+                      width={badgeRadius * 2}
+                      align="center"
+                      text={badgeGlyph}
+                      fontSize={fontSize}
+                      fontStyle="bold"
+                      fill={badgeTextColor}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                    <Text
+                      x={-110 * invScale}
+                      y={labelOffsetY}
+                      width={220 * invScale}
+                      align="center"
+                      text={st.name}
+                      fontSize={nameFontSize}
+                      fontStyle="bold"
+                      fill={isDarkCanvas ? '#f8fafc' : '#0f172a'}
+                      stroke={isDarkCanvas ? '#0b1220' : '#ffffff'}
+                      strokeWidth={4 * invScale}
+                      fillAfterStrokeEnabled
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                  </Group>
+                );
+              });
+
+              return (
+                <>
+                  {highlightedTracks}
+                  {stopNodes}
+                </>
+              );
+            })()}
+          </Layer>
+        ) : null}
+
         {renderStageOverlay
           ? renderStageOverlay({
               scale: viewportScaleForHit,
@@ -6708,6 +7122,8 @@ const Canvas: React.FC<CanvasProps> = ({
         onImportImage={handleImportImage}
         onSetStationInfoModal={setStationInfoModal}
         onSaveStationNote={handleSaveStationNote}
+        onSetRouteOrigin={handleSetRouteOrigin}
+        onSetRouteDestination={handleSetRouteDestination}
       />
 
       <CanvasContextMenus
@@ -6758,6 +7174,8 @@ const Canvas: React.FC<CanvasProps> = ({
         onSetSelectedWaypoint={setSelectedWaypoint}
         onSetArcEditorWaypoint={setArcEditorWaypoint}
         onDeleteWaypoint={deleteWaypoint}
+        onSetRouteOrigin={handleSetRouteOrigin}
+        onSetRouteDestination={handleSetRouteDestination}
       />
 
       <CanvasOnboardingModal

@@ -16,6 +16,10 @@ export const DEFAULT_CUSTOM_AMAP_CONFIG: CustomAmapConfig = {
   securityJsCode: ''
 };
 
+function sanitizeCredential(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\s+/g, '') : '';
+}
+
 export function loadCustomAmapConfig(): CustomAmapConfig {
   if (typeof window === 'undefined') return { ...DEFAULT_CUSTOM_AMAP_CONFIG };
   try {
@@ -23,8 +27,8 @@ export function loadCustomAmapConfig(): CustomAmapConfig {
     if (!raw) return { ...DEFAULT_CUSTOM_AMAP_CONFIG };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_CUSTOM_AMAP_CONFIG };
-    const apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
-    const securityJsCode = typeof parsed.securityJsCode === 'string' ? parsed.securityJsCode.trim() : '';
+    const apiKey = sanitizeCredential(parsed.apiKey);
+    const securityJsCode = sanitizeCredential(parsed.securityJsCode);
     const enabled = apiKey.length >= 16;
     return { enabled, apiKey, securityJsCode };
   } catch {
@@ -33,8 +37,8 @@ export function loadCustomAmapConfig(): CustomAmapConfig {
 }
 
 export function saveCustomAmapConfig(next: CustomAmapConfig): CustomAmapConfig {
-  const apiKey = next.apiKey.trim();
-  const securityJsCode = next.securityJsCode.trim();
+  const apiKey = sanitizeCredential(next.apiKey);
+  const securityJsCode = sanitizeCredential(next.securityJsCode);
   const clean: CustomAmapConfig = {
     enabled: Boolean(next.enabled && apiKey.length >= 16),
     apiKey: next.enabled ? apiKey : '',
@@ -53,6 +57,21 @@ export function saveCustomAmapConfig(next: CustomAmapConfig): CustomAmapConfig {
     window.dispatchEvent(new CustomEvent(CUSTOM_AMAP_CHANGED_EVENT, { detail: clean }));
   }
   return clean;
+}
+
+export function subscribeCustomAmapConfig(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === STORAGE_KEY) {
+      listener();
+    }
+  };
+  window.addEventListener(CUSTOM_AMAP_CHANGED_EVENT, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(CUSTOM_AMAP_CHANGED_EVENT, listener);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export function clearCustomAmapConfig(): CustomAmapConfig {

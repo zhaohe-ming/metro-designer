@@ -98,6 +98,8 @@ export interface CanvasContextMenusProps {
   onSetSelectedWaypoint: (wp: { sectionId: string; waypointIndex: number } | null) => void;
   onSetArcEditorWaypoint: (wp: { sectionId: string; waypointIndex: number } | null) => void;
   onDeleteWaypoint: (sectionId: string, waypointIndex: number) => void;
+  onSetRouteOrigin?: (stationId: string) => void;
+  onSetRouteDestination?: (stationId: string) => void;
 }
 
 const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
@@ -147,7 +149,9 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   onReorderParallelSection,
   onSetSelectedWaypoint,
   onSetArcEditorWaypoint,
-  onDeleteWaypoint
+  onDeleteWaypoint,
+  onSetRouteOrigin,
+  onSetRouteDestination
 }) => {
   return (
     <>
@@ -580,7 +584,7 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
           const st = stationContextMenu.station!;
           const isJunction = isJunctionStation(st);
           const menuLeft = Math.max(12, Math.min(stationContextMenu.x, stageSize.width - 248));
-          const menuTop = Math.max(12, Math.min(stationContextMenu.y, stageSize.height - (isJunction ? 210 : 365)));
+          const menuTop = Math.max(12, Math.min(stationContextMenu.y, stageSize.height - (isJunction ? 210 : 415)));
           const curLabelPos: StationLabelPosition = st.labelPosition || 'auto';
           const inCurrentLine = Boolean(currentLine && currentLine.stationIds.includes(st.id));
 
@@ -708,6 +712,36 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                 <PlusCircleOutlined />
                 <span>站点详情与备注</span>
               </button>
+
+              {onSetRouteOrigin && onSetRouteDestination ? (
+                <>
+                  <div className="metro-floating-menu__divider" />
+                  <div className="metro-station-route-row">
+                    <button
+                      type="button"
+                      className="metro-station-route-btn is-origin"
+                      onClick={() => {
+                        onCloseAllFloatingMenus();
+                        onSetRouteOrigin(st.id);
+                      }}
+                    >
+                      <i aria-hidden="true" />
+                      <span>{isEn ? 'Set origin' : '设为起点'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="metro-station-route-btn is-dest"
+                      onClick={() => {
+                        onCloseAllFloatingMenus();
+                        onSetRouteDestination(st.id);
+                      }}
+                    >
+                      <i aria-hidden="true" />
+                      <span>{isEn ? 'Set dest' : '设为终点'}</span>
+                    </button>
+                  </div>
+                </>
+              ) : null}
 
               <div className="metro-floating-menu__divider" />
               <div style={{ padding: '4px 10px 2px', fontSize: 11, fontWeight: 600, opacity: 0.65 }}>站名方位</div>

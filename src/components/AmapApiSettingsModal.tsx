@@ -103,7 +103,9 @@ const AmapApiSettingsModal: React.FC<AmapApiSettingsModalProps> = ({
   };
 
   const handleSave = () => {
-    if (draft.apiKey.trim().length < 16) {
+    const cleanKey = draft.apiKey.replace(/\s+/g, '');
+    const cleanSec = draft.securityJsCode.replace(/\s+/g, '');
+    if (cleanKey.length < 16) {
       message.warning(
         isEn
           ? 'Follow the 4-step guide above to paste a 32-character AMap Web (JS API) key'
@@ -111,7 +113,15 @@ const AmapApiSettingsModal: React.FC<AmapApiSettingsModalProps> = ({
       );
       return;
     }
-    const saved = saveCustomAmapConfig({ ...draft, enabled: true });
+    if (!cleanSec && !testResult?.ok) {
+      message.warning(
+        isEn
+          ? 'Please also paste the Security Code (securityJsCode) next to your key, or click "Test AMap connection" first for legacy keys.'
+          : '高德 JS API 2.0 需同时填写「安全密钥 (securityJsCode)」，否则底图无法加载；若为 2021 年前老 Key，可先点「测试高德连接」验证后保存'
+      );
+      return;
+    }
+    const saved = saveCustomAmapConfig({ apiKey: cleanKey, securityJsCode: cleanSec, enabled: true });
     if (saved.enabled) {
       if (!isCurrentlyGeoMode && onActivateGeoMode) {
         onActivateGeoMode();

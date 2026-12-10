@@ -36,6 +36,8 @@ export type AppAction =
   | { type: 'set_basemap_plain' }
   | { type: 'select_line'; lineId: string }
   | { type: 'toggle_search' }
+  | { type: 'open_route_planner' }
+  | { type: 'toggle_route_planner' }
   | { type: 'open_guide' }
   | { type: 'undo' }
   | { type: 'redo' }

@@ -51,9 +51,9 @@ import { buildConflictCopyName, extractSaveConflict, isCloudMapNewer } from './l
 import type { VideoExportConfig } from './components/VideoExportModal';
 import { markCanvasOnboardingSeen } from './components/CanvasOnboardingModal';
 import {
-  CUSTOM_AMAP_CHANGED_EVENT,
   hasConfiguredCustomAmapKey,
-  isCustomAmapActive
+  isCustomAmapActive,
+  subscribeCustomAmapConfig
 } from './lib/amapCustomConfig';
 import {
   AI_CONFIG_CHANGED_EVENT,
@@ -591,8 +591,7 @@ const App: React.FC = () => {
       setCustomAmapActive(isCustomAmapActive());
       setCustomAmapHasKey(hasConfiguredCustomAmapKey());
     };
-    window.addEventListener(CUSTOM_AMAP_CHANGED_EVENT, syncAmap);
-    return () => window.removeEventListener(CUSTOM_AMAP_CHANGED_EVENT, syncAmap);
+    return subscribeCustomAmapConfig(syncAmap);
   }, []);
   const [customAiBadge, setCustomAiBadge] = useState<string | null>(() => getActiveAiBadgeLabel());
   useEffect(() => {
@@ -4529,6 +4528,10 @@ const App: React.FC = () => {
                   setIsMobileSidebarOpen(false);
                   setSignageLineId(lineId);
                 }}
+                onOpenRoutePlanner={() => {
+                  setIsMobileSidebarOpen(false);
+                  setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'open_route_planner' } });
+                }}
               />
             )}
           </Sider>
@@ -4608,6 +4611,7 @@ const App: React.FC = () => {
                 sections={sections}
                 stations={stations}
                 mapSettings={mapSettings}
+                proOps={proOps}
                 language={language}
                 onAddStation={handleAddStation}
                 onUpdateStation={handleUpdateStation}
@@ -5047,6 +5051,7 @@ const App: React.FC = () => {
           initialStyle={baseMapPickerStyle || lastBaseMapPickerStyleRef.current}
           language={language}
           hasContent={stations.length > 0 || sections.length > 0}
+          onStyleChange={(style) => setBaseMapPickerStyle(style)}
           onOpenAmapSettings={() => setAmapApiSettingsOpen(true)}
           onCancel={() => setBaseMapPickerStyle(null)}
           onConfirm={(style) => {
