@@ -19,11 +19,16 @@ import {
   Line as LineType,
   LINE_COLORS,
   MapSettings,
+  MAX_STATION_BADGES,
+  normalizeStationBadges,
   Section,
   Station,
+  StationBadgeKind,
   StationLabelPosition,
   Waypoint
 } from '../../types';
+import { getStationBadgeLabel, STATION_BADGE_DEFINITIONS } from '../../lib/stationBadges';
+import StationBadgeIcon from '../StationBadgeIcon';
 import { SectionParallelMeta } from '../../lib/offsetPath';
 import { CornerHandleInfo } from '../../lib/roundedPath';
 import DraggableModal from '../DraggableModal';
@@ -304,7 +309,14 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                     <button
                       type="button"
                       className="metro-mobile-sel-bar__chip"
-                      onClick={() => onSetStationInfoModal({ visible: true, station: st, note: st.note || '' })}
+                      onClick={() =>
+                        onSetStationInfoModal({
+                          visible: true,
+                          station: st,
+                          note: st.note || '',
+                          badges: normalizeStationBadges(st.badges)
+                        })
+                      }
                     >
                       {isEn ? 'Note' : '备注'}
                     </button>
@@ -676,95 +688,257 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
 
       {/* 站点详情与附加标注弹窗 */}
       <DraggableModal
-        title="站点信息"
+        title={isEn ? 'Station Info' : '站点信息'}
         open={stationInfoModal.visible}
-        onCancel={() => onSetStationInfoModal({ visible: false, station: null, note: '' })}
+        onCancel={() => onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] })}
         footer={null}
+        width={468}
       >
-        {stationInfoModal.station && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div>
-              <strong>名称：</strong>
-              {stationInfoModal.station.name}
-            </div>
-            <div>
-              <strong>经过线路：</strong>
-              {lines
-                .filter((line) => line.stationIds.includes(stationInfoModal.station!.id))
-                .map((line) => line.name)
-                .join('、') || '无'}
-            </div>
-            <div>
-              <strong>是否换乘站：</strong>
-              {lines.filter((line) => line.stationIds.includes(stationInfoModal.station!.id)).length > 1
-                ? '是'
-                : '否'}
-            </div>
-            <div>
-              <div style={{ marginBottom: 6 }}>
-                <strong>附加标注：</strong>
-              </div>
-              {readOnly ? (
-                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>
-                  {stationInfoModal.note || '暂无公开标注'}
-                </p>
-              ) : (
-                <Input.TextArea
-                  value={stationInfoModal.note}
-                  onChange={(e) => onSetStationInfoModal((prev) => ({ ...prev, note: e.target.value }))}
-                  placeholder="如：机场、高铁站、交通枢纽等"
-                  rows={3}
-                />
-              )}
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-                paddingTop: 4
-              }}
-            >
-              {onSetRouteOrigin && onSetRouteDestination && !isJunctionStation(stationInfoModal.station) ? (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="metro-station-route-btn is-origin"
-                    onClick={() => {
-                      const id = stationInfoModal.station!.id;
-                      onSetStationInfoModal({ visible: false, station: null, note: '' });
-                      onSetRouteOrigin(id);
-                    }}
-                  >
-                    <i aria-hidden="true" />
-                    <span>{isEn ? 'Set as origin' : '设为起点'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="metro-station-route-btn is-dest"
-                    onClick={() => {
-                      const id = stationInfoModal.station!.id;
-                      onSetStationInfoModal({ visible: false, station: null, note: '' });
-                      onSetRouteDestination(id);
-                    }}
-                  >
-                    <i aria-hidden="true" />
-                    <span>{isEn ? 'Set as destination' : '设为终点'}</span>
-                  </button>
+        {stationInfoModal.station &&
+          (() => {
+            const st = stationInfoModal.station;
+            const passingLines = lines.filter((line) => line.stationIds.includes(st.id));
+            const isTransfer = passingLines.length > 1;
+            const selectedBadges = stationInfoModal.badges || [];
+            const noteLength = stationInfoModal.note.length;
+            const isMaxBadges = selectedBadges.length >= MAX_STATION_BADGES;
+
+            const toggleBadge = (kind: StationBadgeKind) => {
+              if (readOnly) return;
+              onSetStationInfoModal((prev) => {
+                const cur = prev.badges || [];
+                if (cur.includes(kind)) {
+                  return { ...prev, badges: cur.filter((b) => b !== kind) };
+                }
+                if (cur.length >= MAX_STATION_BADGES) {
+                  return prev;
+                }
+                return { ...prev, badges: [...cur, kind] };
+              });
+            };
+
+            return (
+              <div className="metro-station-info">
+                {/* 头部站名 + 换乘标识 + 经过线路彩色胶囊 */}
+                <div className="metro-station-info__hero">
+                  <div className="metro-station-info__title-row">
+                    <div className="metro-station-info__name" title={st.name}>
+                      {st.name}
+                    </div>
+                    <span className={`metro-station-info__kind-pill${isTransfer ? ' is-transfer' : ''}`}>
+                      {isTransfer
+                        ? isEn
+                          ? `${passingLines.length}-Line Transfer`
+                          : `${passingLines.length} 线换乘`
+                        : isEn
+                          ? 'Station'
+                          : '普通站'}
+                    </span>
+                  </div>
+
+                  <div className="metro-station-info__lines">
+                    {passingLines.length > 0 ? (
+                      passingLines.map((line) => (
+                        <button
+                          key={line.id}
+                          type="button"
+                          className={`metro-station-info__line-pill${!readOnly && onSelectLine ? ' is-clickable' : ''}`}
+                          style={{ '--line-pill-color': line.color } as React.CSSProperties}
+                          onClick={() => {
+                            if (!readOnly && onSelectLine) {
+                              onSelectLine(line.id);
+                            }
+                          }}
+                          title={!readOnly && onSelectLine ? (isEn ? `Select ${line.name}` : `切换到 ${line.name}`) : line.name}
+                        >
+                          <span className="metro-station-info__line-dot" style={{ backgroundColor: line.color }} />
+                          <span>{line.name}</span>
+                        </button>
+                      ))
+                    ) : (
+                      <span className="metro-station-info__lines-empty">{isEn ? 'Unassigned line' : '暂未归属线路'}</span>
+                    )}
+                  </div>
                 </div>
-              ) : (
-                <span />
-              )}
-              {!readOnly && (
-                <Button type="primary" onClick={onSaveStationNote}>
-                  保存标注
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
+
+                {/* 站点标识图标选择器（编辑态 4×2 极简矢量网格；只读态展示已选徽章） */}
+                {!readOnly ? (
+                  <div className="metro-station-info__section">
+                    <div className="metro-station-info__section-head">
+                      <span className="metro-station-info__section-title">
+                        {isEn ? 'Station Badges' : '站点标识'}
+                      </span>
+                      <div className="metro-station-info__section-meta">
+                        <span>
+                          {selectedBadges.length}/{MAX_STATION_BADGES}
+                        </span>
+                        {selectedBadges.length > 0 && (
+                          <button
+                            type="button"
+                            className="metro-station-info__clear-btn"
+                            onClick={() => onSetStationInfoModal((prev) => ({ ...prev, badges: [] }))}
+                          >
+                            {isEn ? 'Clear' : '清空'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="metro-station-badge-grid" role="group" aria-label={isEn ? 'Station badges' : '站点标识选择'}>
+                      {STATION_BADGE_DEFINITIONS.map((def) => {
+                        const active = selectedBadges.includes(def.kind);
+                        const disabled = !active && isMaxBadges;
+                        const label = getStationBadgeLabel(def.kind, isEn);
+                        return (
+                          <button
+                            key={def.kind}
+                            type="button"
+                            className={`metro-station-badge-option${active ? ' is-selected' : ''}${disabled ? ' is-disabled' : ''}`}
+                            style={
+                              {
+                                '--badge-accent': def.accentLight,
+                                '--badge-accent-dark': def.accentDark,
+                                '--badge-tint': def.tintLight,
+                                '--badge-tint-dark': def.tintDark,
+                                '--badge-border': def.borderLight,
+                                '--badge-border-dark': def.borderDark
+                              } as React.CSSProperties
+                            }
+                            aria-pressed={active}
+                            disabled={disabled}
+                            onClick={() => toggleBadge(def.kind)}
+                            title={
+                              disabled
+                                ? isEn
+                                  ? `Up to ${MAX_STATION_BADGES} badges per station`
+                                  : `每座车站最多选择 ${MAX_STATION_BADGES} 个标识`
+                                : label
+                            }
+                          >
+                            <span className="metro-station-badge-option__icon">
+                              <StationBadgeIcon kind={def.kind} size={16} strokeWidth={2} />
+                            </span>
+                            <span className="metro-station-badge-option__label">{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : selectedBadges.length > 0 ? (
+                  <div className="metro-station-info__section">
+                    <div className="metro-station-info__section-head">
+                      <span className="metro-station-info__section-title">
+                        {isEn ? 'Station Badges' : '站点标识'}
+                      </span>
+                    </div>
+                    <div className="metro-station-info__readonly-badges">
+                      {selectedBadges.map((kind) => {
+                        const def = STATION_BADGE_DEFINITIONS.find((d) => d.kind === kind);
+                        if (!def) return null;
+                        return (
+                          <span
+                            key={kind}
+                            className="metro-station-info__readonly-badge"
+                            style={
+                              {
+                                '--badge-accent': def.accentLight,
+                                '--badge-accent-dark': def.accentDark,
+                                '--badge-tint': def.tintLight,
+                                '--badge-tint-dark': def.tintDark,
+                                '--badge-border': def.borderLight,
+                                '--badge-border-dark': def.borderDark
+                              } as React.CSSProperties
+                            }
+                          >
+                            <StationBadgeIcon kind={kind} size={14} strokeWidth={2.05} />
+                            <span>{getStationBadgeLabel(kind, isEn)}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* 备注说明 */}
+                <div className="metro-station-info__section">
+                  <div className="metro-station-info__section-head">
+                    <span className="metro-station-info__section-title">
+                      {isEn ? 'Notes' : '备注说明'}
+                    </span>
+                    {!readOnly && (
+                      <span className="metro-station-info__section-meta">{noteLength}/240</span>
+                    )}
+                  </div>
+                  {readOnly ? (
+                    <div className={`metro-station-info__note-readonly${stationInfoModal.note ? '' : ' is-empty'}`}>
+                      {stationInfoModal.note || '暂无公开标注'}
+                    </div>
+                  ) : (
+                    <Input.TextArea
+                      className="metro-station-info__textarea"
+                      value={stationInfoModal.note}
+                      onChange={(e) => onSetStationInfoModal((prev) => ({ ...prev, note: e.target.value }))}
+                      placeholder={
+                        isEn
+                          ? 'Add hub details, transfer tips, or opening notes...'
+                          : '补充换乘通道、出口方位、枢纽说明或开通备注…'
+                      }
+                      maxLength={240}
+                      autoSize={{ minRows: 3, maxRows: 5 }}
+                      style={{ resize: 'none' }}
+                    />
+                  )}
+                </div>
+
+                {/* 底部操作栏：起终点捷径 + 保存 */}
+                <div className="metro-station-info__footer">
+                  {onSetRouteOrigin && onSetRouteDestination && !isJunctionStation(st) ? (
+                    <div className="metro-station-info__route-actions">
+                      <button
+                        type="button"
+                        className="metro-station-route-btn is-origin"
+                        onClick={() => {
+                          const id = st.id;
+                          onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] });
+                          onSetRouteOrigin(id);
+                        }}
+                      >
+                        <i aria-hidden="true" />
+                        <span>{isEn ? 'Set as origin' : '设为起点'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="metro-station-route-btn is-dest"
+                        onClick={() => {
+                          const id = st.id;
+                          onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] });
+                          onSetRouteDestination(id);
+                        }}
+                      >
+                        <i aria-hidden="true" />
+                        <span>{isEn ? 'Set as destination' : '设为终点'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <span />
+                  )}
+                  {!readOnly && (
+                    <div className="metro-station-info__save-actions">
+                      <Button
+                        onClick={() =>
+                          onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] })
+                        }
+                      >
+                        {isEn ? 'Cancel' : '取消'}
+                      </Button>
+                      <Button type="primary" onClick={onSaveStationNote}>
+                        {isEn ? 'Save' : '保存标注'}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
       </DraggableModal>
     </>
   );

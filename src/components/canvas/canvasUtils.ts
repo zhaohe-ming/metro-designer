@@ -1,4 +1,4 @@
-import { isJunctionStation, MapSettings, Station, StationLabelPosition, Waypoint } from '../../types';
+import { isJunctionStation, MapSettings, Station, StationBadgeKind, StationLabelPosition, Waypoint } from '../../types';
 
 export const GUIDE_THRESHOLD_DEG = 8;
 export const SNAP_THRESHOLD_DEG = 3.5;
@@ -148,6 +148,7 @@ export interface StationInfoModalState {
   visible: boolean;
   station: Station | null;
   note: string;
+  badges: StationBadgeKind[];
 }
 
 export interface TerrainLabelDraftState {

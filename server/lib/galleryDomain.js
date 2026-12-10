@@ -31,10 +31,29 @@ function snapshot(map, includeNotes) {
     return result;
   };
   const VALID_LABEL_POS = ['auto','top','right','bottom','left','top-left','top-right','bottom-left','bottom-right','hidden'];
-  const stations = map.stations.map(item => ({ id: item.id, name: text(item.name, 80, true), ...point(item),
-    labelPosition: item.kind === 'junction' ? 'hidden' : (VALID_LABEL_POS.includes(item.labelPosition) ? item.labelPosition : 'auto'),
-    ...(item.kind === 'junction' ? { kind: 'junction' } : {}),
-    ...(includeNotes && typeof item.note === 'string' ? { note: item.note.slice(0, 2000) } : {}) }));
+  const VALID_STATION_BADGES = ['airport','rail','ferry','bus','parking','university','hospital','landmark'];
+  const cleanBadges = raw => {
+    if (!Array.isArray(raw)) return [];
+    const seen = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const item = raw[i];
+      if (typeof item === 'string' && VALID_STATION_BADGES.includes(item) && !seen.includes(item)) {
+        seen.push(item);
+        if (seen.length >= 3) break;
+      }
+    }
+    return seen;
+  };
+  const stations = map.stations.map(item => {
+    const badges = item.kind === 'junction' ? [] : cleanBadges(item.badges);
+    return {
+      id: item.id, name: text(item.name, 80, true), ...point(item),
+      labelPosition: item.kind === 'junction' ? 'hidden' : (VALID_LABEL_POS.includes(item.labelPosition) ? item.labelPosition : 'auto'),
+      ...(item.kind === 'junction' ? { kind: 'junction' } : {}),
+      ...(badges.length ? { badges } : {}),
+      ...(includeNotes && typeof item.note === 'string' ? { note: item.note.slice(0, 2000) } : {})
+    };
+  });
   const cleanWaypoint = wp => {
     const base = { ...point(wp) };
     if (wp.hidden === true) base.hidden = true;

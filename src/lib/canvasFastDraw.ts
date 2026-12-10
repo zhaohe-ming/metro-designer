@@ -1,6 +1,7 @@
-import { LabelDensity, LineStrokeStyle } from '../types';
+import { LabelDensity, LineStrokeStyle, StationBadgeKind } from '../types';
 import { getSolidBadgeTextColor, LineBadgeStyle } from '../stylePresets';
 import { liveElementScaleRatio, plainCanvasChannelScale } from './canvasZoom';
+import { drawStationBadgesCanvas2d } from './stationBadges';
 import {
   computeCapsuleLayout,
   computeHubCapsuleLayout,
@@ -49,6 +50,12 @@ export interface FastStationLabel {
   relY: number;
   width: number;
   height: number;
+  badges?: readonly StationBadgeKind[];
+  textEndX?: number;
+  badgesStartX?: number;
+  badgesY?: number;
+  badgeSize?: number;
+  badgeGap?: number;
 }
 
 export interface FastNetworkStation {
@@ -566,12 +573,39 @@ export function drawFastNetworkToCanvas2D(
         continue;
       }
 
-      const cx = lx + lw / 2;
       const cy = ly + lh / 2;
-      if (drawHalo) {
-        ctx.strokeText(lbl.text, cx, cy);
+      if (lbl.badges && lbl.badges.length > 0 && lbl.badgeSize && lbl.badgeSize > 0) {
+        const textRightX = lx + (lbl.textEndX ?? lbl.width / 2) * labelRatio;
+        ctx.textAlign = 'right';
+        if (drawHalo) {
+          ctx.strokeText(lbl.text, textRightX, cy);
+        }
+        ctx.fillText(lbl.text, textRightX, cy);
+        drawStationBadgesCanvas2d(
+          ctx,
+          lbl.badges,
+          lx + (lbl.badgesStartX ?? 0) * labelRatio,
+          ly + (lbl.badgesY ?? 0) * labelRatio,
+          lbl.badgeSize * labelRatio,
+          (lbl.badgeGap ?? 2) * labelRatio,
+          {
+            isDark,
+            haloColor: drawHalo ? style.labelStroke : undefined
+          }
+        );
+        ctx.textAlign = 'center';
+        ctx.fillStyle = style.labelFill;
+        if (drawHalo) {
+          ctx.strokeStyle = style.labelStroke!;
+          ctx.lineWidth = style.labelStrokeWidth * labelRatio;
+        }
+      } else {
+        const cx = lx + lw / 2;
+        if (drawHalo) {
+          ctx.strokeText(lbl.text, cx, cy);
+        }
+        ctx.fillText(lbl.text, cx, cy);
       }
-      ctx.fillText(lbl.text, cx, cy);
       stats.drawnLabels += 1;
     }
   }

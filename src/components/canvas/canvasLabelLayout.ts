@@ -1,6 +1,7 @@
 import { isJunctionStation, Line as LineType, MapSettings, Section, Station, Waypoint } from '../../types';
 import { SpatialBoxGrid } from '../../lib/spatialGrid';
 import { estimateSingleLineTextWidth } from '../../lib/canvasZoom';
+import { computeStationLabelMetrics } from '../../lib/stationBadges';
 import { distanceToSegment, LabelRect, rectsOverlap } from './canvasUtils';
 
 export interface StationLabelLayoutParams {
@@ -125,11 +126,16 @@ export function computeStationLabelPlacements(params: StationLabelLayoutParams):
     const hasPinnedPosition = Boolean(station.labelPosition && station.labelPosition !== 'auto');
 
     const stationPoint = pointOf(station);
-    const labelWidth = Math.max(
-      scaledStationLabelMinWidth,
-      Math.ceil(estimateSingleLineTextWidth(station.name, scaledFontSize) + 8 * labelScale)
-    );
-    const labelHeight = Math.max(scaledStationLabelMinHeight, Math.ceil(scaledFontSize + 8 * labelScale));
+    const labelMetrics = computeStationLabelMetrics({
+      name: station.name,
+      badges: station.badges,
+      fontSize: scaledFontSize,
+      labelScale,
+      minWidth: scaledStationLabelMinWidth,
+      minHeight: scaledStationLabelMinHeight
+    });
+    const labelWidth = labelMetrics.width;
+    const labelHeight = labelMetrics.height;
     const gap =
       ((stationLineCounts[station.id] || 0) > 1 ? scaledInterchangeRadius : scaledNormalStationRadius) +
       5 * labelScale;

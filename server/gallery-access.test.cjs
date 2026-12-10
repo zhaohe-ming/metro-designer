@@ -32,7 +32,7 @@ test('gallery snapshot preserves curved waypoint radius/mode, >20 waypoints, dia
         }
       ],
       stations: [
-        { id: 'S1', name: '起点', x: 0, y: 0, labelPosition: 'top-left' },
+        { id: 'S1', name: '起点', x: 0, y: 0, labelPosition: 'top-left', badges: ['airport', 'airport', 'bogus', 'rail', 'hospital', 'landmark'] },
         { id: 'S2', name: '终点', x: 240, y: 0, labelPosition: 'bottom-right' }
       ],
       sections: [
@@ -53,6 +53,8 @@ test('gallery snapshot preserves curved waypoint radius/mode, >20 waypoints, dia
   assert.equal(clean.sections[0].waypoints[3].radius, 24);
   assert.equal(clean.sections[0].waypoints[3].mode, 'arc');
   assert.equal(clean.stations[0].labelPosition, 'top-left');
+  assert.deepEqual(clean.stations[0].badges, ['airport', 'rail', 'hospital']);
+  assert.equal(clean.stations[1].badges, undefined);
   assert.deepEqual(clean.lines[0].labelPosition, { x: -45, y: 18 });
 
   const art = artwork({ title: '弯道测试', snapshot: clean }, 'data:image/png;base64,AA==', '© 高德地图');

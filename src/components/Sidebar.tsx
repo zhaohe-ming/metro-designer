@@ -2,11 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ColorPicker, Dropdown, Input, Modal, Space, Tooltip, Typography, message } from 'antd';
 import type { InputRef } from 'antd';
 import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
-import { LINE_COLORS, Line, LineStrokeStyle, Station, isJunctionStation, normalizeLineStrokeStyle } from '../types';
+import {
+  LINE_COLORS,
+  Line,
+  LineStrokeStyle,
+  Station,
+  isJunctionStation,
+  normalizeLineStrokeStyle,
+  normalizeStationBadges
+} from '../types';
 import { LINE_STROKE_STYLE_MAP } from '../lib/lineTrackStyle';
+import { getStationBadgeLabel, STATION_BADGE_MAP } from '../lib/stationBadges';
 import DraggableModal from './DraggableModal';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import { LineStylePicker, LineStyleSwatch } from './LineStyleSwatch';
+import StationBadgeIcon from './StationBadgeIcon';
 import { reorderIdsByDrag, triggerLightHaptic } from '../lib/mobileTouchAim';
 import { RouteNavIcon } from './canvas/RoutePlannerPanel';
 
@@ -1228,23 +1238,53 @@ const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
           ) : filteredStations.length <= VIRTUALIZE_THRESHOLD ? (
-            filteredStations.map((station) => (
-              <div
-                key={station.id}
-                className={`metro-station-item${onFocusStation ? ' is-clickable' : ''}`}
-                onClick={() => {
-                  onFocusStation?.(station.id);
-                  if (isMobileDrawer) onCloseMobile?.();
-                }}
-              >
-                <div className="metro-station-item__name" title={station.name}>
-                  {isStationFiltering
-                    ? renderHighlightedText(station.name, stationSearchQuery)
-                    : station.name}
+            filteredStations.map((station) => {
+              const badges = normalizeStationBadges(station.badges);
+              return (
+                <div
+                  key={station.id}
+                  className={`metro-station-item${onFocusStation ? ' is-clickable' : ''}`}
+                  onClick={() => {
+                    onFocusStation?.(station.id);
+                    if (isMobileDrawer) onCloseMobile?.();
+                  }}
+                >
+                  <div className="metro-station-item__name" title={station.name}>
+                    <span className="metro-station-item__name-text">
+                      {isStationFiltering
+                        ? renderHighlightedText(station.name, stationSearchQuery)
+                        : station.name}
+                    </span>
+                    {badges.length > 0 ? (
+                      <span className="metro-station-item__badges">
+                        {badges.map((kind) => {
+                          const def = STATION_BADGE_MAP[kind];
+                          if (!def) return null;
+                          return (
+                            <span
+                              key={kind}
+                              className="metro-station-item__badge"
+                              title={getStationBadgeLabel(kind, language === 'en-US')}
+                              style={
+                                {
+                                  '--badge-accent': def.accentLight,
+                                  '--badge-accent-dark': def.accentDark,
+                                  '--badge-tint': def.tintLight,
+                                  '--badge-tint-dark': def.tintDark
+                                } as React.CSSProperties
+                              }
+                            >
+                              <StationBadgeIcon kind={kind} size={11} strokeWidth={2.2} />
+                            </span>
+                          );
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                  {renderStationLineBadges(station.id)}
                 </div>
-                {renderStationLineBadges(station.id)}
-              </div>
-            ))
+              );
+            })
           ) : (
             (() => {
               const overscan = 8;
@@ -1265,9 +1305,40 @@ const Sidebar: React.FC<SidebarProps> = ({
                       }}
                     >
                       <div className="metro-station-item__name" title={station.name}>
-                        {isStationFiltering
-                          ? renderHighlightedText(station.name, stationSearchQuery)
-                          : station.name}
+                        <span className="metro-station-item__name-text">
+                          {isStationFiltering
+                            ? renderHighlightedText(station.name, stationSearchQuery)
+                            : station.name}
+                        </span>
+                        {(() => {
+                          const badges = normalizeStationBadges(station.badges);
+                          if (!badges.length) return null;
+                          return (
+                            <span className="metro-station-item__badges">
+                              {badges.map((kind) => {
+                                const def = STATION_BADGE_MAP[kind];
+                                if (!def) return null;
+                                return (
+                                  <span
+                                    key={kind}
+                                    className="metro-station-item__badge"
+                                    title={getStationBadgeLabel(kind, language === 'en-US')}
+                                    style={
+                                      {
+                                        '--badge-accent': def.accentLight,
+                                        '--badge-accent-dark': def.accentDark,
+                                        '--badge-tint': def.tintLight,
+                                        '--badge-tint-dark': def.tintDark
+                                      } as React.CSSProperties
+                                    }
+                                  >
+                                    <StationBadgeIcon kind={kind} size={11} strokeWidth={2.2} />
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          );
+                        })()}
                       </div>
                       {renderStationLineBadges(station.id)}
                     </div>

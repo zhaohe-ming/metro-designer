@@ -1,6 +1,7 @@
-import { isJunctionStation, Line, Section, Station } from '../types';
+import { isJunctionStation, Line, normalizeStationBadges, Section, Station, StationBadgeKind } from '../types';
 import { deriveLineTopology } from './graphOps';
 import { buildTrackStyleSvgPaths, LINE_STROKE_STYLE_MAP } from './lineTrackStyle';
+import { buildStationBadgesSvg } from './stationBadges';
 
 export type SignageLayoutMode = 'strip' | 'poster';
 export type SignageTheme = 'light' | 'dark';
@@ -18,6 +19,7 @@ export interface SignageStop {
   seq: number;
   isTerminal: boolean;
   transfers: SignageTransferBadge[];
+  badges: StationBadgeKind[];
 }
 
 export interface SignageBranch {
@@ -279,7 +281,8 @@ export function buildLineSignageModel(params: {
       name: st?.name || sid,
       seq: seqCounter,
       isTerminal,
-      transfers: transfersByStation.get(sid) || []
+      transfers: transfersByStation.get(sid) || [],
+      badges: normalizeStationBadges(st?.badges)
     };
   };
 
@@ -685,6 +688,11 @@ function renderStopNodeSvg(params: {
   }
 
   const weight = stop.isTerminal || isTransfer || isAnchorPreview ? 800 : 600;
+  const stopBadges = stop.badges || [];
+  const isDarkSignage = /^#0|^#1/i.test((bg || '').trim());
+  const badgeSize = Math.max(12, Math.round(nameFontSize * 1.06));
+  const badgeGap = 3.5;
+
   if (labelPlacement === 'left' || labelPlacement === 'right') {
     const tx = labelPlacement === 'left' ? x - 18 : x + 18;
     const ty = isTransfer ? y - 9 : y;
@@ -692,6 +700,16 @@ function renderStopNodeSvg(params: {
     parts.push(
       `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
     );
+    if (stopBadges.length > 0) {
+      const nameW = estimateLabelWidth(stop.name, nameFontSize);
+      const stripW = stopBadges.length * badgeSize + (stopBadges.length - 1) * badgeGap;
+      const startX = labelPlacement === 'left' ? tx - nameW - 6 - stripW : tx + nameW + 6;
+      parts.push(
+        buildStationBadgesSvg(stopBadges, startX, ty - badgeSize / 2, badgeSize, badgeGap, {
+          isDark: isDarkSignage
+        })
+      );
+    }
     return parts;
   }
 
@@ -701,6 +719,24 @@ function renderStopNodeSvg(params: {
   parts.push(
     `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" transform="rotate(${angle} ${tx.toFixed(1)} ${ty.toFixed(1)})" text-anchor="start" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
   );
+  if (stopBadges.length > 0) {
+    const nameW = estimateLabelWidth(stop.name, nameFontSize);
+    const angledBadgeGap = 5.5;
+    const badgeMarkup = buildStationBadgesSvg(
+      stopBadges,
+      nameW + 7,
+      -badgeSize / 2,
+      badgeSize,
+      angledBadgeGap,
+      {
+        isDark: isDarkSignage,
+        counterRotateDeg: -angle
+      }
+    );
+    parts.push(
+      `<g transform="translate(${tx.toFixed(1)} ${ty.toFixed(1)}) rotate(${angle})">${badgeMarkup}</g>`
+    );
+  }
 
   return parts;
 }
@@ -787,12 +823,13 @@ export function buildLineSignageSvg(
   };
   const maxTrunkXferRows = Math.max(0, ...model.trunk.map((s) => transferRowCount(s, 4)));
   const maxPosterXferRows = Math.max(0, ...model.trunk.map((s) => transferRowCount(s, 3)));
+  const effectiveStopLen = (s: SignageStop) => s.name.length + (s.badges?.length || 0) * 1.35;
   const maxNameLen = Math.max(
     4,
-    ...model.trunk.map((s) => s.name.length),
-    ...model.branches.flatMap((b) => b.stops.map((s) => s.name.length))
+    ...model.trunk.map(effectiveStopLen),
+    ...model.branches.flatMap((b) => b.stops.map(effectiveStopLen))
   );
-  const labelHeadroom = Math.min(138, Math.max(82, Math.round(maxNameLen * 11.5 + 32)));
+  const labelHeadroom = Math.min(156, Math.max(82, Math.round(maxNameLen * 11.5 + 32)));
   const stripTransferFootroom =
     maxTrunkXferRows > 0 ? 22 + maxTrunkXferRows * (pillH + pillGap) + 14 : 34;
   const posterTransferFootroom =
@@ -1669,7 +1706,8 @@ export function buildLineSignageSvg(
       name: branch.anchorStationName,
       seq: 0,
       isTerminal: false,
-      transfers: []
+      transfers: [],
+      badges: []
     };
     const chain = [anchorPreview, ...branch.stops];
     const bBaseStep = Math.min(stepX, 82);

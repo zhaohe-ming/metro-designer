@@ -6,7 +6,8 @@ import {
   Station,
   normalizeLineStrokeStyle,
   normalizeMapSettings,
-  normalizeSections
+  normalizeSections,
+  normalizeStationBadges
 } from '../types';
 import {
   hasMeaningfulProOps,
@@ -87,7 +88,10 @@ export function serializeMetroProject(input: {
       stationIds: Array.isArray(line.stationIds) ? [...line.stationIds] : [],
       sectionIds: Array.isArray(line.sectionIds) ? [...line.sectionIds] : []
     })),
-    stations: input.stations.map((st) => ({ ...st })),
+    stations: input.stations.map((st) => ({
+      ...st,
+      ...(st.badges ? { badges: normalizeStationBadges(st.badges) } : {})
+    })),
     sections: normalizeSections(input.sections),
     mapSettings: normalizeMapSettings(input.mapSettings),
     currentLineId: input.currentLineId ?? null,
@@ -127,6 +131,8 @@ function normalizeStations(rawStations: unknown): Station[] {
         normalized.refLat = st.refLat;
       }
       if (typeof st.note === 'string' && st.note) normalized.note = st.note;
+      const badges = normalizeStationBadges(st.badges);
+      if (badges.length > 0 && st.kind !== 'junction') normalized.badges = badges;
       if (typeof st.labelPosition === 'string') normalized.labelPosition = st.labelPosition as Station['labelPosition'];
       if (st.kind === 'junction') {
         normalized.kind = 'junction';

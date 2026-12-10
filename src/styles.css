@@ -1197,6 +1197,15 @@ body {
 
 .metro-station-item__name {
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.metro-station-item__name-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -11997,5 +12006,458 @@ body[data-interface-theme="dark"] .metro-station-route-btn:hover {
     top: 66px;
     max-width: calc(100% - 24px);
     font-size: 12px;
+  }
+}
+
+/* ==================== 站点信息弹窗（精装视觉 + 极简矢量徽章） ==================== */
+.metro-station-info {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 2px;
+}
+
+.metro-station-info__hero {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.96) 0%, rgba(241, 245, 249, 0.72) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.metro-station-info__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.metro-station-info__name {
+  font-size: 19px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-station-info__kind-pill {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #475569;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.metro-station-info__kind-pill.is-transfer {
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.22);
+}
+
+.metro-station-info__lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.metro-station-info__line-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 25px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.metro-station-info__line-pill.is-clickable {
+  cursor: pointer;
+}
+
+.metro-station-info__line-pill.is-clickable:hover {
+  transform: translateY(-1px);
+  border-color: var(--line-pill-color, #2563eb);
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.08);
+}
+
+.metro-station-info__line-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.metro-station-info__lines-empty {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.metro-station-info__section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.metro-station-info__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metro-station-info__section-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #334155;
+  letter-spacing: 0.01em;
+}
+
+.metro-station-info__section-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.metro-station-info__clear-btn {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.metro-station-info__clear-btn:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.metro-station-badge-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.metro-station-badge-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 6px 9px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: #f8fafc;
+  color: #475569;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.16s ease;
+}
+
+.metro-station-badge-option:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: rgba(100, 116, 139, 0.38);
+  color: #0f172a;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.06);
+}
+
+.metro-station-badge-option__icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #475569;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.metro-station-badge-option:hover:not(:disabled) .metro-station-badge-option__icon {
+  color: var(--badge-accent, #2563eb);
+  border-color: var(--badge-border, rgba(37, 99, 235, 0.34));
+}
+
+.metro-station-badge-option__label {
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.metro-station-badge-option.is-selected {
+  background: var(--badge-tint, rgba(37, 99, 235, 0.1));
+  border-color: var(--badge-accent, #2563eb);
+  color: #0f172a;
+  box-shadow:
+    inset 0 0 0 0.5px var(--badge-accent, #2563eb),
+    0 3px 10px rgba(15, 23, 42, 0.05);
+}
+
+.metro-station-badge-option.is-selected .metro-station-badge-option__icon {
+  background: var(--badge-accent, #2563eb);
+  border-color: var(--badge-accent, #2563eb);
+  color: #ffffff;
+}
+
+.metro-station-badge-option.is-selected .metro-station-badge-option__label {
+  font-weight: 650;
+  color: #0f172a;
+}
+
+.metro-station-badge-option.is-disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.metro-station-info__readonly-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.metro-station-info__readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--badge-tint, rgba(37, 99, 235, 0.1));
+  border: 1px solid var(--badge-border, rgba(37, 99, 235, 0.32));
+  color: var(--badge-accent, #2563eb);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.metro-station-info__textarea,
+.metro-station-info__textarea textarea {
+  resize: none !important;
+  border-radius: 12px !important;
+  background: #f8fafc !important;
+  border-color: rgba(148, 163, 184, 0.28) !important;
+  font-size: 13.5px !important;
+  line-height: 1.55 !important;
+  padding: 10px 12px !important;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease !important;
+}
+
+.metro-station-info__textarea:hover,
+.metro-station-info__textarea:hover textarea {
+  border-color: rgba(100, 116, 139, 0.42) !important;
+}
+
+.metro-station-info__textarea:focus,
+.metro-station-info__textarea.ant-input-focused,
+.metro-station-info__textarea textarea:focus {
+  background: #ffffff !important;
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12) !important;
+}
+
+.metro-station-info__note-readonly {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #1e293b;
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.metro-station-info__note-readonly.is-empty {
+  color: #94a3b8;
+}
+
+.metro-station-info__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.metro-station-info__route-actions,
+.metro-station-info__save-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 左侧站点列表内的微缩图标徽章 */
+.metro-station-item__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.metro-station-item__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4.5px;
+  background: var(--badge-tint, rgba(37, 99, 235, 0.1));
+  color: var(--badge-accent, #2563eb);
+}
+
+/* 站点信息弹窗暗色主题适配 */
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__hero,
+body[data-interface-theme="dark"] .metro-station-info__hero {
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.85) 0%, rgba(15, 23, 42, 0.72) 100%);
+  border-color: rgba(71, 85, 105, 0.45);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__name,
+body[data-interface-theme="dark"] .metro-station-info__name {
+  color: #f8fafc;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__kind-pill,
+body[data-interface-theme="dark"] .metro-station-info__kind-pill {
+  background: rgba(51, 65, 85, 0.72);
+  color: #cbd5e1;
+  border-color: rgba(100, 116, 139, 0.4);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__kind-pill.is-transfer,
+body[data-interface-theme="dark"] .metro-station-info__kind-pill.is-transfer {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.36);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__line-pill,
+body[data-interface-theme="dark"] .metro-station-info__line-pill {
+  background: rgba(15, 23, 42, 0.9);
+  border-color: rgba(71, 85, 105, 0.55);
+  color: #e2e8f0;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__section-title,
+body[data-interface-theme="dark"] .metro-station-info__section-title {
+  color: #cbd5e1;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option,
+body[data-interface-theme="dark"] .metro-station-badge-option {
+  background: rgba(30, 41, 59, 0.75);
+  border-color: rgba(71, 85, 105, 0.45);
+  color: #94a3b8;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled),
+body[data-interface-theme="dark"] .metro-station-badge-option:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.98);
+  border-color: rgba(100, 116, 139, 0.65);
+  color: #f1f5f9;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option__icon,
+body[data-interface-theme="dark"] .metro-station-badge-option__icon {
+  background: rgba(15, 23, 42, 0.88);
+  border-color: rgba(71, 85, 105, 0.5);
+  color: #94a3b8;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option.is-selected,
+body[data-interface-theme="dark"] .metro-station-badge-option.is-selected {
+  background: var(--badge-tint-dark, rgba(59, 130, 246, 0.18));
+  border-color: var(--badge-accent-dark, #60a5fa);
+  box-shadow: inset 0 0 0 0.5px var(--badge-accent-dark, #60a5fa);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__icon,
+body[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__icon {
+  background: var(--badge-accent-dark, #60a5fa);
+  border-color: var(--badge-accent-dark, #60a5fa);
+  color: #0b1120;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__label,
+body[data-interface-theme="dark"] .metro-station-badge-option.is-selected .metro-station-badge-option__label {
+  color: #f8fafc;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__readonly-badge,
+body[data-interface-theme="dark"] .metro-station-info__readonly-badge {
+  background: var(--badge-tint-dark, rgba(59, 130, 246, 0.18));
+  border-color: var(--badge-border-dark, rgba(96, 165, 250, 0.4));
+  color: var(--badge-accent-dark, #60a5fa);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__textarea,
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__textarea textarea,
+body[data-interface-theme="dark"] .metro-station-info__textarea,
+body[data-interface-theme="dark"] .metro-station-info__textarea textarea {
+  background: rgba(15, 23, 42, 0.86) !important;
+  border-color: rgba(71, 85, 105, 0.55) !important;
+  color: #f1f5f9 !important;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__textarea:focus,
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__textarea textarea:focus,
+body[data-interface-theme="dark"] .metro-station-info__textarea:focus,
+body[data-interface-theme="dark"] .metro-station-info__textarea textarea:focus {
+  background: rgba(15, 23, 42, 0.98) !important;
+  border-color: #60a5fa !important;
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.16) !important;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__note-readonly,
+body[data-interface-theme="dark"] .metro-station-info__note-readonly {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(71, 85, 105, 0.45);
+  color: #e2e8f0;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-info__footer,
+body[data-interface-theme="dark"] .metro-station-info__footer {
+  border-top-color: rgba(71, 85, 105, 0.35);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-item__badge,
+body[data-interface-theme="dark"] .metro-station-item__badge {
+  background: var(--badge-tint-dark, rgba(59, 130, 246, 0.18));
+  color: var(--badge-accent-dark, #60a5fa);
+}
+
+@media (max-width: 460px) {
+  .metro-station-badge-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

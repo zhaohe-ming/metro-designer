@@ -12,6 +12,46 @@ export type StationLabelPosition =
 
 export type StationKind = 'station' | 'junction';
 
+export type StationBadgeKind =
+  | 'airport'
+  | 'rail'
+  | 'ferry'
+  | 'bus'
+  | 'parking'
+  | 'university'
+  | 'hospital'
+  | 'landmark';
+
+export const VALID_STATION_BADGES: readonly StationBadgeKind[] = [
+  'airport',
+  'rail',
+  'ferry',
+  'bus',
+  'parking',
+  'university',
+  'hospital',
+  'landmark'
+];
+
+export const MAX_STATION_BADGES = 3;
+
+export const normalizeStationBadges = (raw: unknown): StationBadgeKind[] => {
+  if (!Array.isArray(raw)) return [];
+  const result: StationBadgeKind[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (
+      typeof item === 'string' &&
+      (VALID_STATION_BADGES as readonly string[]).includes(item) &&
+      !result.includes(item as StationBadgeKind)
+    ) {
+      result.push(item as StationBadgeKind);
+      if (result.length >= MAX_STATION_BADGES) break;
+    }
+  }
+  return result;
+};
+
 export interface Station {
   id: string;
   name: string;
@@ -27,6 +67,8 @@ export interface Station {
   refLng?: number;
   refLat?: number;
   note?: string;
+  /** 站点附加图标徽章（最多 3 个）：机场、高铁/火车、港口、客运、P+R、高校、医院、地标 */
+  badges?: StationBadgeKind[];
   labelPosition?: StationLabelPosition;
   /** 节点类型：'station' 普通车站（默认），'junction' 无站名隐形分岔/合流道岔点（在线路/途经点上引出支线时生成） */
   kind?: StationKind;

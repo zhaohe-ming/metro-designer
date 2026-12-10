@@ -16,6 +16,7 @@ import { deriveLineTopology } from './graphOps';
 import { getLightCityPalette } from './lightCityCanvas';
 import { buildLightCitySvgLayer } from './lightCitySvg';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from './canvasTheme';
+import { buildStationBadgesSvg, computeStationLabelMetrics } from './stationBadges';
 
 function escapeXml(raw: string): string {
   return String(raw)
@@ -356,8 +357,16 @@ export function buildMetroSvg(params: {
       }
     }
 
-    const w = Math.max(36, Math.ceil(estimateTextWidth(station.name, fontSize) + 10));
-    const h = Math.max(20, fontSize + 8);
+    const labelMetrics = computeStationLabelMetrics({
+      name: station.name,
+      badges: station.badges,
+      fontSize,
+      labelScale: 1,
+      minWidth: 36,
+      minHeight: 20
+    });
+    const w = labelMetrics.width;
+    const h = labelMetrics.height;
     const gap = (isInterchange ? stylePreset.interchangeRadius : stylePreset.normalStationRadius) + 6;
     const candidates = [
       { key: 'right', x: station.x + gap, y: station.y - h / 2 },
@@ -380,11 +389,26 @@ export function buildMetroSvg(params: {
     }
     if (chosen) {
       occupiedBoxes.push({ x: chosen.x, y: chosen.y, width: w, height: h });
-      const tx = chosen.x + w / 2;
       const ty = chosen.y + h / 2 + fontSize * 0.34;
-      labelSvgElements.push(
-        `  <text x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(fontSize)}" font-weight="${fontWeight}" fill="${escapeXml(labelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="3" paint-order="stroke fill">${escapeXml(station.name)}</text>`
-      );
+      if (labelMetrics.hasBadges) {
+        const tx = chosen.x + labelMetrics.textEndX;
+        const badgesMarkup = buildStationBadgesSvg(
+          labelMetrics.badges,
+          chosen.x + labelMetrics.badgesStartX,
+          chosen.y + labelMetrics.badgesY,
+          labelMetrics.badgeSize,
+          labelMetrics.badgeGap,
+          { isDark, haloColor: labelHalo }
+        );
+        labelSvgElements.push(
+          `  <g><text x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(fontSize)}" font-weight="${fontWeight}" fill="${escapeXml(labelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="3" paint-order="stroke fill">${escapeXml(station.name)}</text>${badgesMarkup}</g>`
+        );
+      } else {
+        const tx = chosen.x + w / 2;
+        labelSvgElements.push(
+          `  <text x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(fontSize)}" font-weight="${fontWeight}" fill="${escapeXml(labelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="3" paint-order="stroke fill">${escapeXml(station.name)}</text>`
+        );
+      }
     }
   });
 

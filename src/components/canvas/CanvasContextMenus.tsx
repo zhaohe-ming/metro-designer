@@ -22,6 +22,7 @@ import {
   isJunctionStation,
   Line as LineType,
   MapSettings,
+  normalizeStationBadges,
   Section,
   Station,
   StationLabelPosition,
@@ -706,7 +707,12 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                 className="metro-floating-menu__item"
                 onClick={() => {
                   onCloseAllFloatingMenus();
-                  onSetStationInfoModal({ visible: true, station: st, note: st.note || '' });
+                  onSetStationInfoModal({
+                    visible: true,
+                    station: st,
+                    note: st.note || '',
+                    badges: normalizeStationBadges(st.badges)
+                  });
                 }}
               >
                 <PlusCircleOutlined />

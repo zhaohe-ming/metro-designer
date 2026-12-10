@@ -50,8 +50,10 @@ import {
   Waypoint,
   LINE_COLORS,
   isJunctionStation,
-  normalizeMapSettings
+  normalizeMapSettings,
+  normalizeStationBadges
 } from '../types';
+import { computeStationLabelMetrics, drawStationBadgesCanvas2d } from '../lib/stationBadges';
 import {
   drawLightCityToCanvas2D,
   getLightCityPalette,
@@ -125,6 +127,7 @@ import {
   SNAP_ANGLES,
   SNAP_MAX_PERP_SCREEN_PX,
   SNAP_THRESHOLD_DEG,
+  StationInfoModalState,
   WHEEL_STEP_LOCK_MS,
   ZOOM_MAX,
   ZOOM_MIN,
@@ -426,11 +429,12 @@ const Canvas: React.FC<CanvasProps> = ({
     waypointIndex: null,
     waypointOnly: false
   });
-  const [stationInfoModal, setStationInfoModal] = useState<{
-    visible: boolean;
-    station: Station | null;
-    note: string;
-  }>({ visible: false, station: null, note: '' });
+  const [stationInfoModal, setStationInfoModal] = useState<StationInfoModalState>({
+    visible: false,
+    station: null,
+    note: '',
+    badges: []
+  });
 
   const touchGestureRef = useRef(new TouchViewportGesture());
   const touchTapAllowedRef = useRef(false);
@@ -3827,7 +3831,12 @@ const Canvas: React.FC<CanvasProps> = ({
         onReadOnlyStationClick(station);
         return;
       }
-      setStationInfoModal({ visible: true, station, note: station.note || '' });
+      setStationInfoModal({
+        visible: true,
+        station,
+        note: station.note || '',
+        badges: normalizeStationBadges(station.badges)
+      });
       return;
     }
     if (e?.evt && e.evt.button !== undefined && e.evt.button !== 0) return;
@@ -3922,9 +3931,16 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const handleSaveStationNote = () => {
     if (!stationInfoModal.station) return;
-    onUpdateStation({ ...stationInfoModal.station, note: stationInfoModal.note });
-    setStationInfoModal((prev) => ({ ...prev, station: { ...prev.station!, note: prev.note } }));
-    message.success?.('站点附加标注已更新');
+    onBeginInteraction?.();
+    const cleanBadges = normalizeStationBadges(stationInfoModal.badges);
+    const updatedStation: Station = {
+      ...stationInfoModal.station,
+      note: stationInfoModal.note,
+      badges: cleanBadges.length > 0 ? cleanBadges : undefined
+    };
+    onUpdateStation(updatedStation);
+    setStationInfoModal({ visible: false, station: null, note: '', badges: [] });
+    message.success?.(isEn ? 'Station info updated' : '站点信息已更新');
   };
 
   const handleTranslateInlineRename = async () => {
@@ -4668,6 +4684,16 @@ const Canvas: React.FC<CanvasProps> = ({
       }
 
       const labelRect = isJunction ? undefined : labelPlacements[station.id];
+      const fastLabelMetrics = labelRect
+        ? computeStationLabelMetrics({
+            name: station.name,
+            badges: station.badges,
+            fontSize: scaledFontSize,
+            labelScale,
+            minWidth: scaledStationLabelMinWidth,
+            minHeight: scaledStationLabelMinHeight
+          })
+        : null;
 
       fastStations.push({
         x: stationPoint.x,
@@ -4698,7 +4724,17 @@ const Canvas: React.FC<CanvasProps> = ({
               relX: labelRect.x - stationPoint.x,
               relY: labelRect.y - stationPoint.y,
               width: labelRect.width,
-              height: labelRect.height
+              height: labelRect.height,
+              ...(fastLabelMetrics?.hasBadges
+                ? {
+                    badges: fastLabelMetrics.badges,
+                    textEndX: fastLabelMetrics.textEndX,
+                    badgesStartX: fastLabelMetrics.badgesStartX,
+                    badgesY: fastLabelMetrics.badgesY,
+                    badgeSize: fastLabelMetrics.badgeSize,
+                    badgeGap: fastLabelMetrics.badgeGap
+                  }
+                : {})
             }
           : undefined
       });
@@ -4781,6 +4817,8 @@ const Canvas: React.FC<CanvasProps> = ({
     scaledInterchangeInnerRadius,
     scaledInterchangeStrokeWidth,
     scaledFontSize,
+    scaledStationLabelMinWidth,
+    scaledStationLabelMinHeight,
     canvasPalette,
     readableLabelText,
     isLargeGraph,
@@ -5618,41 +5656,77 @@ const Canvas: React.FC<CanvasProps> = ({
             );
           })()}
 
-          {labelRect ? (
-            <Group
-              name="zoom-sized-label-rel"
-              x={labelRect.x - stationPoint.x}
-              y={labelRect.y - stationPoint.y}
-              listening={false}
-            >
-              <Text
-                text={station.name}
-                width={labelRect.width}
-                height={labelRect.height}
-                fontSize={scaledFontSize}
-                fontStyle={`${mapSettings.dotLabelStyle.fontWeight}`}
-                fill={readableLabelText}
-                align="center"
-                verticalAlign="middle"
-                wrap="none"
-                stroke={isLargeGraph ? (isAmapMode ? readableLabelShadow : canvasPalette.labelShadow) : undefined}
-                strokeWidth={isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0}
-                fillAfterStrokeEnabled={isLargeGraph}
-                shadowEnabled={!suppressShadows && !isLargeGraph}
-                shadowForStrokeEnabled={false}
-                shadowColor={
-                  isLargeGraph || suppressShadows
-                    ? undefined
-                    : isAmapMode
-                      ? readableLabelShadow
-                      : canvasPalette.labelShadow
-                }
-                shadowBlur={suppressShadows || isLargeGraph ? 0 : isAmapMode ? 5 : isDarkCanvas ? 5 : 2}
-                shadowOpacity={suppressShadows || isLargeGraph ? 0 : 1}
-                perfectDrawEnabled={false}
-              />
-            </Group>
-          ) : null}
+          {labelRect
+            ? (() => {
+                const labelMetrics = computeStationLabelMetrics({
+                  name: station.name,
+                  badges: station.badges,
+                  fontSize: scaledFontSize,
+                  labelScale,
+                  minWidth: scaledStationLabelMinWidth,
+                  minHeight: scaledStationLabelMinHeight
+                });
+                const badgeHaloColor = isAmapMode ? readableLabelShadow : canvasPalette.labelShadow;
+                return (
+                  <Group
+                    name="zoom-sized-label-rel"
+                    x={labelRect.x - stationPoint.x}
+                    y={labelRect.y - stationPoint.y}
+                    listening={false}
+                  >
+                    <Text
+                      text={station.name}
+                      x={labelMetrics.hasBadges ? Math.max(0, labelMetrics.textEndX - labelMetrics.textWidth - 4) : 0}
+                      width={labelMetrics.hasBadges ? labelMetrics.textWidth + 4 : labelRect.width}
+                      height={labelRect.height}
+                      fontSize={scaledFontSize}
+                      fontStyle={`${mapSettings.dotLabelStyle.fontWeight}`}
+                      fill={readableLabelText}
+                      align={labelMetrics.hasBadges ? 'right' : 'center'}
+                      verticalAlign="middle"
+                      wrap="none"
+                      stroke={isLargeGraph ? (isAmapMode ? readableLabelShadow : canvasPalette.labelShadow) : undefined}
+                      strokeWidth={isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0}
+                      fillAfterStrokeEnabled={isLargeGraph}
+                      shadowEnabled={!suppressShadows && !isLargeGraph}
+                      shadowForStrokeEnabled={false}
+                      shadowColor={
+                        isLargeGraph || suppressShadows
+                          ? undefined
+                          : isAmapMode
+                            ? readableLabelShadow
+                            : canvasPalette.labelShadow
+                      }
+                      shadowBlur={suppressShadows || isLargeGraph ? 0 : isAmapMode ? 5 : isDarkCanvas ? 5 : 2}
+                      shadowOpacity={suppressShadows || isLargeGraph ? 0 : 1}
+                      perfectDrawEnabled={false}
+                    />
+                    {labelMetrics.hasBadges ? (
+                      <Shape
+                        listening={false}
+                        perfectDrawEnabled={false}
+                        sceneFunc={(konvaCtx) => {
+                          const rawCtx = (konvaCtx as any)._context as CanvasRenderingContext2D | undefined;
+                          if (!rawCtx) return;
+                          drawStationBadgesCanvas2d(
+                            rawCtx,
+                            labelMetrics.badges,
+                            labelMetrics.badgesStartX,
+                            labelMetrics.badgesY,
+                            labelMetrics.badgeSize,
+                            labelMetrics.badgeGap,
+                            {
+                              isDark: isDarkCanvas,
+                              haloColor: badgeHaloColor
+                            }
+                          );
+                        }}
+                      />
+                    ) : null}
+                  </Group>
+                );
+              })()
+            : null}
         </Group>
       );
     });
@@ -5685,6 +5759,8 @@ const Canvas: React.FC<CanvasProps> = ({
     canvasPalette,
     suppressShadows,
     scaledFontSize,
+    scaledStationLabelMinWidth,
+    scaledStationLabelMinHeight,
     mapSettings.dotLabelStyle.fontWeight,
     readableLabelText,
     readableLabelShadow,

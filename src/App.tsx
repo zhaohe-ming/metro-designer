@@ -220,7 +220,10 @@ const cloneDoc = (doc: DocSnapshot): DocSnapshot => ({
     waypoints: section.waypoints ? section.waypoints.map(point => ({ ...point })) : undefined,
     parallelOrder: section.parallelOrder ? [...section.parallelOrder] : undefined
   })),
-  stations: doc.stations.map(station => ({ ...station })),
+  stations: doc.stations.map(station => ({
+    ...station,
+    ...(station.badges ? { badges: [...station.badges] } : {})
+  })),
   mapSettings: {
     ...doc.mapSettings,
     ...(doc.mapSettings.videoExport ? { videoExport: {
