@@ -157,3 +157,50 @@ export interface TerrainLabelDraftState {
   value: string;
   editingFeatureId?: string;
 }
+
+export interface ReferenceBgImageState {
+  url: string;
+  image: HTMLImageElement;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  opacity: number;
+}
+
+/**
+ * 将导入的参考底图按原宽高比精准落位到当前可视画布的世界坐标中心，
+ * 落位后即绑定在世界坐标系内，与所有车站和线路 1:1 同步缩放、平移与适应全图。
+ */
+export function computeReferenceImageWorldPlacement(params: {
+  naturalWidth: number;
+  naturalHeight: number;
+  stageWidth: number;
+  stageHeight: number;
+  stageScale: number;
+  stagePosition: { x: number; y: number };
+  fillRatio?: number;
+}): { x: number; y: number; width: number; height: number } {
+  const { naturalWidth, naturalHeight, stageWidth, stageHeight, stageScale, stagePosition } = params;
+  const fillRatio = params.fillRatio ?? 0.86;
+  const safeScale = Number.isFinite(stageScale) && stageScale > 0.0001 ? stageScale : 1;
+  const safeW = Math.max(1, naturalWidth || 1);
+  const safeH = Math.max(1, naturalHeight || 1);
+  const safeStageW = Math.max(320, stageWidth || 960);
+  const safeStageH = Math.max(240, stageHeight || 640);
+
+  const visibleWorldW = safeStageW / safeScale;
+  const visibleWorldH = safeStageH / safeScale;
+  const centerWorldX = (safeStageW / 2 - (stagePosition?.x || 0)) / safeScale;
+  const centerWorldY = (safeStageH / 2 - (stagePosition?.y || 0)) / safeScale;
+
+  const fit = Math.min((visibleWorldW * fillRatio) / safeW, (visibleWorldH * fillRatio) / safeH);
+  const width = safeW * fit;
+  const height = safeH * fit;
+  return {
+    x: centerWorldX - width / 2,
+    y: centerWorldY - height / 2,
+    width,
+    height
+  };
+}

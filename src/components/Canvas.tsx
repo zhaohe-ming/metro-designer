@@ -21,7 +21,7 @@ import {
 } from '../lib/canvasFastDraw';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import Konva from 'konva';
-import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape } from 'react-konva';
+import { Stage, Layer, Circle, Text, Group, Line, Rect, Arc, Path, Shape, Image as KonvaImage } from 'react-konva';
 import { Button, message, Dropdown, Tooltip } from 'antd';
 import { TransitTrackGlyph } from './TransitLoader';
 import {
@@ -116,6 +116,7 @@ import {
   CANVAS_TOOL_ORDER,
   CanvasOverlayRenderContext,
   CanvasTool,
+  computeReferenceImageWorldPlacement,
   DEFAULT_AMAP_SETTINGS,
   distanceToSegment,
   DRAW_STATION_SNAP_SCREEN_PX,
@@ -123,6 +124,7 @@ import {
   getDefaultCanvasBackground,
   GUIDE_THRESHOLD_DEG,
   LabelRect,
+  ReferenceBgImageState,
   SECTION_HIT_STROKE_WIDTH,
   SNAP_ANGLES,
   SNAP_MAX_PERP_SCREEN_PX,
@@ -393,7 +395,8 @@ const Canvas: React.FC<CanvasProps> = ({
   const [canvasBackgroundColor, setCanvasBackgroundColor] = useState<string>(() =>
     getDefaultCanvasBackground(mapSettings.canvasTheme)
   );
-  const [canvasBackgroundImage, setCanvasBackgroundImage] = useState<string | null>(null);
+  const [canvasBackgroundImage, setCanvasBackgroundImage] = useState<ReferenceBgImageState | null>(null);
+  const referenceBgUrlRef = useRef<string | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<{ visible: boolean; x: number; y: number }>({
     visible: false,
     x: 0,
@@ -1276,10 +1279,22 @@ const Canvas: React.FC<CanvasProps> = ({
   }, [scale, position, isAmapMode, isMapInteracting]);
 
   useEffect(() => {
+    const prevUrl = referenceBgUrlRef.current;
+    const nextUrl = canvasBackgroundImage?.url || null;
+    if (prevUrl && prevUrl !== nextUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    referenceBgUrlRef.current = nextUrl;
+  }, [canvasBackgroundImage?.url]);
+
+  useEffect(() => {
     return () => {
-      if (canvasBackgroundImage) URL.revokeObjectURL(canvasBackgroundImage);
+      if (referenceBgUrlRef.current) {
+        URL.revokeObjectURL(referenceBgUrlRef.current);
+        referenceBgUrlRef.current = null;
+      }
     };
-  }, [canvasBackgroundImage]);
+  }, []);
 
   useEffect(() => {
     setCanvasBackgroundColor(getDefaultCanvasBackground(mapSettings.canvasTheme));
@@ -3520,20 +3535,28 @@ const Canvas: React.FC<CanvasProps> = ({
 
   const fitView = (extraPadding = 0, maxZoomCap = 1.15) => {
     if (stations.length === 0) {
-      if (!isAmapMode && isLightCityMode && lightCity && lightCity.features.length > 0) {
-        const lcBounds = getLightCityWorldBounds(lightCity);
-        if (lcBounds && stageSize.width > 0 && stageSize.height > 0) {
-          const padX = isCompact ? 28 : 36;
-          const padTop = (isCompact ? 108 : 42) + extraPadding * 0.5;
-          const padBottom = (isCompact ? 128 : 42) + extraPadding * 0.5;
-          const sx = Math.max(40, stageSize.width - padX * 2) / Math.max(lcBounds.width, 1);
-          const sy = Math.max(40, stageSize.height - padTop - padBottom) / Math.max(lcBounds.height, 1);
-          const nextScale = Math.max(ZOOM_MIN, Math.min(sx, sy, maxZoomCap));
-          applyCanvasViewport(nextScale, {
-            x: (stageSize.width - lcBounds.width * nextScale) / 2 - lcBounds.minX * nextScale,
-            y: padTop + (stageSize.height - padTop - padBottom - lcBounds.height * nextScale) / 2 - lcBounds.minY * nextScale
-          });
-        }
+      const fallbackBounds =
+        !isAmapMode && canvasBackgroundImage
+          ? {
+              minX: canvasBackgroundImage.x,
+              minY: canvasBackgroundImage.y,
+              width: canvasBackgroundImage.width,
+              height: canvasBackgroundImage.height
+            }
+          : !isAmapMode && isLightCityMode && lightCity && lightCity.features.length > 0
+            ? getLightCityWorldBounds(lightCity)
+            : null;
+      if (fallbackBounds && stageSize.width > 0 && stageSize.height > 0) {
+        const padX = isCompact ? 28 : 36;
+        const padTop = (isCompact ? 108 : 42) + extraPadding * 0.5;
+        const padBottom = (isCompact ? 128 : 42) + extraPadding * 0.5;
+        const sx = Math.max(40, stageSize.width - padX * 2) / Math.max(fallbackBounds.width, 1);
+        const sy = Math.max(40, stageSize.height - padTop - padBottom) / Math.max(fallbackBounds.height, 1);
+        const nextScale = Math.max(ZOOM_MIN, Math.min(sx, sy, maxZoomCap));
+        applyCanvasViewport(nextScale, {
+          x: (stageSize.width - fallbackBounds.width * nextScale) / 2 - fallbackBounds.minX * nextScale,
+          y: padTop + (stageSize.height - padTop - padBottom - fallbackBounds.height * nextScale) / 2 - fallbackBounds.minY * nextScale
+        });
       }
       return;
     }
@@ -3996,14 +4019,55 @@ const Canvas: React.FC<CanvasProps> = ({
     const file = event.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      message.warning?.('请选择图片文件');
+      message.warning?.(isEn ? 'Please select an image file' : '请选择图片文件');
       event.target.value = '';
       return;
     }
-    if (canvasBackgroundImage) URL.revokeObjectURL(canvasBackgroundImage);
-    setCanvasBackgroundImage(URL.createObjectURL(file));
-    message.success?.('底图已导入');
+    if (isAmapMode) {
+      message.info?.(
+        isEn
+          ? 'Reference image overlay is available in Plain Canvas and Light City modes'
+          : '地理底图模式下暂不支持叠加参考底图，请切换为纯画布或轻城市底图'
+      );
+      event.target.value = '';
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      const stage = stageRef.current;
+      const curScale = stage?.scaleX?.() || scale || 1;
+      const curPos = stage?.position?.() || position || { x: 0, y: 0 };
+      const placement = computeReferenceImageWorldPlacement({
+        naturalWidth: img.naturalWidth || img.width || 1200,
+        naturalHeight: img.naturalHeight || img.height || 800,
+        stageWidth: stageSize.width,
+        stageHeight: stageSize.height,
+        stageScale: curScale,
+        stagePosition: curPos
+      });
+      setCanvasBackgroundImage({
+        url: objectUrl,
+        image: img,
+        ...placement,
+        opacity: 0.8
+      });
+      message.success?.(isEn ? 'Reference image imported' : '参考底图已导入（将随线路同步缩放与平移）');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      message.error?.(isEn ? 'Failed to load image' : '图片加载失败，请更换图片重试');
+    };
+    img.src = objectUrl;
     event.target.value = '';
+  };
+
+  const handleSetReferenceBgOpacity = (opacity: number) => {
+    setCanvasBackgroundImage((prev) => (prev ? { ...prev, opacity } : null));
+  };
+
+  const handleClearReferenceBgImage = () => {
+    setCanvasBackgroundImage(null);
   };
 
   // ==================== 几何预计算与空间网格避让 ====================
@@ -5798,11 +5862,7 @@ const Canvas: React.FC<CanvasProps> = ({
           width: '100%',
           height: '100%',
           '--metro-canvas-bg': effectiveCanvasBg,
-          backgroundColor: effectiveCanvasBg,
-          backgroundImage: !isAmapMode && !isLightCityMode && canvasBackgroundImage ? `url(${canvasBackgroundImage})` : undefined,
-          backgroundSize: !isAmapMode && !isLightCityMode && canvasBackgroundImage ? 'cover' : undefined,
-          backgroundPosition: !isAmapMode && !isLightCityMode && canvasBackgroundImage ? 'center' : undefined,
-          backgroundRepeat: !isAmapMode && !isLightCityMode && canvasBackgroundImage ? 'no-repeat' : undefined
+          backgroundColor: effectiveCanvasBg
         } as React.CSSProperties
       }
     >
@@ -6321,6 +6381,19 @@ const Canvas: React.FC<CanvasProps> = ({
                       identityWorldTransform: true
                     });
                   }}
+                />
+              )}
+              {!isAmapMode && canvasBackgroundImage && (
+                <KonvaImage
+                  name="reference-bg-image"
+                  image={canvasBackgroundImage.image}
+                  x={canvasBackgroundImage.x}
+                  y={canvasBackgroundImage.y}
+                  width={canvasBackgroundImage.width}
+                  height={canvasBackgroundImage.height}
+                  opacity={canvasBackgroundImage.opacity}
+                  listening={false}
+                  perfectDrawEnabled={false}
                 />
               )}
             </>
@@ -7214,7 +7287,8 @@ const Canvas: React.FC<CanvasProps> = ({
         mapSettings={mapSettings}
         stageSize={stageSize}
         canvasBackgroundColor={canvasBackgroundColor}
-        canvasBackgroundImage={canvasBackgroundImage}
+        hasReferenceBgImage={Boolean(canvasBackgroundImage)}
+        referenceBgOpacity={canvasBackgroundImage?.opacity ?? 0.8}
         canvasContextMenu={canvasContextMenu}
         sectionContextMenu={sectionContextMenu}
         stationContextMenu={stationContextMenu}
@@ -7230,7 +7304,8 @@ const Canvas: React.FC<CanvasProps> = ({
         onCloseAllFloatingMenus={closeAllFloatingMenus}
         onOpenCheatsheet={() => setOnboardingState({ open: true, view: 'cheatsheet' })}
         onSetCanvasColorModal={setCanvasColorModal}
-        onSetCanvasBackgroundImage={setCanvasBackgroundImage}
+        onSetReferenceBgOpacity={handleSetReferenceBgOpacity}
+        onClearReferenceBgImage={handleClearReferenceBgImage}
         onSetCanvasBackgroundColor={setCanvasBackgroundColor}
         onBeginInteraction={onBeginInteraction}
         onSelectLine={onSelectLine}

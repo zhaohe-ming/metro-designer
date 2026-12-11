@@ -53,7 +53,8 @@ export interface CanvasContextMenusProps {
   mapSettings: MapSettings;
   stageSize: { width: number; height: number };
   canvasBackgroundColor: string;
-  canvasBackgroundImage: string | null;
+  hasReferenceBgImage: boolean;
+  referenceBgOpacity: number;
   canvasContextMenu: CanvasContextMenuState;
   sectionContextMenu: SectionContextMenuState;
   stationContextMenu: StationContextMenuState;
@@ -69,7 +70,8 @@ export interface CanvasContextMenusProps {
   onCloseAllFloatingMenus: () => void;
   onOpenCheatsheet: () => void;
   onSetCanvasColorModal: (next: CanvasColorModalState) => void;
-  onSetCanvasBackgroundImage: (url: string | null) => void;
+  onSetReferenceBgOpacity: (opacity: number) => void;
+  onClearReferenceBgImage: () => void;
   onSetCanvasBackgroundColor: (color: string) => void;
   onBeginInteraction?: () => void;
   onSelectLine?: (lineId: string) => void;
@@ -115,7 +117,8 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   mapSettings,
   stageSize,
   canvasBackgroundColor,
-  canvasBackgroundImage,
+  hasReferenceBgImage,
+  referenceBgOpacity,
   canvasContextMenu,
   sectionContextMenu,
   stationContextMenu,
@@ -131,7 +134,8 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   onCloseAllFloatingMenus,
   onOpenCheatsheet,
   onSetCanvasColorModal,
-  onSetCanvasBackgroundImage,
+  onSetReferenceBgOpacity,
+  onClearReferenceBgImage,
   onSetCanvasBackgroundColor,
   onBeginInteraction,
   onSelectLine,
@@ -217,19 +221,37 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                 <PictureOutlined />
                 <span>导入参考底图</span>
               </button>
+              {hasReferenceBgImage ? (
+                <>
+                  <div style={{ padding: '4px 10px 2px', fontSize: 11, fontWeight: 600, opacity: 0.65 }}>
+                    {isEn ? 'Reference Opacity' : '参考底图透明度'}
+                  </div>
+                  <div className="metro-label-pos-row" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+                    {[0.3, 0.55, 0.8, 1].map((val) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={`metro-label-pos-chip${Math.abs(referenceBgOpacity - val) < 0.05 ? ' is-active' : ''}`}
+                        onClick={() => onSetReferenceBgOpacity(val)}
+                      >
+                        {Math.round(val * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
               <button
                 type="button"
                 className="metro-floating-menu__item"
-                disabled={!canvasBackgroundImage}
+                disabled={!hasReferenceBgImage}
                 onClick={() => {
-                  if (canvasBackgroundImage) URL.revokeObjectURL(canvasBackgroundImage);
-                  onSetCanvasBackgroundImage(null);
+                  onClearReferenceBgImage();
                   onCloseAllFloatingMenus();
-                  message.success?.('参考底图已清除');
+                  message.success?.(isEn ? 'Reference image cleared' : '参考底图已清除');
                 }}
               >
                 <DeleteOutlined />
-                <span>清除参考底图</span>
+                <span>{isEn ? 'Clear Reference Image' : '清除参考底图'}</span>
               </button>
               <div className="metro-floating-menu__divider" />
               <button
