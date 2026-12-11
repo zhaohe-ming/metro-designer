@@ -108,8 +108,17 @@ export interface FastNetworkStyle {
   lineBadgeStrokeWidth: number;
 }
 
+export interface FastTransferLink {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  label?: string;
+}
+
 export interface FastNetworkScene {
   segments: FastNetworkSegment[];
+  transferLinks?: FastTransferLink[];
   lineBadges: FastLineBadge[];
   stations: FastNetworkStation[];
   style: FastNetworkStyle;
@@ -284,6 +293,46 @@ export function drawFastNetworkToCanvas2D(
     stats.drawnSegments += 1;
   }
   flushLineBatch();
+
+  // ==================== Pass 1.5: Out-of-station transfer dashed connectors ====================
+  if (scene.transferLinks && scene.transferLinks.length > 0) {
+    const transferWidth = Math.max(2.2, baseLineWidth * 0.54);
+    const casingWidth = transferWidth + 3.2 * liveStrokeScale;
+    const dashOn = Math.max(4, 5.5 * liveStrokeScale);
+    const dashOff = Math.max(3.2, 4.5 * liveStrokeScale);
+    const transferStroke = isDark ? '#cbd5e1' : '#475569';
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < scene.transferLinks.length; i += 1) {
+      const link = scene.transferLinks[i];
+      const linkBounds: WorldBounds = {
+        minX: Math.min(link.x1, link.x2),
+        maxX: Math.max(link.x1, link.x2),
+        minY: Math.min(link.y1, link.y2),
+        maxY: Math.max(link.y1, link.y2)
+      };
+      if (!boundsIntersect(linkBounds, visibleBounds, segmentPad)) continue;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = surfaceColor;
+      ctx.globalAlpha = 0.88;
+      ctx.lineWidth = casingWidth;
+      ctx.beginPath();
+      ctx.moveTo(link.x1, link.y1);
+      ctx.lineTo(link.x2, link.y2);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = transferStroke;
+      ctx.lineWidth = transferWidth;
+      ctx.setLineDash([dashOn, dashOff]);
+      ctx.beginPath();
+      ctx.moveTo(link.x1, link.y1);
+      ctx.lineTo(link.x2, link.y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // ==================== Pass 2: Line name badges ====================
   if (scene.lineBadges.length > 0) {

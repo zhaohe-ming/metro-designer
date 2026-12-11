@@ -4,6 +4,7 @@ import { Dropdown, Tooltip } from 'antd';
 import { CloseOutlined, DownOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import { Line as LineType, Station } from '../../types';
 import MobileViewControls from '../MobileViewControls';
+import { LegendCardIcon } from './MapLegendCard';
 
 export interface CanvasHudOverlaysProps {
   language: 'zh-CN' | 'en-US';
@@ -18,6 +19,8 @@ export interface CanvasHudOverlaysProps {
   searchResults: Station[];
   searchInputRef: React.RefObject<HTMLInputElement>;
   stationToLines: Map<string, LineType[]>;
+  legendVisible?: boolean;
+  onToggleLegend?: () => void;
   hudLabels: {
     zoomOut: string;
     zoomIn: string;
@@ -26,6 +29,7 @@ export interface CanvasHudOverlaysProps {
     resetView: string;
     search: string;
     guide: string;
+    legend?: string;
   };
   onChangeSearchQuery: (q: string) => void;
   onSetSearchOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
@@ -51,6 +55,8 @@ const CanvasHudOverlays: React.FC<CanvasHudOverlaysProps> = ({
   searchResults,
   searchInputRef,
   stationToLines,
+  legendVisible,
+  onToggleLegend,
   hudLabels,
   onChangeSearchQuery,
   onSetSearchOpen,
@@ -193,6 +199,22 @@ const CanvasHudOverlays: React.FC<CanvasHudOverlaysProps> = ({
               <SearchOutlined style={{ fontSize: 12 }} />
             </button>
           </Tooltip>
+          {!readOnly && onToggleLegend && (
+            <Tooltip
+              title={hudLabels.legend || (isEn ? 'Toggle legend card' : '显示 / 隐藏图例卡片')}
+              placement="topRight"
+            >
+              <button
+                type="button"
+                className={`metro-canvas-hud__btn${legendVisible ? ' is-active' : ''}`}
+                onClick={onToggleLegend}
+                aria-label={hudLabels.legend || (isEn ? 'Toggle legend card' : '显示 / 隐藏图例卡片')}
+                aria-pressed={Boolean(legendVisible)}
+              >
+                <LegendCardIcon size={13} />
+              </button>
+            </Tooltip>
+          )}
           {!readOnly && (
             <Tooltip title={hudLabels.guide} placement="topRight">
               <button

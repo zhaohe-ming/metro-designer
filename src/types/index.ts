@@ -292,6 +292,40 @@ export interface VideoExportConfig {
   showLineLegend?: boolean;
 }
 
+export type MapLegendPosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+export type MapLegendLayout = 'auto' | 'compact' | 'expanded';
+
+export interface MapLegendSettings {
+  visible: boolean;
+  position: MapLegendPosition;
+  /** 可选自定义标题（留空时自动使用当前工程名或默认「线网图例」） */
+  title?: string;
+  /** 可选自定义副标题（留空时按 showStats 自动展示线路与站点统计） */
+  subtitle?: string;
+  showStats: boolean;
+  showSymbols: boolean;
+  layout: MapLegendLayout;
+  /** 导出高清 PNG / 矢量 SVG 时是否包含图例卡片 */
+  includeInExport: boolean;
+}
+
+export const DEFAULT_MAP_LEGEND_SETTINGS: MapLegendSettings = {
+  visible: false,
+  position: 'top-right',
+  showStats: true,
+  showSymbols: true,
+  layout: 'auto',
+  includeInExport: true
+};
+
+export interface TransferLink {
+  id: string;
+  fromStationId: string;
+  toStationId: string;
+  /** 可选换乘提示文字（如 "步行约 4 分钟" / "300m" / "出站换乘"） */
+  label?: string;
+}
+
 export interface MapSettings {
   mapStyle: MapStyle;
   canvasTheme: CanvasTheme;
@@ -306,6 +340,10 @@ export interface MapSettings {
   hideWaypoints?: boolean;
   // 是否锁定线路名胶囊位置禁止鼠标拖拽（默认 false，即在选择模式下可直接拖拽移动线路标签）
   lockLineNameLabels?: boolean;
+  // 自动生成图例卡片配置
+  legend?: MapLegendSettings;
+  // 站外换乘虚线连接列表（连接两座物理分离但可出站步行换乘的车站）
+  transferLinks?: TransferLink[];
   videoExport?: VideoExportConfig;
 }
 
@@ -513,10 +551,65 @@ export const normalizeVideoExportConfig = (raw: unknown): VideoExportConfig | un
   };
 };
 
+export const normalizeMapLegendSettings = (raw: unknown): MapLegendSettings | undefined => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Partial<MapLegendSettings>;
+  const position: MapLegendPosition =
+    src.position === 'bottom-left' ||
+    src.position === 'bottom-right' ||
+    src.position === 'top-left' ||
+    src.position === 'top-right'
+      ? src.position
+      : DEFAULT_MAP_LEGEND_SETTINGS.position;
+  const layout: MapLegendLayout =
+    src.layout === 'compact' || src.layout === 'expanded' ? src.layout : 'auto';
+  const title = typeof src.title === 'string' ? src.title.trim().slice(0, 40) : '';
+  const subtitle = typeof src.subtitle === 'string' ? src.subtitle.trim().slice(0, 64) : '';
+  return {
+    visible: src.visible === true,
+    position,
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    showStats: src.showStats !== false,
+    showSymbols: src.showSymbols !== false,
+    layout,
+    includeInExport: src.includeInExport !== false
+  };
+};
+
+export const normalizeTransferLinks = (raw: unknown): TransferLink[] => {
+  if (!Array.isArray(raw)) return [];
+  const usedIds = new Set<string>();
+  const usedPairs = new Set<string>();
+  const links: TransferLink[] = [];
+  raw.slice(0, 200).forEach((item: any, idx: number) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    const fromStationId = typeof item.fromStationId === 'string' ? item.fromStationId.trim().slice(0, 128) : '';
+    const toStationId = typeof item.toStationId === 'string' ? item.toStationId.trim().slice(0, 128) : '';
+    if (!fromStationId || !toStationId || fromStationId === toStationId) return;
+    const pairKey = fromStationId < toStationId ? `${fromStationId}::${toStationId}` : `${toStationId}::${fromStationId}`;
+    if (usedPairs.has(pairKey)) return;
+    usedPairs.add(pairKey);
+    let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : `tl_${idx + 1}`;
+    while (usedIds.has(id)) id += '_c';
+    usedIds.add(id);
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 24) : '';
+    links.push({
+      id,
+      fromStationId,
+      toStationId,
+      ...(label ? { label } : {})
+    });
+  });
+  return links;
+};
+
 export const normalizeMapSettings = (settings?: Partial<MapSettings> | null): MapSettings => {
   const dotLabelStyle = (settings?.dotLabelStyle || {}) as Partial<DotLabelStyle>;
   const baseMap = (settings?.baseMap || {}) as Partial<BaseMapSettings>;
   const amap = (baseMap.amap || {}) as Partial<AmapBaseMapSettings>;
+  const legend = normalizeMapLegendSettings(settings?.legend);
+  const transferLinks = normalizeTransferLinks(settings?.transferLinks);
   const cityStyle: CityStyle =
     settings?.cityStyle === 'beijing' ||
     settings?.cityStyle === 'shanghai' ||
@@ -568,6 +661,8 @@ export const normalizeMapSettings = (settings?: Partial<MapSettings> | null): Ma
     cornerRadius: normalizeNumber(settings?.cornerRadius, DEFAULT_MAP_SETTINGS.cornerRadius, 0, 40),
     hideWaypoints: settings?.hideWaypoints === true,
     ...(settings?.lockLineNameLabels === true ? { lockLineNameLabels: true } : {}),
+    ...(legend ? { legend } : {}),
+    ...(transferLinks.length > 0 ? { transferLinks } : {}),
     ...(settings?.videoExport ? { videoExport: normalizeVideoExportConfig(settings.videoExport) } : {})
   };
 };

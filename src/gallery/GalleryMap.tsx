@@ -13,10 +13,12 @@ const noop=()=>{};
 export default function GalleryMap({
   graph,
   id,
+  title,
   language = 'zh-CN'
 }: {
   graph: Graph;
   id: string;
+  title?: string;
   language?: 'zh-CN' | 'en-US';
 }) {
   const isEn = language === 'en-US';
@@ -80,7 +82,7 @@ export default function GalleryMap({
     : (isEn ? 'Expand map' : '放大地图');
   const routePlannerLabel = isEn ? 'Route planner' : '路线规划';
   return <div ref={root} className={`gallery-map${full?' gallery-map--full':''}`}>
-    <Canvas {...normalizedGraph} language={language} documentKey={`public-${id}`} readOnly currentLineId={null} fitOnMount
+    <Canvas {...normalizedGraph} mapName={title} language={language} documentKey={`public-${id}`} readOnly currentLineId={null} fitOnMount
       onAddStation={noop} onUpdateStation={noop} onAddStationToLine={noop} onRenameStation={noop}
       onDeleteSection={noop} onReorderStations={noop} onDeleteStation={noop} viewCommand={command}/>
     <div className="gallery-map-tools"><Tooltip title={fullscreenLabel}><Button aria-label={fullscreenLabel} icon={full?<FullscreenExitOutlined/>:<FullscreenOutlined/>} onClick={()=>setFull(!full)}/></Tooltip>

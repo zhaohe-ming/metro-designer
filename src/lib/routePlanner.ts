@@ -41,18 +41,31 @@ export interface RouteLeg {
   skippedStopCount?: number;
 }
 
+export interface RouteOutOfStationTransfer {
+  /** -1 表示起点站先步行至首段上车站；>= 0 表示第 afterLegIndex 段下车后出站步行换乘 */
+  afterLegIndex: number;
+  fromStationId: string;
+  toStationId: string;
+  linkId: string;
+  label?: string;
+  walkSec: number;
+}
+
 export interface RouteOption {
   id: string;
   tag: RoutePlanTag;
   legs: RouteLeg[];
+  /** 路径中涉及的站外换乘步行段 */
+  outOfStationTransfers?: RouteOutOfStationTransfer[];
   totalDurationSec: number;
   totalDistanceMeters: number;
   totalStops: number;
   transferCount: number;
   transferStationIds: string[];
-  /** 便于画布 O(1) 判断哪些区间/站点高亮 */
+  /** 便于画布 O(1) 判断哪些区间/站点/站外换乘虚线高亮 */
   sectionIdSet: Set<string>;
   stationIdSet: Set<string>;
+  transferLinkIdSet?: Set<string>;
   usesExpress: boolean;
   usesThroughService: boolean;
   /** 里程是否仅基于纯画布像素比例尺估算 */
@@ -158,6 +171,9 @@ interface GraphEdge {
   isExpress?: boolean;
   isThroughService?: boolean;
   skippedStopCount?: number;
+  /** 站外换乘虚线边载荷 */
+  transferLinkId?: string;
+  transferLabel?: string;
 }
 
 class MinHeap<T> {
@@ -624,6 +640,42 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     }
   }
 
+  // 2c. 融合站外换乘虚线连接（允许在物理分离的两座车站之间出站步行换乘）
+  const transferLinks = mapSettings?.transferLinks || [];
+  for (let i = 0; i < transferLinks.length; i += 1) {
+    const link = transferLinks[i];
+    const stA = stationById.get(link.fromStationId);
+    const stB = stationById.get(link.toStationId);
+    if (!stA || !stB || isJunctionStation(stA) || isJunctionStation(stB)) continue;
+    const hubA = `hub::${stA.id}`;
+    const hubB = `hub::${stB.id}`;
+    // 站外步行换乘附加时间约 3.5 分钟（210s），距离按 260m 估算，较站内换乘略高以优先保留站内直换
+    const walkMeters = 260;
+    const walkSec = 210;
+    addEdge(hubA, {
+      toState: hubB,
+      kind: 'transfer',
+      realSec: walkSec,
+      meters: walkMeters,
+      isTransfer: true,
+      fromStationId: stA.id,
+      toStationId: stB.id,
+      transferLinkId: link.id,
+      transferLabel: link.label
+    });
+    addEdge(hubB, {
+      toState: hubA,
+      kind: 'transfer',
+      realSec: walkSec,
+      meters: walkMeters,
+      isTransfer: true,
+      fromStationId: stB.id,
+      toStationId: stA.id,
+      transferLinkId: link.id,
+      transferLabel: link.label
+    });
+  }
+
   // 3. 运行 Dijkstra 求解单策略最优路径
   const startHub = `hub::${fromStationId}`;
   const endHub = `hub::${toStationId}`;
@@ -655,6 +707,9 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
           stepCost = edge.toState === endHub ? 0 : w.transferPenaltySec;
         } else if (edge.kind === 'board') {
           stepCost = edge.realSec * w.timeWeight;
+        } else if (edge.kind === 'transfer') {
+          // 站外换乘虚线：在常规换乘之外叠加出站步行代价（若起终点直接步行则轻微加罚避免无意义绕行）
+          stepCost = edge.realSec * w.timeWeight + edge.meters * w.distanceWeight + 120;
         } else {
           stepCost =
             edge.realSec * w.timeWeight +
@@ -684,8 +739,9 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     }
     pathEdges.reverse();
 
-    // 合并连续同线路（或同快车/直通交路）的 ride 边为 RouteLeg
+    // 合并连续同线路（或同快车/直通交路）的 ride 边为 RouteLeg，同时记录站外换乘步行段
     const legs: RouteLeg[] = [];
+    const outOfStationTransfers: RouteOutOfStationTransfer[] = [];
     let currentLeg: RouteLeg | null = null;
     let anyApprox = false;
 
@@ -714,6 +770,18 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     for (const edge of pathEdges) {
       if (edge.kind === 'alight' || edge.kind === 'board') {
         if (edge.kind === 'alight') flushLeg();
+        continue;
+      }
+      if (edge.kind === 'transfer' && edge.fromStationId && edge.toStationId && edge.transferLinkId) {
+        flushLeg();
+        outOfStationTransfers.push({
+          afterLegIndex: legs.length - 1,
+          fromStationId: edge.fromStationId,
+          toStationId: edge.toStationId,
+          linkId: edge.transferLinkId,
+          ...(edge.transferLabel ? { label: edge.transferLabel } : {}),
+          walkSec: edge.realSec
+        });
         continue;
       }
       if (edge.kind !== 'ride' || !edge.lineId || !edge.fromStationId || !edge.toStationId) continue;
@@ -797,6 +865,7 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     let totalStops = 0;
     const sectionIdSet = new Set<string>();
     const stationIdSet = new Set<string>();
+    const transferLinkIdSet = new Set<string>();
     let usesExpress = false;
     let usesThroughService = false;
 
@@ -817,10 +886,22 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       }
     });
 
+    outOfStationTransfers.forEach((walk) => {
+      totalDurationSec += walk.walkSec;
+      totalDistanceMeters += 260;
+      stationIdSet.add(walk.fromStationId);
+      stationIdSet.add(walk.toStationId);
+      transferLinkIdSet.add(walk.linkId);
+      if (walk.afterLegIndex >= 0 && !transferStationIds.includes(walk.fromStationId)) {
+        transferStationIds.push(walk.fromStationId);
+      }
+    });
+
     return {
       id: strategy,
       tag: strategy === 'fastest' ? 'fastest' : strategy === 'fewest_transfers' ? 'fewest_transfers' : 'shortest',
       legs,
+      ...(outOfStationTransfers.length > 0 ? { outOfStationTransfers } : {}),
       totalDurationSec: Math.max(60, Math.round(totalDurationSec)),
       totalDistanceMeters: Math.round(totalDistanceMeters),
       totalStops,
@@ -828,6 +909,7 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       transferStationIds,
       sectionIdSet,
       stationIdSet,
+      ...(transferLinkIdSet.size > 0 ? { transferLinkIdSet } : {}),
       usesExpress,
       usesThroughService,
       distanceIsApproximate: anyApprox

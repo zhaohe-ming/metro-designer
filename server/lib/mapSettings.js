@@ -180,10 +180,59 @@ function normalizeVideoExportConfig(raw) {
   };
 }
 
+function normalizeMapLegendSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const position = ['bottom-left', 'bottom-right', 'top-left', 'top-right'].includes(raw.position)
+    ? raw.position
+    : 'top-right';
+  const layout = ['compact', 'expanded'].includes(raw.layout) ? raw.layout : 'auto';
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 40) : '';
+  const subtitle = typeof raw.subtitle === 'string' ? raw.subtitle.trim().slice(0, 64) : '';
+  return {
+    visible: raw.visible === true,
+    position,
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    showStats: raw.showStats !== false,
+    showSymbols: raw.showSymbols !== false,
+    layout,
+    includeInExport: raw.includeInExport !== false
+  };
+}
+
+function normalizeTransferLinks(raw) {
+  if (!Array.isArray(raw)) return [];
+  const usedIds = new Set();
+  const usedPairs = new Set();
+  const links = [];
+  raw.slice(0, 200).forEach((item, idx) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    const fromStationId = typeof item.fromStationId === 'string' ? item.fromStationId.trim().slice(0, 128) : '';
+    const toStationId = typeof item.toStationId === 'string' ? item.toStationId.trim().slice(0, 128) : '';
+    if (!fromStationId || !toStationId || fromStationId === toStationId) return;
+    const pairKey = fromStationId < toStationId ? `${fromStationId}::${toStationId}` : `${toStationId}::${fromStationId}`;
+    if (usedPairs.has(pairKey)) return;
+    usedPairs.add(pairKey);
+    let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : `tl_${idx + 1}`;
+    while (usedIds.has(id)) id += '_c';
+    usedIds.add(id);
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 24) : '';
+    links.push({
+      id,
+      fromStationId,
+      toStationId,
+      ...(label ? { label } : {})
+    });
+  });
+  return links;
+}
+
 function normalizeMapSettings(settings) {
   const dotLabelStyle = settings && settings.dotLabelStyle ? settings.dotLabelStyle : {};
   const baseMap = settings && settings.baseMap ? settings.baseMap : {};
   const amap = baseMap && baseMap.amap ? baseMap.amap : {};
+  const legend = normalizeMapLegendSettings(settings && settings.legend);
+  const transferLinks = normalizeTransferLinks(settings && settings.transferLinks);
   return {
     mapStyle: 'dot-label',
     canvasTheme: settings && settings.canvasTheme === 'dark' ? 'dark' : 'light',
@@ -223,9 +272,17 @@ function normalizeMapSettings(settings) {
     cornerRadius: normalizeNumber(settings && settings.cornerRadius, DEFAULT_MAP_SETTINGS.cornerRadius, 0, 40),
     hideWaypoints: Boolean(settings && settings.hideWaypoints === true),
     ...(settings && settings.lockLineNameLabels === true ? { lockLineNameLabels: true } : {}),
+    ...(legend ? { legend } : {}),
+    ...(transferLinks.length > 0 ? { transferLinks } : {}),
     ...(settings && settings.videoExport ? { videoExport: normalizeVideoExportConfig(settings.videoExport) } : {})
   };
 }
 
 
-module.exports = { DEFAULT_MAP_SETTINGS, normalizeMapSettings, normalizeVideoExportConfig };
+module.exports = {
+  DEFAULT_MAP_SETTINGS,
+  normalizeMapLegendSettings,
+  normalizeTransferLinks,
+  normalizeMapSettings,
+  normalizeVideoExportConfig
+};

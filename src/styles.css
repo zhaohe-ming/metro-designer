@@ -12477,3 +12477,732 @@ body[data-interface-theme="dark"] .metro-station-item__badge {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* ========================================================================== */
+/* Auto-Generated Map Legend Card & Out-of-Station Transfer Connectors        */
+/* ========================================================================== */
+
+.metro-canvas-hud__btn.is-active {
+  background: rgba(37, 99, 235, 0.12);
+  color: #2563eb;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-canvas-hud__btn.is-active,
+.metro-canvas-surface.is-canvas-dark .metro-canvas-hud__btn.is-active {
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+}
+
+.metro-legend-card {
+  position: absolute;
+  z-index: 22;
+  min-width: 212px;
+  max-width: min(440px, calc(100% - 32px));
+  padding: 13px 15px;
+  border-radius: 15px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 12px 30px rgba(15, 23, 42, 0.1),
+    0 2px 6px rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  user-select: none;
+  transition: box-shadow 180ms ease, background-color 180ms ease, border-color 180ms ease;
+}
+
+.metro-legend-card.is-top-right {
+  top: 16px;
+  right: 16px;
+}
+
+.metro-legend-card.is-top-left {
+  top: 66px;
+  left: 16px;
+}
+
+.metro-legend-card.is-bottom-left {
+  bottom: 68px;
+  left: 16px;
+}
+
+.metro-legend-card.is-bottom-right {
+  bottom: 68px;
+  right: 16px;
+}
+
+/* Gallery 只读容器避让右上角工具组与底部说明 */
+.metro-legend-card.is-readonly.is-top-right {
+  top: 56px;
+  right: 14px;
+}
+
+.metro-legend-card.is-readonly.is-top-left {
+  top: 14px;
+  left: 14px;
+}
+
+.metro-legend-card.is-readonly.is-bottom-left {
+  bottom: 44px;
+  left: 14px;
+}
+
+.metro-legend-card.is-readonly.is-bottom-right {
+  bottom: 14px;
+  right: 14px;
+}
+
+.metro-legend-card.is-compact {
+  min-width: 176px;
+  max-width: min(296px, calc(100% - 24px));
+  padding: 10px 12px;
+  border-radius: 13px;
+}
+
+.metro-legend-card.is-compact.is-top-left,
+.metro-legend-card.is-compact.is-top-right {
+  top: 76px;
+}
+
+.metro-legend-card.is-compact.is-bottom-left,
+.metro-legend-card.is-compact.is-bottom-right {
+  bottom: 74px;
+}
+
+.metro-legend-card.is-collapsed {
+  min-width: 148px;
+  padding: 9px 12px;
+}
+
+.metro-legend-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.metro-legend-card__heading {
+  min-width: 0;
+  flex: 1;
+}
+
+.metro-legend-card__title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-legend-card__subtitle {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-legend-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-top: -2px;
+}
+
+.metro-legend-card__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.metro-legend-card__icon-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
+.metro-legend-card__icon-btn.is-active {
+  background: rgba(37, 99, 235, 0.12);
+  color: #2563eb;
+}
+
+.metro-legend-card__divider {
+  height: 1px;
+  margin: 9px 0;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.metro-legend-card__settings {
+  margin-top: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(248, 250, 252, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.metro-legend-card__settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metro-legend-card__settings-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.metro-legend-card__chip-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.metro-legend-card__chip {
+  height: 24px;
+  min-width: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.metro-legend-card__chip:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #2563eb;
+}
+
+.metro-legend-card__chip.is-active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.metro-legend-card__settings-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.metro-legend-card__input {
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.metro-legend-card__input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.14);
+}
+
+.metro-legend-card__toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.metro-legend-card__toggle {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.metro-legend-card__toggle.is-active {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.36);
+  color: #1d4ed8;
+}
+
+.metro-legend-card__empty {
+  font-size: 12px;
+  color: #94a3b8;
+  padding: 4px 0;
+}
+
+.metro-legend-card__lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 3px;
+  max-height: min(320px, 44vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.metro-legend-card__lines.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.metro-legend-card__lines.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.metro-legend-card__line-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #1e293b;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.metro-legend-card__lines.is-dense .metro-legend-card__line-item {
+  padding: 2.5px 6px;
+}
+
+.metro-legend-card__line-item:not(.is-static):hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.metro-legend-card__line-item.is-active {
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+}
+
+.metro-legend-card__line-item.is-static {
+  cursor: default;
+}
+
+.metro-legend-card__swatch {
+  flex-shrink: 0;
+  display: block;
+}
+
+.metro-legend-card__line-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-legend-card__line-count {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.metro-legend-card__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.metro-legend-card__symbols,
+.metro-legend-card__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.metro-legend-card__symbol-item,
+.metro-legend-card__badge-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+/* Dark canvas theme for Legend Card */
+.metro-legend-card.is-dark {
+  border-color: rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.88);
+  box-shadow:
+    inset 0 1px 0 rgba(226, 232, 240, 0.08),
+    0 14px 34px rgba(2, 6, 23, 0.45);
+  color: #f8fafc;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__title {
+  color: #f8fafc;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__subtitle,
+.metro-legend-card.is-dark .metro-legend-card__symbol-item,
+.metro-legend-card.is-dark .metro-legend-card__badge-item,
+.metro-legend-card.is-dark .metro-legend-card__icon-btn {
+  color: #94a3b8;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__icon-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: #f8fafc;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__icon-btn.is-active {
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__divider {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.metro-legend-card.is-dark .metro-legend-card__line-item {
+  color: #e2e8f0;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__line-item:not(.is-static):hover {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.metro-legend-card.is-dark .metro-legend-card__line-item.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__settings {
+  background: rgba(15, 23, 42, 0.82);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.metro-legend-card.is-dark .metro-legend-card__settings-label {
+  color: #cbd5e1;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__chip,
+.metro-legend-card.is-dark .metro-legend-card__toggle,
+.metro-legend-card.is-dark .metro-legend-card__input {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(100, 116, 139, 0.45);
+  color: #e2e8f0;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__chip.is-active {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.metro-legend-card.is-dark .metro-legend-card__toggle.is-active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+}
+
+/* 站外换乘虚线：创建目标选站引导条 */
+.metro-transfer-pick-banner {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 38;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  background: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  font-size: 13px;
+  font-weight: 500;
+  color: #0f172a;
+}
+
+.metro-transfer-pick-banner__dash {
+  width: 20px;
+  height: 0;
+  border-top: 2.5px dashed #2563eb;
+  flex-shrink: 0;
+}
+
+.metro-transfer-pick-banner__cancel {
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: rgba(15, 23, 42, 0.06);
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.metro-transfer-pick-banner__cancel:hover {
+  background: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-pick-banner,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-pick-banner {
+  background: rgba(15, 23, 42, 0.94);
+  border-color: rgba(96, 165, 250, 0.4);
+  color: #f1f5f9;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-pick-banner__cancel,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-pick-banner__cancel {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+/* 站外换乘虚线：点击编辑弹层 */
+.metro-transfer-popover {
+  position: absolute;
+  z-index: 1004;
+  width: 248px;
+  padding: 12px;
+  border-radius: 13px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.97);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.metro-transfer-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metro-transfer-popover__title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-transfer-popover__stations {
+  font-size: 12px;
+  color: #475569;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(241, 245, 249, 0.9);
+}
+
+.metro-transfer-popover__input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.metro-transfer-popover__input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.14);
+}
+
+.metro-transfer-popover__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.metro-transfer-popover__preset {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.metro-transfer-popover__preset:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  color: #2563eb;
+}
+
+.metro-transfer-popover__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.metro-transfer-popover__delete {
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 9px;
+  background: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.metro-transfer-popover__delete:hover {
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.metro-transfer-popover__save {
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 12px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.metro-transfer-popover__save:hover {
+  background: #1d4ed8;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-popover,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-popover {
+  background: rgba(15, 23, 42, 0.96);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #f8fafc;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-popover__title,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-popover__title {
+  color: #f8fafc;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-popover__stations,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-popover__stations {
+  background: rgba(30, 41, 59, 0.85);
+  color: #cbd5e1;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-popover__input,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-popover__input {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(100, 116, 139, 0.45);
+  color: #f8fafc;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-transfer-popover__preset,
+.metro-app-shell[data-interface-theme="dark"] .metro-transfer-popover__preset {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(100, 116, 139, 0.4);
+  color: #cbd5e1;
+}
+
+/* 站点右键菜单内已有站外换乘连接列表 */
+.metro-station-transfer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 8px 4px;
+}
+
+.metro-station-transfer-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.04);
+  font-size: 11.5px;
+  color: #334155;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-station-transfer-item {
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+}
+
+/* 路径规划结果：出站换乘步行提示胶囊 */
+.metro-route-transfer-walk {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px dashed rgba(37, 99, 235, 0.36);
+  background: rgba(37, 99, 235, 0.06);
+  font-size: 12px;
+  font-weight: 500;
+  color: #1e40af;
+}
+
+.metro-route-transfer-walk__badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-route-transfer-walk,
+body[data-interface-theme="dark"] .metro-route-transfer-walk {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.14);
+  color: #bfdbfe;
+}

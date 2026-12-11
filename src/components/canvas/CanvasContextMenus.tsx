@@ -11,6 +11,7 @@ import {
   EditOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
+  LinkOutlined,
   NodeIndexOutlined,
   PictureOutlined,
   PlusCircleOutlined,
@@ -26,8 +27,10 @@ import {
   Section,
   Station,
   StationLabelPosition,
+  TransferLink,
   Waypoint
 } from '../../types';
+import { LegendCardIcon } from './MapLegendCard';
 import { SectionParallelMeta } from '../../lib/offsetPath';
 import {
   CanvasColorModalState,
@@ -103,6 +106,12 @@ export interface CanvasContextMenusProps {
   onDeleteWaypoint: (sectionId: string, waypointIndex: number) => void;
   onSetRouteOrigin?: (stationId: string) => void;
   onSetRouteDestination?: (stationId: string) => void;
+  legendVisible?: boolean;
+  onToggleLegend?: () => void;
+  transferLinks?: TransferLink[];
+  onStartTransferLinkFrom?: (stationId: string) => void;
+  onEditTransferLink?: (linkId: string) => void;
+  onDeleteTransferLink?: (linkId: string) => void;
 }
 
 const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
@@ -156,7 +165,13 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   onSetArcEditorWaypoint,
   onDeleteWaypoint,
   onSetRouteOrigin,
-  onSetRouteDestination
+  onSetRouteDestination,
+  legendVisible,
+  onToggleLegend,
+  transferLinks,
+  onStartTransferLinkFrom,
+  onEditTransferLink,
+  onDeleteTransferLink
 }) => {
   return (
     <>
@@ -194,6 +209,27 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                 <QuestionCircleOutlined />
                 <span>手势与快捷键指南</span>
               </button>
+              {onToggleLegend ? (
+                <button
+                  type="button"
+                  className="metro-floating-menu__item"
+                  onClick={() => {
+                    onCloseAllFloatingMenus();
+                    onToggleLegend();
+                  }}
+                >
+                  <LegendCardIcon size={14} />
+                  <span>
+                    {legendVisible
+                      ? isEn
+                        ? 'Hide Legend Card'
+                        : '隐藏图例卡片'
+                      : isEn
+                        ? 'Show Legend Card'
+                        : '显示自动图例卡片'}
+                  </span>
+                </button>
+              ) : null}
               <div className="metro-floating-menu__divider" />
               <button
                 type="button"
@@ -740,6 +776,70 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                 <PlusCircleOutlined />
                 <span>站点详情与备注</span>
               </button>
+
+              {onStartTransferLinkFrom ? (
+                <>
+                  <button
+                    type="button"
+                    className="metro-floating-menu__item"
+                    onClick={() => {
+                      onCloseAllFloatingMenus();
+                      onStartTransferLinkFrom(st.id);
+                    }}
+                  >
+                    <LinkOutlined />
+                    <span>{isEn ? 'Link out-of-station transfer' : '连接站外换乘虚线'}</span>
+                  </button>
+                  {(() => {
+                    const stationTransfers = (transferLinks || []).filter(
+                      (l) => l.fromStationId === st.id || l.toStationId === st.id
+                    );
+                    if (stationTransfers.length === 0) return null;
+                    return (
+                      <div className="metro-station-transfer-list">
+                        {stationTransfers.map((link) => {
+                          const peerId = link.fromStationId === st.id ? link.toStationId : link.fromStationId;
+                          const peerName = stations.find((s) => s.id === peerId)?.name || peerId;
+                          return (
+                            <div key={link.id} className="metro-station-transfer-item">
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                ⇄ {peerName}
+                                {link.label ? ` (${link.label})` : ''}
+                              </span>
+                              <span style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
+                                {onEditTransferLink ? (
+                                  <button
+                                    type="button"
+                                    className="metro-floating-menu__mini-btn"
+                                    onClick={() => {
+                                      onCloseAllFloatingMenus();
+                                      onEditTransferLink(link.id);
+                                    }}
+                                  >
+                                    {isEn ? 'Edit' : '备注'}
+                                  </button>
+                                ) : null}
+                                {onDeleteTransferLink ? (
+                                  <button
+                                    type="button"
+                                    className="metro-floating-menu__mini-btn is-danger"
+                                    onClick={() => {
+                                      onDeleteTransferLink(link.id);
+                                      onCloseAllFloatingMenus();
+                                    }}
+                                  >
+                                    {isEn ? 'Del' : '删除'}
+                                  </button>
+                                ) : null}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </>
+              ) : null}
 
               {onSetRouteOrigin && onSetRouteDestination ? (
                 <>

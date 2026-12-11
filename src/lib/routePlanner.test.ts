@@ -1,4 +1,4 @@
-import { Line, Section, Station } from '../types';
+import { DEFAULT_MAP_SETTINGS, Line, Section, Station } from '../types';
 import { DEFAULT_PRO_SCALE_CONFIG, ProOpsDocument } from '../pro-ops/types';
 import { formatRouteDistance, formatRouteDuration, planTransitRoutes } from './routePlanner';
 
@@ -172,5 +172,59 @@ describe('routePlanner 起点到终点乘车路径规划引擎', () => {
     expect(formatRouteDuration(4200, true)).toBe('1h 10m');
     expect(formatRouteDistance(12400, false, false)).toBe('12.4 km');
     expect(formatRouteDistance(12400, true, false)).toBe('约 12.4 km');
+  });
+
+  it('支持通过站外换乘虚线连通物理分离的两条线路并记录步行换乘段', () => {
+    const lines = [
+      { id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['a1', 'a2'], sectionIds: ['s1'] },
+      { id: 'l2', name: '2号线', color: '#2563eb', stationIds: ['b1', 'b2'], sectionIds: ['s2'] }
+    ];
+    const stations = [
+      { id: 'a1', name: '西站', x: 0, y: 0 },
+      { id: 'a2', name: '上海火车站（1号线）', x: 160, y: 0 },
+      { id: 'b1', name: '上海火车站（3/4号线）', x: 200, y: 40 },
+      { id: 'b2', name: '东站', x: 360, y: 40 }
+    ];
+    const sections = [
+      { id: 's1', lineId: 'l1', startStationId: 'a1', endStationId: 'a2' },
+      { id: 's2', lineId: 'l2', startStationId: 'b1', endStationId: 'b2' }
+    ];
+
+    // 未连接站外换乘时不可达
+    const disconnected = planTransitRoutes({
+      lines,
+      stations,
+      sections,
+      fromStationId: 'a1',
+      toStationId: 'b2'
+    });
+    expect(disconnected.status).toBe('unreachable');
+
+    // 添加站外换乘虚线后成功规划并携带出站换乘段
+    const connected = planTransitRoutes({
+      lines,
+      stations,
+      sections,
+      mapSettings: {
+        ...DEFAULT_MAP_SETTINGS,
+        transferLinks: [{ id: 'tl_sh', fromStationId: 'a2', toStationId: 'b1', label: '出站步行 4 分钟' }]
+      },
+      fromStationId: 'a1',
+      toStationId: 'b2'
+    });
+    expect(connected.status).toBe('ok');
+    expect(connected.options).toHaveLength(1);
+    const opt = connected.options[0];
+    expect(opt.legs).toHaveLength(2);
+    expect(opt.transferCount).toBe(1);
+    expect(opt.outOfStationTransfers).toHaveLength(1);
+    expect(opt.outOfStationTransfers![0]).toMatchObject({
+      afterLegIndex: 0,
+      fromStationId: 'a2',
+      toStationId: 'b1',
+      linkId: 'tl_sh',
+      label: '出站步行 4 分钟'
+    });
+    expect(opt.transferLinkIdSet?.has('tl_sh')).toBe(true);
   });
 });

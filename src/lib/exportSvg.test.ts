@@ -103,4 +103,65 @@ describe('buildMetroSvg', () => {
     expect(mtrSvg).toContain('fill="#1f2937"');
     expect(mtrSvg).toContain('fill="#e11d48"');
   });
+
+  it('exports out-of-station transfer dashed links and auto-generated legend card when enabled', () => {
+    const svg = buildMetroSvg({
+      lines: [
+        { id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['a', 'b'], sectionIds: ['s1'] },
+        { id: 'l2', name: '3号线', color: '#f59e0b', stationIds: ['c', 'd'], sectionIds: ['s2'] }
+      ],
+      stations: [
+        { id: 'a', name: '西门', x: 0, y: 0 },
+        { id: 'b', name: '北站A', x: 140, y: 0 },
+        { id: 'c', name: '北站B', x: 185, y: 36 },
+        { id: 'd', name: '东门', x: 320, y: 36 }
+      ],
+      sections: [
+        { id: 's1', lineId: 'l1', startStationId: 'a', endStationId: 'b' },
+        { id: 's2', lineId: 'l2', startStationId: 'c', endStationId: 'd' }
+      ],
+      mapName: '测试城市地铁',
+      mapSettings: {
+        ...DEFAULT_MAP_SETTINGS,
+        transferLinks: [{ id: 'tl_1', fromStationId: 'b', toStationId: 'c', label: '出站换乘' }],
+        legend: {
+          visible: true,
+          position: 'top-right',
+          showStats: true,
+          showSymbols: true,
+          layout: 'auto',
+          includeInExport: true
+        }
+      }
+    });
+
+    expect(svg).toContain('data-transfer-link="tl_1"');
+    expect(svg).toContain('stroke-dasharray="5.5 4.5"');
+    expect(svg).toContain('出站换乘');
+    expect(svg).toContain('id="transitcanvas-legend"');
+    expect(svg).toContain('测试城市地铁');
+    expect(svg).toContain('站外换乘');
+
+    // 当 includeInExport 为 false 时，导出 SVG 不含图例节点但仍保留站外换乘虚线
+    const svgWithoutLegend = buildMetroSvg({
+      lines: [{ id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['a', 'b'], sectionIds: ['s1'] }],
+      stations: [
+        { id: 'a', name: '西门', x: 0, y: 0 },
+        { id: 'b', name: '北站A', x: 140, y: 0 }
+      ],
+      sections: [{ id: 's1', lineId: 'l1', startStationId: 'a', endStationId: 'b' }],
+      mapSettings: {
+        ...DEFAULT_MAP_SETTINGS,
+        legend: {
+          visible: true,
+          position: 'top-right',
+          showStats: true,
+          showSymbols: true,
+          layout: 'auto',
+          includeInExport: false
+        }
+      }
+    });
+    expect(svgWithoutLegend).not.toContain('id="transitcanvas-legend"');
+  });
 });

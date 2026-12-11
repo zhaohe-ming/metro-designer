@@ -147,4 +147,49 @@ describe('normalizeMapSettings', () => {
     expect(normalizeMapSettings({ labelDensity: 'nonsense' as any }).labelDensity).toBe('paper');
     expect(normalizeMapSettings({ labelDensity: 'key' }).labelDensity).toBe('key');
   });
+
+  it('前后端对图例卡片与站外换乘虚线配置归一化完全一致，并自动去重非法连接', () => {
+    const backend = require('../../server/lib/mapSettings');
+    const fixtures = [
+      {
+        legend: {
+          visible: true,
+          position: 'bottom-right',
+          title: '  城市线网图例  ',
+          subtitle: '2026 规划版',
+          showStats: true,
+          showSymbols: false,
+          layout: 'compact',
+          includeInExport: false
+        },
+        transferLinks: [
+          { id: 'tl_a', fromStationId: 's1', toStationId: 's2', label: '  步行 4 分钟  ' },
+          { id: 'tl_dup_rev', fromStationId: 's2', toStationId: 's1', label: '重复反向' },
+          { id: 'tl_self', fromStationId: 's1', toStationId: 's1' },
+          { id: 'tl_bad', fromStationId: '', toStationId: 's3' }
+        ]
+      },
+      {
+        legend: { visible: false, position: 'invalid' as any, layout: 'bad' as any },
+        transferLinks: []
+      }
+    ];
+    fixtures.forEach((settings) => {
+      expect(backend.normalizeMapSettings(settings)).toEqual(normalizeMapSettings(settings as any));
+    });
+    const out = normalizeMapSettings(fixtures[0] as any);
+    expect(out.legend).toEqual({
+      visible: true,
+      position: 'bottom-right',
+      title: '城市线网图例',
+      subtitle: '2026 规划版',
+      showStats: true,
+      showSymbols: false,
+      layout: 'compact',
+      includeInExport: false
+    });
+    expect(out.transferLinks).toEqual([
+      { id: 'tl_a', fromStationId: 's1', toStationId: 's2', label: '步行 4 分钟' }
+    ]);
+  });
 });

@@ -16,6 +16,7 @@ import { deriveLineTopology } from './graphOps';
 import { getLightCityPalette } from './lightCityCanvas';
 import { buildLightCitySvgLayer } from './lightCitySvg';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from './canvasTheme';
+import { buildMapLegendSvg, computeMapLegendModel } from './mapLegend';
 import { buildStationBadgesSvg, computeStationLabelMetrics } from './stationBadges';
 
 function escapeXml(raw: string): string {
@@ -77,6 +78,8 @@ export function buildMetroSvg(params: {
   sections: Section[];
   mapSettings: MapSettings;
   backgroundColor?: string;
+  mapName?: string;
+  language?: 'zh-CN' | 'en-US';
 }): string {
   const { lines, stations, sections, mapSettings } = params;
   const isDark = mapSettings.canvasTheme === 'dark';
@@ -459,7 +462,58 @@ export function buildMetroSvg(params: {
     });
   }
 
+  // 站外换乘虚线连接（位于线路轨道之上、站点圆点之下，便于站标干净封口）
+  const transferSvgElements: string[] = [];
+  const rawTransferLinks = mapSettings.transferLinks || [];
+  if (rawTransferLinks.length > 0) {
+    const transferStroke = isDark ? '#cbd5e1' : '#475569';
+    const transferW = Math.max(2.3, stylePreset.lineWidth * 0.56);
+    const casingW = transferW + 3.4;
+    rawTransferLinks.forEach((link) => {
+      const stA = stationById.get(link.fromStationId);
+      const stB = stationById.get(link.toStationId);
+      if (!stA || !stB || isJunctionStation(stA) || isJunctionStation(stB)) return;
+      const nA = (stationLineCounts[stA.id] || 0) <= 1 ? parallelLayout.stationTrackNudges.get(stA.id) : undefined;
+      const nB = (stationLineCounts[stB.id] || 0) <= 1 ? parallelLayout.stationTrackNudges.get(stB.id) : undefined;
+      const x1 = stA.x + (nA ? nA.dx : 0);
+      const y1 = stA.y + (nA ? nA.dy : 0);
+      const x2 = stB.x + (nB ? nB.dx : 0);
+      const y2 = stB.y + (nB ? nB.dy : 0);
+      transferSvgElements.push(
+        `  <g data-transfer-link="${escapeXml(link.id)}">`,
+        `    <line x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${escapeXml(bg)}" stroke-width="${fmt(casingW)}" stroke-linecap="round" opacity="0.9" />`,
+        `    <line x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${transferStroke}" stroke-width="${fmt(transferW)}" stroke-linecap="round" stroke-dasharray="5.5 4.5" />`
+      );
+      if (link.label) {
+        const midX = (x1 + x2) / 2;
+        const midY = (y1 + y2) / 2;
+        const lf = 10.5;
+        const pw = Math.ceil(estimateTextWidth(link.label, lf) + 12);
+        const ph = Math.ceil(lf + 7);
+        transferSvgElements.push(
+          `    <rect x="${fmt(midX - pw / 2)}" y="${fmt(midY - ph / 2)}" width="${fmt(pw)}" height="${fmt(ph)}" rx="${fmt(ph / 2)}" fill="${isDark ? '#0f172a' : '#ffffff'}" fill-opacity="0.94" stroke="${isDark ? '#64748b' : '#94a3b8'}" stroke-width="1" stroke-dasharray="3 2" />`,
+          `    <text x="${fmt(midX)}" y="${fmt(midY + lf * 0.34)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(lf)}" font-weight="600" fill="${isDark ? '#e2e8f0' : '#334155'}">${escapeXml(link.label)}</text>`
+        );
+      }
+      transferSvgElements.push(`  </g>`);
+    });
+  }
+
   const lightCitySvg = isLightCity ? buildLightCitySvgLayer(mapSettings.baseMap.lightCity, isDark) : '';
+  const legendSvg =
+    mapSettings.legend?.visible && mapSettings.legend.includeInExport !== false
+      ? buildMapLegendSvg(
+          computeMapLegendModel({
+            lines,
+            stations,
+            mapSettings,
+            mapName: params.mapName,
+            language: params.language
+          }),
+          mapSettings,
+          { viewX, viewY, viewW, viewH }
+        )
+      : '';
 
   return [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -467,9 +521,11 @@ export function buildMetroSvg(params: {
     `  <rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="${escapeXml(bg)}" />`,
     ...(lightCitySvg ? [`  ${lightCitySvg}`] : []),
     ...lineSvgElements,
+    ...transferSvgElements,
     ...pillSvgElements,
     ...stationSvgElements,
     ...labelSvgElements,
+    ...(legendSvg ? [legendSvg] : []),
     `</svg>`
   ].join('\n');
 }

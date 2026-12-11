@@ -2,6 +2,7 @@ import {
   AMAP_REFERENCE_ZOOM,
   computeAmapVisualScales,
   computePlainVisualScales,
+  estimateSingleLineTextWidth,
   liveElementScaleRatio,
   plainCanvasChannelScale
 } from '../lib/canvasZoom';
@@ -17,7 +18,8 @@ import {
   FastLineBadge,
   FastNetworkScene,
   FastNetworkSegment,
-  FastNetworkStation
+  FastNetworkStation,
+  FastTransferLink
 } from '../lib/canvasFastDraw';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import Konva from 'konva';
@@ -43,10 +45,12 @@ import {
   LightCityRoadKind,
   LightCitySettings,
   LightCityZoneKind,
+  MapLegendSettings,
   MapSettings,
   Station,
   Line as LineType,
   Section,
+  TransferLink,
   Waypoint,
   LINE_COLORS,
   isJunctionStation,
@@ -144,7 +148,9 @@ import CanvasHudOverlays from './canvas/CanvasHudOverlays';
 import CanvasTerrainLayer from './canvas/CanvasTerrainLayer';
 import CanvasSelectionModals from './canvas/CanvasSelectionModals';
 import CanvasContextMenus from './canvas/CanvasContextMenus';
+import MapLegendCard from './canvas/MapLegendCard';
 import RoutePlannerPanel, { RoutePickTarget } from './canvas/RoutePlannerPanel';
+import { resolveEffectiveLegendSettings } from '../lib/mapLegend';
 import { planTransitRoutes, RouteOption } from '../lib/routePlanner';
 import type { ProOpsDocument } from '../pro-ops/types';
 
@@ -186,6 +192,7 @@ interface CanvasProps {
   sections: Section[];
   stations: Station[];
   mapSettings: MapSettings;
+  mapName?: string;
   proOps?: ProOpsDocument | null;
   documentKey?: string;
   isDocumentLoading?: boolean;
@@ -237,6 +244,7 @@ const Canvas: React.FC<CanvasProps> = ({
   sections,
   stations,
   mapSettings,
+  mapName,
   proOps,
   documentKey = 'draft',
   isDocumentLoading = false,
@@ -386,6 +394,15 @@ const Canvas: React.FC<CanvasProps> = ({
   const [routeToStationId, setRouteToStationId] = useState<string | null>(null);
   const [routePickTarget, setRoutePickTarget] = useState<RoutePickTarget>(null);
   const [selectedRouteOptionIndex, setSelectedRouteOptionIndex] = useState(0);
+  const [pendingTransferFromId, setPendingTransferFromId] = useState<string | null>(null);
+  const [transferHoverWorld, setTransferHoverWorld] = useState<{ x: number; y: number } | null>(null);
+  const [hoveredTransferLinkId, setHoveredTransferLinkId] = useState<string | null>(null);
+  const [editingTransferLink, setEditingTransferLink] = useState<{
+    linkId: string;
+    x: number;
+    y: number;
+    label: string;
+  } | null>(null);
   const [onboardingState, setOnboardingState] = useState<{ open: boolean; view: 'tour' | 'cheatsheet' }>({
     open: false,
     view: 'tour'
@@ -980,7 +997,120 @@ const Canvas: React.FC<CanvasProps> = ({
     setStationContextMenu({ visible: false, x: 0, y: 0, station: null });
     setSectionContextMenu((prev) => ({ ...prev, visible: false, waypointOnly: false }));
     setCanvasContextMenu((prev) => ({ ...prev, visible: false }));
+    setEditingTransferLink(null);
   }, []);
+
+  const handleUpdateLegend = useCallback(
+    (patch: Partial<MapLegendSettings>, recordHistory = true) => {
+      if (readOnly || !onMapSettingsChange) return;
+      if (recordHistory) onBeginInteraction?.();
+      const current = resolveEffectiveLegendSettings(mapSettings.legend);
+      const nextLegend: MapLegendSettings = { ...current, ...patch };
+      onMapSettingsChange(
+        normalizeMapSettings({
+          ...mapSettings,
+          legend: nextLegend
+        })
+      );
+    },
+    [readOnly, onMapSettingsChange, onBeginInteraction, mapSettings]
+  );
+
+  const handleToggleLegend = useCallback(() => {
+    const current = resolveEffectiveLegendSettings(mapSettings.legend);
+    handleUpdateLegend({ visible: !current.visible }, true);
+  }, [mapSettings.legend, handleUpdateLegend]);
+
+  const handleDeleteTransferLink = useCallback(
+    (linkId: string) => {
+      if (readOnly || !onMapSettingsChange) return;
+      const existing = mapSettings.transferLinks || [];
+      const nextLinks = existing.filter((l) => l.id !== linkId);
+      if (nextLinks.length === existing.length) return;
+      onBeginInteraction?.();
+      onMapSettingsChange(
+        normalizeMapSettings({
+          ...mapSettings,
+          transferLinks: nextLinks
+        })
+      );
+      setEditingTransferLink((prev) => (prev?.linkId === linkId ? null : prev));
+      message.success?.(isEn ? 'Out-of-station transfer link removed' : '已删除站外换乘虚线');
+    },
+    [readOnly, onMapSettingsChange, onBeginInteraction, mapSettings, isEn]
+  );
+
+  const handleUpdateTransferLinkLabel = useCallback(
+    (linkId: string, rawLabel: string) => {
+      if (readOnly || !onMapSettingsChange) return;
+      const trimmed = rawLabel.trim().slice(0, 24);
+      const existing = mapSettings.transferLinks || [];
+      let changed = false;
+      const nextLinks = existing.map((l) => {
+        if (l.id !== linkId) return l;
+        if ((l.label || '') === trimmed) return l;
+        changed = true;
+        const copy: TransferLink = { id: l.id, fromStationId: l.fromStationId, toStationId: l.toStationId };
+        if (trimmed) copy.label = trimmed;
+        return copy;
+      });
+      if (!changed) {
+        setEditingTransferLink(null);
+        return;
+      }
+      onBeginInteraction?.();
+      onMapSettingsChange(
+        normalizeMapSettings({
+          ...mapSettings,
+          transferLinks: nextLinks
+        })
+      );
+      setEditingTransferLink(null);
+      message.success?.(isEn ? 'Transfer note saved' : '站外换乘备注已保存');
+    },
+    [readOnly, onMapSettingsChange, onBeginInteraction, mapSettings, isEn]
+  );
+
+  const handleCreateTransferLink = useCallback(
+    (fromStationId: string, toStationId: string) => {
+      if (readOnly || !onMapSettingsChange || fromStationId === toStationId) return;
+      const stA = stationById.get(fromStationId);
+      const stB = stationById.get(toStationId);
+      if (!stA || !stB || isJunctionStation(stA) || isJunctionStation(stB)) return;
+      const existing = mapSettings.transferLinks || [];
+      const dup = existing.find(
+        (l) =>
+          (l.fromStationId === fromStationId && l.toStationId === toStationId) ||
+          (l.fromStationId === toStationId && l.toStationId === fromStationId)
+      );
+      if (dup) {
+        message.info?.(
+          isEn
+            ? `Transfer link between ${stA.name} and ${stB.name} already exists`
+            : `「${stA.name}」与「${stB.name}」之间已有站外换乘虚线`
+        );
+        return;
+      }
+      onBeginInteraction?.();
+      const nextLink: TransferLink = {
+        id: `tl_${createId()}`,
+        fromStationId,
+        toStationId
+      };
+      onMapSettingsChange(
+        normalizeMapSettings({
+          ...mapSettings,
+          transferLinks: [...existing, nextLink]
+        })
+      );
+      message.success?.(
+        isEn
+          ? `Linked out-of-station transfer: ${stA.name} ⇄ ${stB.name}`
+          : `已建立「${stA.name} ⇄ ${stB.name}」站外换乘虚线（点击虚线可添加备注）`
+      );
+    },
+    [readOnly, onMapSettingsChange, onBeginInteraction, mapSettings, stationById, isEn]
+  );
 
   const getSectionWaypoints = useCallback(
     (sectionId: string): Waypoint[] => sectionById.get(sectionId)?.waypoints || [],
@@ -1068,6 +1198,15 @@ const Canvas: React.FC<CanvasProps> = ({
       }
 
       if (e.key === 'Escape') {
+        if (pendingTransferFromId) {
+          setPendingTransferFromId(null);
+          setTransferHoverWorld(null);
+          return;
+        }
+        if (editingTransferLink) {
+          setEditingTransferLink(null);
+          return;
+        }
         if (routePickTarget) {
           setRoutePickTarget(null);
           return;
@@ -1240,6 +1379,8 @@ const Canvas: React.FC<CanvasProps> = ({
     readOnly,
     routePickTarget,
     routePlannerOpen,
+    pendingTransferFromId,
+    editingTransferLink,
     searchOpen,
     selectedStationIds.size,
     selectedTerrainFeatureId,
@@ -1744,10 +1885,14 @@ const Canvas: React.FC<CanvasProps> = ({
     mainNetworkGroupRef.current?.visible?.(true);
     const layer = mainNetworkLayerRef.current;
     if (layer) {
-      layer.listening(canvasSceneReady && (readOnly || Boolean(routePickTarget) || activeTool !== 'pan') && !isSpaceHeld);
+      layer.listening(
+        canvasSceneReady &&
+          (readOnly || Boolean(routePickTarget) || Boolean(pendingTransferFromId) || activeTool !== 'pan') &&
+          !isSpaceHeld
+      );
       layer.batchDraw?.();
     }
-  }, [canvasSceneReady, readOnly, routePickTarget, activeTool, isSpaceHeld]);
+  }, [canvasSceneReady, readOnly, routePickTarget, pendingTransferFromId, activeTool, isSpaceHeld]);
 
   useLayoutEffect(() => {
     committedViewportRef.current = { x: position.x, y: position.y, scale };
@@ -3218,6 +3363,10 @@ const Canvas: React.FC<CanvasProps> = ({
       return;
     }
 
+    if (pendingTransferFromId && !readOnly) {
+      setTransferHoverWorld(getPointerWorldPosition(stage, pointer));
+    }
+
     // 选择模式按住区间线条拖出 360° 途经点（全程命令式 60fps 零全树重渲，松手才提交）
     if (pendingSectionDragRef.current && activeTool === 'select' && !readOnly) {
       const pending = pendingSectionDragRef.current;
@@ -3717,6 +3866,9 @@ const Canvas: React.FC<CanvasProps> = ({
     setRouteToStationId(null);
     setRoutePickTarget(null);
     setSelectedRouteOptionIndex(0);
+    setPendingTransferFromId(null);
+    setTransferHoverWorld(null);
+    setEditingTransferLink(null);
   }, [documentKey]);
 
   // 站点被删或转为分岔点时自动清理无效起终点
@@ -3839,6 +3991,17 @@ const Canvas: React.FC<CanvasProps> = ({
   // ==================== 站点点击 / 双击 / 右键 / 背景设置 ====================
 
   const handleStationClick = (station: Station, e?: any) => {
+    if (pendingTransferFromId && !readOnly && !isJunctionStation(station)) {
+      e?.evt?.preventDefault?.();
+      if (station.id === pendingTransferFromId) {
+        message.info?.(isEn ? 'Select a different station to link' : '请选择另一座不同的车站建立站外换乘');
+        return;
+      }
+      handleCreateTransferLink(pendingTransferFromId, station.id);
+      setPendingTransferFromId(null);
+      setTransferHoverWorld(null);
+      return;
+    }
     if (routePickTarget && !isJunctionStation(station)) {
       e?.evt?.preventDefault?.();
       if (routePickTarget === 'from') {
@@ -3919,6 +4082,18 @@ const Canvas: React.FC<CanvasProps> = ({
   };
 
   const handleStationTap = (station: Station, e: any) => {
+    if (pendingTransferFromId && !readOnly && !isJunctionStation(station)) {
+      if (touchTapAllowedRef.current) {
+        if (station.id === pendingTransferFromId) {
+          message.info?.(isEn ? 'Select a different station to link' : '请选择另一座不同的车站建立站外换乘');
+          return;
+        }
+        handleCreateTransferLink(pendingTransferFromId, station.id);
+        setPendingTransferFromId(null);
+        setTransferHoverWorld(null);
+      }
+      return;
+    }
     if (routePickTarget && !isJunctionStation(station)) {
       if (touchTapAllowedRef.current) {
         if (routePickTarget === 'from') handleSetRouteOrigin(station.id);
@@ -4804,8 +4979,29 @@ const Canvas: React.FC<CanvasProps> = ({
       });
     }
 
+    const fastTransferLinks: FastTransferLink[] = [];
+    const rawTransfers = mapSettings.transferLinks || [];
+    for (let i = 0; i < rawTransfers.length; i += 1) {
+      const link = rawTransfers[i];
+      const stA = stationById.get(link.fromStationId);
+      const stB = stationById.get(link.toStationId);
+      if (!stA || !stB || isJunctionStation(stA) || isJunctionStation(stB)) continue;
+      const pA = stationDisplayPoints[stA.id] || { x: stA.x, y: stA.y };
+      const pB = stationDisplayPoints[stB.id] || { x: stB.x, y: stB.y };
+      const nA = (stationLineCounts[stA.id] || 0) <= 1 ? stationTrackNudges.get(stA.id) : undefined;
+      const nB = (stationLineCounts[stB.id] || 0) <= 1 ? stationTrackNudges.get(stB.id) : undefined;
+      fastTransferLinks.push({
+        x1: pA.x + (nA ? nA.dx : 0),
+        y1: pA.y + (nA ? nA.dy : 0),
+        x2: pB.x + (nB ? nB.dx : 0),
+        y2: pB.y + (nB ? nB.dy : 0),
+        ...(link.label ? { label: link.label } : {})
+      });
+    }
+
     return {
       segments: fastSegments,
+      transferLinks: fastTransferLinks,
       lineBadges: fastLineBadges,
       stations: fastStations,
       style: {
@@ -4863,6 +5059,7 @@ const Canvas: React.FC<CanvasProps> = ({
     mergeTargetStationId,
     highlightedStationId,
     mapSettings.hideWaypoints,
+    mapSettings.transferLinks,
     mapSettings.dotLabelStyle.fontWeight,
     stationToLines,
     stationLineCounts,
@@ -4906,7 +5103,7 @@ const Canvas: React.FC<CanvasProps> = ({
   canDragLineBadgesRef.current = canDragLineBadges;
 
   useLayoutEffect(() => {
-    const allowNodeHits = readOnly || Boolean(routePickTarget) || activeTool !== 'pan';
+    const allowNodeHits = readOnly || Boolean(routePickTarget) || Boolean(pendingTransferFromId) || activeTool !== 'pan';
     const canListenLayer = canvasSceneReady && !isMapInteracting && allowNodeHits && !isSpaceHeld;
     const canListenGroup = !terrainEditMode && !isMapInteracting && allowNodeHits && !isSpaceHeld;
     if (!interactionSnapshotActiveRef.current) {
@@ -4929,6 +5126,7 @@ const Canvas: React.FC<CanvasProps> = ({
     terrainEditMode,
     readOnly,
     routePickTarget,
+    pendingTransferFromId,
     activeTool,
     isSpaceHeld,
     canDragEditableNodes,
@@ -5836,17 +6034,176 @@ const Canvas: React.FC<CanvasProps> = ({
   const drawSnapStation = drawSnapStationId ? stationById.get(drawSnapStationId) || null : null;
 
   const activeCanvasCursor =
-    isSpaceHeld || activeTool === 'pan'
-      ? isDragging
-        ? 'grabbing'
-        : 'grab'
-      : terrainEditMode
-        ? terrainTool === 'select'
-          ? 'default'
-          : 'crosshair'
-        : activeTool === 'draw'
-          ? 'crosshair'
-          : 'default';
+    pendingTransferFromId || routePickTarget
+      ? 'crosshair'
+      : hoveredTransferLinkId && !readOnly
+        ? 'pointer'
+        : isSpaceHeld || activeTool === 'pan'
+          ? isDragging
+            ? 'grabbing'
+            : 'grab'
+          : terrainEditMode
+            ? terrainTool === 'select'
+              ? 'default'
+              : 'crosshair'
+            : activeTool === 'draw'
+              ? 'crosshair'
+              : 'default';
+
+  const openTransferLinkEditor = useCallback(
+    (linkId: string) => {
+      const link = (mapSettings.transferLinks || []).find((l) => l.id === linkId);
+      if (!link) return;
+      const stA = stationById.get(link.fromStationId);
+      const stB = stationById.get(link.toStationId);
+      if (!stA || !stB) return;
+      const pA = stationDisplayPoints[stA.id] || { x: stA.x, y: stA.y };
+      const pB = stationDisplayPoints[stB.id] || { x: stB.x, y: stB.y };
+      const midScreen = worldToScreenPoint({ x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 });
+      setEditingTransferLink({
+        linkId: link.id,
+        x: midScreen.x,
+        y: midScreen.y,
+        label: link.label || ''
+      });
+    },
+    [mapSettings.transferLinks, stationById, stationDisplayPoints, worldToScreenPoint]
+  );
+
+  const renderedTransferLinks = useMemo(() => {
+    const rawLinks = mapSettings.transferLinks || [];
+    if (rawLinks.length === 0) return null;
+    const transferWidth = Math.max(2.3, scaledLineWidth * 0.56);
+    const casingWidth = transferWidth + 3.4 * strokeScale;
+    const dashArr = [5.5 * strokeScale, 4.5 * strokeScale];
+    const hitStroke = Math.max(16, 16 / Math.max(0.35, viewportScaleForHit));
+    const defaultStroke = isDarkCanvas ? '#cbd5e1' : '#475569';
+    const labelFontSize = Math.max(9.5, 10.5 * labelScale);
+
+    return rawLinks.map((link) => {
+      const stA = stationById.get(link.fromStationId);
+      const stB = stationById.get(link.toStationId);
+      if (!stA || !stB || isJunctionStation(stA) || isJunctionStation(stB)) return null;
+      const pA = stationDisplayPoints[stA.id] || { x: stA.x, y: stA.y };
+      const pB = stationDisplayPoints[stB.id] || { x: stB.x, y: stB.y };
+      const nA = (stationLineCounts[stA.id] || 0) <= 1 ? stationTrackNudges.get(stA.id) : undefined;
+      const nB = (stationLineCounts[stB.id] || 0) <= 1 ? stationTrackNudges.get(stB.id) : undefined;
+      const x1 = pA.x + (nA ? nA.dx : 0);
+      const y1 = pA.y + (nA ? nA.dy : 0);
+      const x2 = pB.x + (nB ? nB.dx : 0);
+      const y2 = pB.y + (nB ? nB.dy : 0);
+      const isHighlighted = hoveredTransferLinkId === link.id || editingTransferLink?.linkId === link.id;
+      const midX = (x1 + x2) / 2;
+      const midY = (y1 + y2) / 2;
+      const pillW = link.label ? Math.ceil(estimateSingleLineTextWidth(link.label, labelFontSize) + 12 * labelScale) : 0;
+      const pillH = link.label ? Math.ceil(labelFontSize + 7 * labelScale) : 0;
+
+      const handleOpenEdit = (evt: any) => {
+        if (readOnly) return;
+        evt.cancelBubble = true;
+        evt.evt?.preventDefault?.();
+        closeAllFloatingMenus();
+        const midScreen = worldToScreenPoint({ x: midX, y: midY });
+        setEditingTransferLink({
+          linkId: link.id,
+          x: midScreen.x,
+          y: midScreen.y,
+          label: link.label || ''
+        });
+      };
+
+      return (
+        <Group key={`tl_${link.id}`}>
+          <Line
+            points={[x1, y1, x2, y2]}
+            stroke={effectiveCanvasBg}
+            strokeWidth={casingWidth}
+            opacity={0.9}
+            lineCap="round"
+            listening={false}
+            perfectDrawEnabled={false}
+          />
+          <Line
+            points={[x1, y1, x2, y2]}
+            stroke={isHighlighted ? '#2563eb' : defaultStroke}
+            strokeWidth={isHighlighted ? transferWidth * 1.25 : transferWidth}
+            dash={dashArr}
+            lineCap="round"
+            hitStrokeWidth={readOnly ? 0 : hitStroke}
+            listening={!readOnly}
+            perfectDrawEnabled={false}
+            onMouseEnter={() => {
+              if (!readOnly) setHoveredTransferLinkId(link.id);
+            }}
+            onMouseLeave={() => {
+              setHoveredTransferLinkId((prev) => (prev === link.id ? null : prev));
+            }}
+            onClick={handleOpenEdit}
+            onTap={handleOpenEdit}
+            onContextMenu={handleOpenEdit}
+          />
+          {link.label ? (
+            <Group
+              x={midX - pillW / 2}
+              y={midY - pillH / 2}
+              listening={!readOnly}
+              onClick={handleOpenEdit}
+              onTap={handleOpenEdit}
+              onContextMenu={handleOpenEdit}
+              onMouseEnter={() => {
+                if (!readOnly) setHoveredTransferLinkId(link.id);
+              }}
+              onMouseLeave={() => {
+                setHoveredTransferLinkId((prev) => (prev === link.id ? null : prev));
+              }}
+            >
+              <Rect
+                width={pillW}
+                height={pillH}
+                cornerRadius={pillH / 2}
+                fill={isDarkCanvas ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)'}
+                stroke={isHighlighted ? '#2563eb' : isDarkCanvas ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.35)'}
+                strokeWidth={Math.max(0.8, 1 * labelScale)}
+                dash={[3 * labelScale, 2 * labelScale]}
+                perfectDrawEnabled={false}
+              />
+              <Text
+                x={0}
+                y={0}
+                width={pillW}
+                height={pillH}
+                text={link.label}
+                fontSize={labelFontSize}
+                fontStyle="600"
+                fill={isHighlighted ? '#2563eb' : isDarkCanvas ? '#e2e8f0' : '#334155'}
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+            </Group>
+          ) : null}
+        </Group>
+      );
+    });
+  }, [
+    mapSettings.transferLinks,
+    scaledLineWidth,
+    strokeScale,
+    viewportScaleForHit,
+    isDarkCanvas,
+    labelScale,
+    stationById,
+    stationDisplayPoints,
+    stationLineCounts,
+    stationTrackNudges,
+    hoveredTransferLinkId,
+    editingTransferLink?.linkId,
+    effectiveCanvasBg,
+    readOnly,
+    closeAllFloatingMenus,
+    worldToScreenPoint
+  ]);
 
   return (
     <div
@@ -6308,6 +6665,143 @@ const Canvas: React.FC<CanvasProps> = ({
         </div>
       ) : null}
 
+      <MapLegendCard
+        lines={lines}
+        stations={stations}
+        mapSettings={mapSettings}
+        mapName={mapName}
+        currentLineId={currentLineId}
+        readOnly={readOnly}
+        isCompact={isCompact}
+        language={language}
+        onSelectLine={(lineId) => onSelectLine?.(lineId)}
+        onUpdateLegend={handleUpdateLegend}
+      />
+
+      {pendingTransferFromId && !readOnly ? (
+        <div className="metro-transfer-pick-banner" role="status" onMouseDown={(e) => e.stopPropagation()}>
+          <span className="metro-transfer-pick-banner__dash" aria-hidden="true" />
+          <span>
+            {isEn
+              ? `Link out-of-station transfer from "${stationById.get(pendingTransferFromId)?.name || ''}": click another station`
+              : `正在为「${stationById.get(pendingTransferFromId)?.name || ''}」建立站外换乘：请点击另一座车站完成连接`}
+          </span>
+          <button
+            type="button"
+            className="metro-transfer-pick-banner__cancel"
+            onClick={() => {
+              setPendingTransferFromId(null);
+              setTransferHoverWorld(null);
+            }}
+          >
+            {isEn ? 'Cancel' : '取消 (Esc)'}
+          </button>
+        </div>
+      ) : null}
+
+      {editingTransferLink && !readOnly
+        ? (() => {
+            const link = (mapSettings.transferLinks || []).find((l) => l.id === editingTransferLink.linkId);
+            if (!link) return null;
+            const stA = stationById.get(link.fromStationId);
+            const stB = stationById.get(link.toStationId);
+            const popLeft = Math.max(12, Math.min(editingTransferLink.x - 124, stageSize.width - 260));
+            const popTop = Math.max(12, Math.min(editingTransferLink.y + 14, stageSize.height - 210));
+            const presets = isEn
+              ? ['Out-of-station', 'Walk 3 min', 'Walk 5 min', '300m']
+              : ['出站换乘', '步行约 3 分钟', '步行约 5 分钟', '300m'];
+            return (
+              <div
+                className="metro-transfer-popover"
+                role="dialog"
+                aria-label={isEn ? 'Out-of-station transfer link' : '站外换乘虚线设置'}
+                style={{ left: popLeft, top: popTop }}
+                onMouseDown={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+              >
+                <div className="metro-transfer-popover__head">
+                  <span className="metro-transfer-popover__title">
+                    {isEn ? 'Out-of-station Transfer' : '站外换乘虚线'}
+                  </span>
+                  <button
+                    type="button"
+                    className="metro-legend-card__icon-btn"
+                    aria-label={isEn ? 'Close' : '关闭'}
+                    onClick={() => setEditingTransferLink(null)}
+                  >
+                    <CloseOutlined style={{ fontSize: 11 }} />
+                  </button>
+                </div>
+                <div className="metro-transfer-popover__stations">
+                  <span style={{ fontWeight: 600 }}>{stA?.name || link.fromStationId}</span>
+                  <span>⇄</span>
+                  <span style={{ fontWeight: 600 }}>{stB?.name || link.toStationId}</span>
+                </div>
+                <input
+                  type="text"
+                  className="metro-transfer-popover__input"
+                  maxLength={24}
+                  autoFocus
+                  value={editingTransferLink.label}
+                  placeholder={isEn ? 'Optional label (e.g. Walk 4 min)' : '可选备注（如：步行 4 分钟 / 留空仅显示虚线）'}
+                  onChange={(e) =>
+                    setEditingTransferLink((prev) => (prev ? { ...prev, label: e.target.value } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleUpdateTransferLinkLabel(link.id, editingTransferLink.label);
+                    } else if (e.key === 'Escape') {
+                      setEditingTransferLink(null);
+                    }
+                  }}
+                />
+                <div className="metro-transfer-popover__presets">
+                  {presets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="metro-transfer-popover__preset"
+                      onClick={() =>
+                        setEditingTransferLink((prev) => (prev ? { ...prev, label: preset } : null))
+                      }
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                  {editingTransferLink.label ? (
+                    <button
+                      type="button"
+                      className="metro-transfer-popover__preset"
+                      onClick={() =>
+                        setEditingTransferLink((prev) => (prev ? { ...prev, label: '' } : null))
+                      }
+                    >
+                      {isEn ? 'Clear' : '清空'}
+                    </button>
+                  ) : null}
+                </div>
+                <div className="metro-transfer-popover__actions">
+                  <button
+                    type="button"
+                    className="metro-transfer-popover__delete"
+                    onClick={() => handleDeleteTransferLink(link.id)}
+                  >
+                    {isEn ? 'Delete link' : '删除连接'}
+                  </button>
+                  <button
+                    type="button"
+                    className="metro-transfer-popover__save"
+                    onClick={() => handleUpdateTransferLinkLabel(link.id, editingTransferLink.label)}
+                  >
+                    {isEn ? 'Save' : '保存'}
+                  </button>
+                </div>
+              </div>
+            );
+          })()
+        : null}
+
       <CanvasHudOverlays
         language={language}
         readOnly={readOnly}
@@ -6321,6 +6815,8 @@ const Canvas: React.FC<CanvasProps> = ({
         searchResults={searchResults}
         searchInputRef={searchInputRef}
         stationToLines={stationToLines}
+        legendVisible={Boolean(mapSettings.legend?.visible)}
+        onToggleLegend={onMapSettingsChange ? handleToggleLegend : undefined}
         hudLabels={text}
         onChangeSearchQuery={setSearchQuery}
         onSetSearchOpen={setSearchOpen}
@@ -6462,6 +6958,8 @@ const Canvas: React.FC<CanvasProps> = ({
                 opacity={terrainEditMode ? 0.32 : 1}
               >
               {renderedTrackLines}
+
+              {renderedTransferLinks}
 
               {renderedLineBadges}
 
@@ -6940,6 +7438,43 @@ const Canvas: React.FC<CanvasProps> = ({
                   perfectDrawEnabled={false}
                 />
               )}
+
+              {pendingTransferFromId &&
+                (() => {
+                  const st = stationById.get(pendingTransferFromId);
+                  if (!st) return null;
+                  const pt = stationDisplayPoints[st.id] || { x: st.x, y: st.y };
+                  const nudge = (stationLineCounts[st.id] || 0) <= 1 ? stationTrackNudges.get(st.id) : undefined;
+                  const sx = pt.x + (nudge ? nudge.dx : 0);
+                  const sy = pt.y + (nudge ? nudge.dy : 0);
+                  return (
+                    <>
+                      <Circle
+                        x={sx}
+                        y={sy}
+                        radius={Math.max(10, scaledInterchangeRadius + 5 * dotScale)}
+                        fill="rgba(37, 99, 235, 0.14)"
+                        stroke="#2563eb"
+                        strokeWidth={2 * dotScale}
+                        dash={[4 * dotScale, 3 * dotScale]}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                      {transferHoverWorld ? (
+                        <Line
+                          points={[sx, sy, transferHoverWorld.x, transferHoverWorld.y]}
+                          stroke="#2563eb"
+                          strokeWidth={Math.max(2.4, scaledLineWidth * 0.56)}
+                          dash={[6 * strokeScale, 4.5 * strokeScale]}
+                          lineCap="round"
+                          opacity={0.9}
+                          listening={false}
+                          perfectDrawEnabled={false}
+                        />
+                      ) : null}
+                    </>
+                  );
+                })()}
             </>
           )}
         </Layer>
@@ -6953,8 +7488,8 @@ const Canvas: React.FC<CanvasProps> = ({
               const haloWidth = coreWidth + 9 * invScale;
               const segById = new Map(preparedLineSegments.map((seg) => [seg.section.id, seg]));
               const transferSet = new Set(activeRouteOption.transferStationIds);
-              const originId = activeRouteOption.legs[0]?.fromStationId;
-              const destId = activeRouteOption.legs[activeRouteOption.legs.length - 1]?.toStationId;
+              const originId = routeFromStationId || activeRouteOption.legs[0]?.fromStationId;
+              const destId = routeToStationId || activeRouteOption.legs[activeRouteOption.legs.length - 1]?.toStationId;
 
               const highlightedTracks: React.ReactNode[] = [];
               activeRouteOption.legs.forEach((leg, legIdx) => {
@@ -6987,11 +7522,45 @@ const Canvas: React.FC<CanvasProps> = ({
                 });
               });
 
+              (activeRouteOption.outOfStationTransfers || []).forEach((walk, wIdx) => {
+                const stA = stationById.get(walk.fromStationId);
+                const stB = stationById.get(walk.toStationId);
+                if (!stA || !stB) return;
+                const pA = stationDisplayPoints[stA.id] || { x: stA.x, y: stA.y };
+                const pB = stationDisplayPoints[stB.id] || { x: stB.x, y: stB.y };
+                highlightedTracks.push(
+                  <React.Fragment key={`rt-walk-${wIdx}-${walk.linkId}`}>
+                    <Line
+                      points={[pA.x, pA.y, pB.x, pB.y]}
+                      stroke="#2563eb"
+                      strokeWidth={haloWidth * 0.72}
+                      opacity={0.22}
+                      lineCap="round"
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                    <Line
+                      points={[pA.x, pA.y, pB.x, pB.y]}
+                      stroke="#2563eb"
+                      strokeWidth={Math.max(3 * invScale, coreWidth * 0.65)}
+                      dash={[7 * invScale, 5 * invScale]}
+                      lineCap="round"
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                  </React.Fragment>
+                );
+              });
+
               const stopColorByStation = new Map<string, string>();
               activeRouteOption.legs.forEach((leg) => {
                 leg.stopStationIds.forEach((sid) => {
                   if (!stopColorByStation.has(sid)) stopColorByStation.set(sid, leg.lineColor);
                 });
+              });
+              (activeRouteOption.outOfStationTransfers || []).forEach((walk) => {
+                if (!stopColorByStation.has(walk.fromStationId)) stopColorByStation.set(walk.fromStationId, '#2563eb');
+                if (!stopColorByStation.has(walk.toStationId)) stopColorByStation.set(walk.toStationId, '#2563eb');
               });
 
               const stopNodes: React.ReactNode[] = [];
@@ -7327,6 +7896,20 @@ const Canvas: React.FC<CanvasProps> = ({
         onDeleteWaypoint={deleteWaypoint}
         onSetRouteOrigin={handleSetRouteOrigin}
         onSetRouteDestination={handleSetRouteDestination}
+        legendVisible={Boolean(mapSettings.legend?.visible)}
+        onToggleLegend={onMapSettingsChange ? handleToggleLegend : undefined}
+        transferLinks={mapSettings.transferLinks}
+        onStartTransferLinkFrom={
+          !readOnly && onMapSettingsChange
+            ? (stationId) => {
+                setRoutePickTarget(null);
+                setPendingTransferFromId(stationId);
+                setTransferHoverWorld(null);
+              }
+            : undefined
+        }
+        onEditTransferLink={!readOnly && onMapSettingsChange ? openTransferLinkEditor : undefined}
+        onDeleteTransferLink={!readOnly && onMapSettingsChange ? handleDeleteTransferLink : undefined}
       />
 
       <CanvasOnboardingModal

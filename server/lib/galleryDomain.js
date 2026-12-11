@@ -226,6 +226,15 @@ function artwork(work, baseImage, baseAttribution = '© 高德地图') {
     }
     return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${routeStrokeW}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
+  const transferLines = Array.isArray(graph.mapSettings?.transferLinks)
+    ? graph.mapSettings.transferLinks.map(link => {
+        const sA = byId.get(link.fromStationId), sB = byId.get(link.toStationId);
+        if (!sA || !sB || sA.kind === 'junction' || sB.kind === 'junction') return '';
+        const pA = pos(sA), pB = pos(sB);
+        const tw = +Math.max(1.2, routeStrokeW * 0.54).toFixed(2);
+        return `<line x1="${pA.x.toFixed(2)}" y1="${pA.y.toFixed(2)}" x2="${pB.x.toFixed(2)}" y2="${pB.y.toFixed(2)}" stroke="${surfaceBg}" stroke-width="${(tw + 2).toFixed(2)}" stroke-linecap="round" opacity="0.88"/><line x1="${pA.x.toFixed(2)}" y1="${pA.y.toFixed(2)}" x2="${pB.x.toFixed(2)}" y2="${pB.y.toFixed(2)}" stroke="${dark ? '#cbd5e1' : '#475569'}" stroke-width="${tw}" stroke-linecap="round" stroke-dasharray="4 3.2"/>`;
+      }).join('')
+    : '';
   const dots = graph.stations.filter(st => st.kind !== 'junction').map(station => {
     const p = pos(station), colors = [...(memberships.get(station.id) || [])], transfer = colors.length > 1;
     const r = ultraDense ? (transfer ? 2.6 : 1.15) : dense ? (transfer ? 3.8 : 1.9) : (transfer ? 5.8 : 3.2);
@@ -253,7 +262,7 @@ function artwork(work, baseImage, baseAttribution = '© 高德地图') {
     }
     return '';
   }).join('') : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${xml(work.title)}"><rect width="100%" height="100%" fill="${lc?(dark?'#0f172a':'#f6f7f9'):(dark?'#0b2035':'#f8fbfd')}"/>${baseImage?`<image href="${baseImage}" width="768" height="480"/>`:''}${lcSvg?`<g opacity="${lc.opacity??1}">${lcSvg}</g>`:''}<g>${routes}${dots}</g>${baseImage?`<text x="754" y="470" font-size="10" fill="#18344b" text-anchor="end">${xml(baseAttribution)}</text>`:''}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${xml(work.title)}"><rect width="100%" height="100%" fill="${lc?(dark?'#0f172a':'#f6f7f9'):(dark?'#0b2035':'#f8fbfd')}"/>${baseImage?`<image href="${baseImage}" width="768" height="480"/>`:''}${lcSvg?`<g opacity="${lc.opacity??1}">${lcSvg}</g>`:''}<g>${routes}${transferLines}${dots}</g>${baseImage?`<text x="754" y="470" font-size="10" fill="#18344b" text-anchor="end">${xml(baseAttribution)}</text>`:''}</svg>`;
   return { svg, staticMap: geo ? { center: geoCenter, zoom, width, height } : null };
 }
 function summary(work, owner = false) {

@@ -484,15 +484,75 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
 
           {/* 详细换乘步骤时间轴 */}
           <div className="metro-route-planner__timeline">
+            {(() => {
+              const leadingWalk = (activeOption.outOfStationTransfers || []).find((w) => w.afterLegIndex === -1);
+              if (!leadingWalk) return null;
+              const fromName = stationById.get(leadingWalk.fromStationId)?.name || leadingWalk.fromStationId;
+              const toName = stationById.get(leadingWalk.toStationId)?.name || leadingWalk.toStationId;
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="metro-route-planner__stop-row is-major"
+                    onClick={() => onCenterOnStation(leadingWalk.fromStationId)}
+                  >
+                    <span className="metro-route-planner__node-pin is-origin">{isEn ? 'S' : '起'}</span>
+                    <span className="metro-route-planner__stop-name">{fromName}</span>
+                  </button>
+                  <div className="metro-route-transfer-walk">
+                    <span className="metro-route-transfer-walk__badge">{isEn ? 'Walk' : '站外步行'}</span>
+                    <span>
+                      {isEn ? `Walk to ${toName}` : `步行至「${toName}」进站`}
+                      {leadingWalk.label ? ` · ${leadingWalk.label}` : ''}
+                    </span>
+                  </div>
+                </>
+              );
+            })()}
             {activeOption.legs.map((leg, idx) => {
               const startName = stationById.get(leg.fromStationId)?.name || leg.fromStationId;
               const endName = stationById.get(leg.toStationId)?.name || leg.toStationId;
               const midStops = leg.stopStationIds.slice(1, -1);
               const isExpanded = Boolean(expandedLegs[idx]);
               const isLastLeg = idx === activeOption.legs.length - 1;
+              const leadingWalk = (activeOption.outOfStationTransfers || []).find((w) => w.afterLegIndex === -1);
+              const walkBeforeLeg = idx > 0
+                ? (activeOption.outOfStationTransfers || []).find((w) => w.afterLegIndex === idx - 1)
+                : undefined;
+              const walkAfterLastLeg = isLastLeg
+                ? (activeOption.outOfStationTransfers || []).find((w) => w.afterLegIndex === idx)
+                : undefined;
 
               return (
                 <div key={`${leg.lineId}-${idx}`} className="metro-route-planner__leg">
+                  {walkBeforeLeg ? (
+                    <>
+                      <button
+                        type="button"
+                        className="metro-route-planner__stop-row is-major"
+                        onClick={() => onCenterOnStation(walkBeforeLeg.fromStationId)}
+                      >
+                        <span className="metro-route-planner__node-pin is-transfer">
+                          {isEn ? 'T' : '换'}
+                        </span>
+                        <span className="metro-route-planner__stop-name">
+                          {stationById.get(walkBeforeLeg.fromStationId)?.name || walkBeforeLeg.fromStationId}
+                        </span>
+                        <span className="metro-route-planner__transfer-hint">
+                          {isEn ? 'Exit station' : '出站'}
+                        </span>
+                      </button>
+                      <div className="metro-route-transfer-walk">
+                        <span className="metro-route-transfer-walk__badge">
+                          {isEn ? 'Out-of-station' : '站外换乘'}
+                        </span>
+                        <span>
+                          {isEn ? `Walk to ${startName}` : `出站步行至「${startName}」`}
+                          {walkBeforeLeg.label ? ` · ${walkBeforeLeg.label}` : ''}
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
                   {/* 上车站节点 */}
                   <button
                     type="button"
@@ -500,15 +560,21 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
                     onClick={() => onCenterOnStation(leg.fromStationId)}
                   >
                     <span
-                      className={`metro-route-planner__node-pin ${idx === 0 ? 'is-origin' : 'is-transfer'}`}
-                      style={idx > 0 ? { borderColor: leg.lineColor } : undefined}
+                      className={`metro-route-planner__node-pin ${idx === 0 && !leadingWalk ? 'is-origin' : 'is-transfer'}`}
+                      style={idx > 0 || leadingWalk ? { borderColor: leg.lineColor } : undefined}
                     >
-                      {idx === 0 ? (isEn ? 'S' : '起') : isEn ? 'T' : '换'}
+                      {idx === 0 && !leadingWalk ? (isEn ? 'S' : '起') : isEn ? 'T' : '换'}
                     </span>
                     <span className="metro-route-planner__stop-name">{startName}</span>
                     {idx > 0 ? (
                       <span className="metro-route-planner__transfer-hint">
-                        {isEn ? 'Transfer' : '站内换乘'}
+                        {walkBeforeLeg
+                          ? isEn
+                            ? 'Re-enter'
+                            : '重新进站'
+                          : isEn
+                            ? 'Transfer'
+                            : '站内换乘'}
                       </span>
                     ) : null}
                   </button>
@@ -590,16 +656,55 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
 
                   {/* 末段终点节点 */}
                   {isLastLeg ? (
-                    <button
-                      type="button"
-                      className="metro-route-planner__stop-row is-major"
-                      onClick={() => onCenterOnStation(leg.toStationId)}
-                    >
-                      <span className="metro-route-planner__node-pin is-dest">
-                        {isEn ? 'E' : '终'}
-                      </span>
-                      <span className="metro-route-planner__stop-name">{endName}</span>
-                    </button>
+                    walkAfterLastLeg ? (
+                      <>
+                        <button
+                          type="button"
+                          className="metro-route-planner__stop-row is-major"
+                          onClick={() => onCenterOnStation(leg.toStationId)}
+                        >
+                          <span className="metro-route-planner__node-pin is-transfer">
+                            {isEn ? 'T' : '换'}
+                          </span>
+                          <span className="metro-route-planner__stop-name">{endName}</span>
+                          <span className="metro-route-planner__transfer-hint">
+                            {isEn ? 'Exit station' : '出站'}
+                          </span>
+                        </button>
+                        <div className="metro-route-transfer-walk">
+                          <span className="metro-route-transfer-walk__badge">{isEn ? 'Walk' : '站外步行'}</span>
+                          <span>
+                            {isEn
+                              ? `Walk to ${stationById.get(walkAfterLastLeg.toStationId)?.name || walkAfterLastLeg.toStationId}`
+                              : `步行至「${stationById.get(walkAfterLastLeg.toStationId)?.name || walkAfterLastLeg.toStationId}」`}
+                            {walkAfterLastLeg.label ? ` · ${walkAfterLastLeg.label}` : ''}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="metro-route-planner__stop-row is-major"
+                          onClick={() => onCenterOnStation(walkAfterLastLeg.toStationId)}
+                        >
+                          <span className="metro-route-planner__node-pin is-dest">
+                            {isEn ? 'E' : '终'}
+                          </span>
+                          <span className="metro-route-planner__stop-name">
+                            {stationById.get(walkAfterLastLeg.toStationId)?.name || walkAfterLastLeg.toStationId}
+                          </span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="metro-route-planner__stop-row is-major"
+                        onClick={() => onCenterOnStation(leg.toStationId)}
+                      >
+                        <span className="metro-route-planner__node-pin is-dest">
+                          {isEn ? 'E' : '终'}
+                        </span>
+                        <span className="metro-route-planner__stop-name">{endName}</span>
+                      </button>
+                    )
                   ) : null}
                 </div>
               );

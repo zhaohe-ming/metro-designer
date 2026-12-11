@@ -69,6 +69,8 @@ import {
   LightCityArchetype,
   Line,
   LineStrokeStyle,
+  MapLegendLayout,
+  MapLegendPosition,
   MapSettings,
   Section,
   Station,
@@ -77,6 +79,11 @@ import {
   normalizeMapSettings,
   normalizeSections
 } from './types';
+import {
+  computeMapLegendModel,
+  drawMapLegendToCanvas2D,
+  resolveEffectiveLegendSettings
+} from './lib/mapLegend';
 import BaseMapPicker from './components/BaseMapPicker';
 import type { VideoExportProgress } from './lib/recordVideo';
 import {
@@ -226,6 +233,10 @@ const cloneDoc = (doc: DocSnapshot): DocSnapshot => ({
   })),
   mapSettings: {
     ...doc.mapSettings,
+    ...(doc.mapSettings.legend ? { legend: { ...doc.mapSettings.legend } } : {}),
+    ...(doc.mapSettings.transferLinks?.length
+      ? { transferLinks: doc.mapSettings.transferLinks.map(link => ({ ...link })) }
+      : {}),
     ...(doc.mapSettings.videoExport ? { videoExport: {
       ...doc.mapSettings.videoExport,
       segments: doc.mapSettings.videoExport.segments.map(segment => ({ ...segment }))
@@ -1372,6 +1383,21 @@ const App: React.FC = () => {
     setLines(next.lines);
     setStations(next.stations);
     setSections(next.sections);
+    const existingLinks = mapSettingsRef.current.transferLinks;
+    if (existingLinks && existingLinks.length > 0) {
+      const stationIdSet = new Set(next.stations.map((st) => st.id));
+      const survivingLinks = existingLinks.filter(
+        (link) => stationIdSet.has(link.fromStationId) && stationIdSet.has(link.toStationId)
+      );
+      if (survivingLinks.length !== existingLinks.length) {
+        const nextSettings = normalizeMapSettings({
+          ...mapSettingsRef.current,
+          transferLinks: survivingLinks
+        });
+        mapSettingsRef.current = nextSettings;
+        setMapSettings(nextSettings);
+      }
+    }
   }, []);
 
   const handleApplyGraphTransaction = useCallback(
@@ -3610,6 +3636,21 @@ const App: React.FC = () => {
     const isMobileExportEnv =
       isAndroidClient || (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
     let dataUrl = '';
+    const renderLegendOnExportCanvas = (targetCanvas: HTMLCanvasElement, pixelRatio: number) => {
+      const cfg = mapSettingsRef.current;
+      if (!cfg.legend?.visible || cfg.legend.includeInExport === false) return;
+      const ctx = targetCanvas.getContext('2d');
+      if (!ctx) return;
+      const legendModel = computeMapLegendModel({
+        lines: linesRef.current,
+        stations: stationsRef.current,
+        mapSettings: cfg,
+        mapName: currentMap?.name || localProject?.name || mapName || mapDisplayName,
+        language
+      });
+      drawMapLegendToCanvas2D(ctx, legendModel, cfg, targetCanvas.width, targetCanvas.height, pixelRatio);
+    };
+
     try {
       if (mapSettingsRef.current.baseMap.mode === 'amap') {
         // 地理底图模式下直接将免 Key 底图 Canvas 与当前视口 Konva 图层无损合成为高清 PNG
@@ -3628,6 +3669,7 @@ const App: React.FC = () => {
             outCtx.drawImage(mapCanvas, 0, 0, outCanvas.width, outCanvas.height);
           }
           outCtx.drawImage(stageCanvas, 0, 0, outCanvas.width, outCanvas.height);
+          renderLegendOnExportCanvas(outCanvas, pr);
           try {
             dataUrl = outCanvas.toDataURL('image/png', 1);
           } catch {
@@ -3656,6 +3698,7 @@ const App: React.FC = () => {
                 /* 断网时仍保留纯色底与完整高清线网导出 */
               }
               fCtx.drawImage(stageCanvas, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
+              renderLegendOnExportCanvas(fallbackCanvas, pr);
               dataUrl = fallbackCanvas.toDataURL('image/png', 1);
             } finally {
               releaseOffscreenCanvas(fallbackCanvas);
@@ -3705,6 +3748,7 @@ const App: React.FC = () => {
           pixelRatio: safePixelRatio
         });
         try {
+          renderLegendOnExportCanvas(exportCanvas, safePixelRatio);
           dataUrl = exportCanvas.toDataURL('image/png', 1);
         } finally {
           releaseOffscreenCanvas(exportCanvas);
@@ -3765,11 +3809,14 @@ const App: React.FC = () => {
     }
     try {
       const { buildMetroSvg } = await import('./lib/exportSvg');
+      const exportMapName = currentMap?.name || localProject?.name || mapName || mapDisplayName;
       const svgContent = buildMetroSvg({
         lines: linesRef.current,
         stations: stationsRef.current,
         sections: sectionsRef.current,
-        mapSettings: mapSettingsRef.current
+        mapSettings: mapSettingsRef.current,
+        mapName: exportMapName,
+        language
       });
       const safeName = sanitizeProjectFilename(currentMap?.name || localProject?.name || mapName || 'metro-network');
       const filename = `${safeName}.svg`;
@@ -4614,6 +4661,7 @@ const App: React.FC = () => {
                 sections={sections}
                 stations={stations}
                 mapSettings={mapSettings}
+                mapName={mapDisplayName}
                 proOps={proOps}
                 language={language}
                 onAddStation={handleAddStation}
@@ -5265,6 +5313,111 @@ const App: React.FC = () => {
                           />
                         </div>
                       )}
+                    </section>
+
+                    <section className="metro-settings-section">
+                      <div className="metro-settings-label">
+                        {language === 'en-US' ? 'Auto Legend Card' : '自动图例卡片'}
+                      </div>
+                      {(() => {
+                        const legendCfg = resolveEffectiveLegendSettings(mapSettings.legend);
+                        const patchLegend = (patch: Partial<typeof legendCfg>, record = true) => {
+                          if (record) pushHistory();
+                          setMapSettings((prev) =>
+                            normalizeMapSettings({
+                              ...prev,
+                              legend: { ...resolveEffectiveLegendSettings(prev.legend), ...patch }
+                            })
+                          );
+                        };
+                        return (
+                          <>
+                            <ElasticCapsuleTabs<'show' | 'hide'>
+                              ariaLabel={language === 'en-US' ? 'Auto Legend Card' : '自动图例卡片'}
+                              value={legendCfg.visible ? 'show' : 'hide'}
+                              onChange={(next) => patchLegend({ visible: next === 'show' }, true)}
+                              options={[
+                                { value: 'show', label: language === 'en-US' ? 'Show' : '显示图例' },
+                                { value: 'hide', label: language === 'en-US' ? 'Hide' : '隐藏' }
+                              ]}
+                            />
+                            {legendCfg.visible && (
+                              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                <div>
+                                  <div style={{ fontSize: 12, color: 'var(--color-text-muted, #64748b)', marginBottom: 6 }}>
+                                    {language === 'en-US' ? 'Corner position' : '停靠角落'}
+                                  </div>
+                                  <ElasticCapsuleTabs<MapLegendPosition>
+                                    ariaLabel={language === 'en-US' ? 'Legend corner' : '图例停靠角落'}
+                                    value={legendCfg.position}
+                                    onChange={(position) => patchLegend({ position }, true)}
+                                    options={[
+                                      { value: 'top-left', label: language === 'en-US' ? 'Top Left' : '左上' },
+                                      { value: 'top-right', label: language === 'en-US' ? 'Top Right' : '右上' },
+                                      { value: 'bottom-left', label: language === 'en-US' ? 'Bottom Left' : '左下' },
+                                      { value: 'bottom-right', label: language === 'en-US' ? 'Bottom Right' : '右下' }
+                                    ]}
+                                  />
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: 12, color: 'var(--color-text-muted, #64748b)', marginBottom: 6 }}>
+                                    {language === 'en-US' ? 'Layout density' : '排布密度'}
+                                  </div>
+                                  <ElasticCapsuleTabs<MapLegendLayout>
+                                    ariaLabel={language === 'en-US' ? 'Legend layout' : '图例排布密度'}
+                                    value={legendCfg.layout}
+                                    onChange={(layout) => patchLegend({ layout }, true)}
+                                    options={[
+                                      { value: 'auto', label: language === 'en-US' ? 'Auto' : '自动多列' },
+                                      { value: 'compact', label: language === 'en-US' ? 'Compact' : '紧凑' },
+                                      { value: 'expanded', label: language === 'en-US' ? 'Expanded' : '舒展' }
+                                    ]}
+                                  />
+                                </div>
+                                <div style={{ display: 'flex', gap: 8 }}>
+                                  <Input
+                                    size="small"
+                                    maxLength={40}
+                                    value={legendCfg.title || ''}
+                                    placeholder={language === 'en-US' ? `Title (auto: ${mapDisplayName})` : `自定义标题（默认：${mapDisplayName}）`}
+                                    onChange={(e) => patchLegend({ title: e.target.value }, false)}
+                                  />
+                                  <Input
+                                    size="small"
+                                    maxLength={64}
+                                    value={legendCfg.subtitle || ''}
+                                    placeholder={language === 'en-US' ? 'Subtitle (blank = stats)' : '副标题（留空自动统计）'}
+                                    onChange={(e) => patchLegend({ subtitle: e.target.value }, false)}
+                                  />
+                                </div>
+                                <div className="metro-legend-card__toggles">
+                                  <button
+                                    type="button"
+                                    className={`metro-legend-card__toggle${legendCfg.showStats ? ' is-active' : ''}`}
+                                    onClick={() => patchLegend({ showStats: !legendCfg.showStats }, true)}
+                                  >
+                                    {language === 'en-US' ? 'Network Stats' : '显示线网统计'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`metro-legend-card__toggle${legendCfg.showSymbols ? ' is-active' : ''}`}
+                                    onClick={() => patchLegend({ showSymbols: !legendCfg.showSymbols }, true)}
+                                  >
+                                    {language === 'en-US' ? 'Symbol Glossary' : '显示符号与徽章说明'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`metro-legend-card__toggle${legendCfg.includeInExport ? ' is-active' : ''}`}
+                                    onClick={() => patchLegend({ includeInExport: !legendCfg.includeInExport }, true)}
+                                  >
+                                    {language === 'en-US' ? 'Include in PNG/SVG Export' : '导出 PNG / SVG 时包含图例'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </section>
 
                     <section className="metro-settings-section">
