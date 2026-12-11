@@ -118,7 +118,7 @@ app.use(cors({
   ],
   exposedHeaders: ['X-Request-Id', 'X-AI-Quota-Limit', 'X-AI-Quota-Remaining']
 }));
-// 轻量内置 JSON Gzip 压缩（无需额外外部依赖；对 >1.5KB 的 JSON 响应自动压缩约 80%+，自动跳过 SSE 流）
+// 轻量内置异步 JSON Gzip 压缩（使用 libuv 线程池异步压缩，避免大地图详情阻塞 Node 主事件循环；自动跳过 SSE 流与小包）
 app.use((req, res, next) => {
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
   if (!/\bgzip\b/i.test(acceptEncoding)) return next();
@@ -128,19 +128,28 @@ app.use((req, res, next) => {
     if (contentType.includes('text/event-stream') || res.headersSent) {
       return rawJson(body);
     }
-    const serialized = JSON.stringify(body);
-    if (!serialized || Buffer.byteLength(serialized, 'utf8') < 1536) {
-      return rawJson(body);
-    }
+    let serialized;
     try {
-      const gz = zlib.gzipSync(Buffer.from(serialized, 'utf8'), { level: zlib.constants.Z_BEST_SPEED });
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
-      return res.send(gz);
+      serialized = JSON.stringify(body);
     } catch {
       return rawJson(body);
     }
+    if (!serialized || Buffer.byteLength(serialized, 'utf8') < 1536) {
+      return rawJson(body);
+    }
+    const payloadBuf = Buffer.from(serialized, 'utf8');
+    zlib.gzip(payloadBuf, { level: zlib.constants.Z_BEST_SPEED }, (err, gz) => {
+      if (res.headersSent || res.destroyed) return;
+      if (err || !gz) {
+        rawJson(body);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(gz);
+    });
+    return res;
   };
   next();
 });
@@ -194,12 +203,13 @@ async function getCurrentUserTokenVersion(userId) {
   const now = Date.now();
   const cached = tokenVersionCache.get(key);
   if (cached && cached.expiresAt > now) return cached.tv;
-  const user = await storage.findUserById(key);
-  if (!user) {
+  const tv = typeof storage.findUserTokenVersion === 'function'
+    ? await storage.findUserTokenVersion(key)
+    : (() => null)();
+  if (tv === null) {
     tokenVersionCache.delete(key);
     return null;
   }
-  const tv = Number.isInteger(Number(user.tokenVersion)) && Number(user.tokenVersion) >= 1 ? Number(user.tokenVersion) : 1;
   if (tokenVersionCache.size > 5000) {
     tokenVersionCache.delete(tokenVersionCache.keys().next().value);
   }

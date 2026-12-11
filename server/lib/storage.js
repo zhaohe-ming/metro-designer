@@ -269,6 +269,59 @@ function createStorage({ pgPool, dataDir, dbPath, violationKeepMs }) {
       return db.users.find(user => user.id === userId) || null;
     },
 
+    // 鉴权热路径专用：只取 4 字节 token_version，避免每 15s 刷新缓存时把最大 200KB 的 base64 头像从库里拉出来
+    async findUserTokenVersion(userId) {
+      if (!userId) return null;
+      if (pgPool) {
+        await ensurePgSchema();
+        const { rows } = await pgPool.query('SELECT token_version FROM users WHERE id = $1 LIMIT 1', [userId]);
+        if (!rows[0]) return null;
+        return normalizeRevision(rows[0].token_version);
+      }
+      const db = readJsonDb();
+      const user = db.users.find(item => item.id === userId);
+      return user ? normalizeRevision(user.tokenVersion) : null;
+    },
+
+    // 轻量用户基础信息（不含 avatar 与 password_hash），用于会话校验、会员档位解析、管理员权限判定等高频路径
+    async findUserAuthSummary(userId) {
+      if (!userId) return null;
+      if (pgPool) {
+        await ensurePgSchema();
+        const { rows } = await pgPool.query(
+          'SELECT id, phone, email, email_verified, username, token_version, created_at, last_active_at FROM users WHERE id = $1 LIMIT 1',
+          [userId]
+        );
+        const row = rows[0];
+        if (!row) return null;
+        return {
+          id: String(row.id),
+          phone: row.phone || '',
+          email: row.email || '',
+          emailVerified: !!row.email_verified,
+          username: row.username,
+          avatar: '',
+          tokenVersion: normalizeRevision(row.token_version),
+          createdAt: toIsoDate(row.created_at),
+          lastActiveAt: row.last_active_at ? toIsoDate(row.last_active_at) : null
+        };
+      }
+      const db = readJsonDb();
+      const user = db.users.find(item => item.id === userId);
+      if (!user) return null;
+      return {
+        id: user.id,
+        phone: user.phone || '',
+        email: user.email || '',
+        emailVerified: !!user.emailVerified,
+        username: user.username,
+        avatar: '',
+        tokenVersion: normalizeRevision(user.tokenVersion),
+        createdAt: user.createdAt,
+        lastActiveAt: user.lastActiveAt || null
+      };
+    },
+
     async createUser({ phone = '', email = '', username, passwordHash, emailVerified = false }) {
       const now = new Date().toISOString();
       const normalizedEmail = normalizeEmail(email);

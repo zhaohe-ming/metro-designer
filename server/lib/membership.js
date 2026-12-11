@@ -368,12 +368,19 @@ function createMembershipService({
     return false;
   }
 
+  const loadUserLite = (userId) => {
+    if (!userId || !storage) return Promise.resolve(null);
+    return typeof storage.findUserAuthSummary === 'function'
+      ? storage.findUserAuthSummary(userId)
+      : storage.findUserById(userId);
+  };
+
   async function canUserAcquireEntitlement(userId) {
     const mode = getMode();
     if (mode === 'off') {
       return { allowed: false, mode, isAdmin: false, status: 404, reason: '会员功能当前未开放' };
     }
-    const user = userId ? await storage.findUserById(userId) : null;
+    const user = userId ? await loadUserLite(userId) : null;
     if (!user) {
       return { allowed: false, mode, isAdmin: false, status: 404, reason: '用户不存在' };
     }
@@ -428,6 +435,15 @@ function createMembershipService({
         );
         ALTER TABLE user_entitlements ADD COLUMN IF NOT EXISTS admin_override_phase TEXT;
         ALTER TABLE user_entitlements ADD COLUMN IF NOT EXISTS pending_invite_code TEXT;
+        CREATE SEQUENCE IF NOT EXISTS founding_member_number_seq START WITH 1;
+        CREATE UNIQUE INDEX IF NOT EXISTS user_entitlements_founding_number_unique_idx
+          ON user_entitlements(founding_number)
+          WHERE founding_number IS NOT NULL;
+        SELECT setval(
+          'founding_member_number_seq',
+          GREATEST(COALESCE((SELECT MAX(founding_number) FROM user_entitlements), 0), 1),
+          COALESCE((SELECT MAX(founding_number) FROM user_entitlements), 0) > 0
+        );
 
         CREATE TABLE IF NOT EXISTS invite_codes (
           code TEXT PRIMARY KEY,
@@ -457,6 +473,9 @@ function createMembershipService({
         );
         ALTER TABLE invite_redemptions ADD COLUMN IF NOT EXISTS code_kind TEXT NOT NULL DEFAULT 'single';
         CREATE INDEX IF NOT EXISTS invite_redemptions_user_idx ON invite_redemptions(user_id, redeemed_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS invite_redemptions_user_beta_free_unique_idx
+          ON invite_redemptions(user_id)
+          WHERE code_kind = 'beta_free';
       `);
     }
     await schemaPromise;
@@ -520,8 +539,9 @@ function createMembershipService({
 
   async function nextFoundingNumber(client) {
     if (client) {
-      const { rows } = await client.query('SELECT COALESCE(MAX(founding_number), 0) AS max_num FROM user_entitlements');
-      return Number(rows[0]?.max_num || 0) + 1;
+      // 使用 PostgreSQL 原子序列，彻底消除高并发核销买断码时的 MAX + 1 重号竞态
+      const { rows } = await client.query("SELECT nextval('founding_member_number_seq')::int AS next_num");
+      return Number(rows[0]?.next_num || 1);
     }
     const db = ensureJsonSections(readJsonDb());
     let maxNum = 0;
@@ -556,7 +576,7 @@ function createMembershipService({
         limits: makeUnrestrictedLimits(aiDefaults)
       };
     }
-    const user = await storage.findUserById(userId);
+    const user = await loadUserLite(userId);
     if (!user) {
       return {
         mode,
@@ -618,7 +638,7 @@ function createMembershipService({
   }
 
   async function setAdminOverride(userId, tierOrOptions) {
-    const user = await storage.findUserById(userId);
+    const user = await loadUserLite(userId);
     if (!user || !isAdminEmail(user.email)) {
       const err = new Error('仅管理员可使用内测身份切换');
       err.status = 403;
@@ -853,7 +873,7 @@ function createMembershipService({
    * 绝不扣减邀请码名额、绝不修改任何用户真实权益或兑换记录。
    */
   async function simulateAdminRedeemInvite(adminUserId, rawCode, { nowMs = Date.now(), scenario = {} } = {}) {
-    const adminUser = await storage.findUserById(adminUserId);
+    const adminUser = await loadUserLite(adminUserId);
     if (!adminUser || !isAdminEmail(adminUser.email)) {
       throw Object.assign(new Error('仅管理员可执行模拟兑换演练'), { status: 403 });
     }
@@ -1126,6 +1146,19 @@ function createMembershipService({
         };
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
+        if (err && err.code === '23505') {
+          const constraint = String(err.constraint || err.detail || '');
+          if (constraint.includes('beta_free')) {
+            throw Object.assign(
+              new Error('每个账号仅可核销一次内测免费体验码；如需长期解锁 Pro，可使用早鸟付费买断码'),
+              { status: 409 }
+            );
+          }
+          if (constraint.includes('founding_number')) {
+            throw Object.assign(new Error('创始编号分配冲突，请稍后重试'), { status: 409 });
+          }
+          throw Object.assign(new Error('您已兑换过该邀请码'), { status: 409 });
+        }
         throw err;
       } finally {
         client.release();

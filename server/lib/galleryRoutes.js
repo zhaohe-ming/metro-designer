@@ -16,9 +16,13 @@ module.exports = function registerGallery(app, ctx) {
   const writeLimit=rateLimit({windowMs:60000,max:40,standardHeaders:true,legacyHeaders:false,message:{message:'操作较频繁，请稍后再试'}});
   const submitLimit=rateLimit({windowMs:3600000,max:20,standardHeaders:true,legacyHeaders:false,message:{message:'提交较频繁，请稍后再试'}});
   const admins=resolveGalleryAdmins(process.env.GALLERY_ADMIN_EMAILS);
+  const findAuthUser = (userId) =>
+    typeof storage.findUserAuthSummary === 'function'
+      ? storage.findUserAuthSummary(userId)
+      : storage.findUserById(userId);
   const verified=async req=>{const user=await storage.findUserById(req.userId);if(!user?.emailVerified)throw fail('请先完成邮箱验证',403);return user;};
-  const admin=async req=>{const user=await verified(req);if(!admins.has(user.email.toLowerCase()))throw fail('此操作需要审核权限',403);return user;};
-  const publicWork=async id=>{const work=await store.get(id);if(!work?.published||work.visibility!=='public')throw fail('作品暂未公开',404);return work;};
+  const admin=async req=>{const user=await findAuthUser(req.userId);if(!user?.emailVerified)throw fail('请先完成邮箱验证',403);if(!admins.has(user.email.toLowerCase()))throw fail('此操作需要审核权限',403);return user;};
+  const publicWork=async id=>{const work=await store.getPublicDetail(id);if(!work)throw fail('作品暂未公开',404);return work;};
   const owned=async req=>{const work=await store.get(req.params.id);if(!work||work.ownerId!==req.userId)throw fail('作品不存在',404);return work;};
   const version=(req,work)=>{if(req.body.version!==work.version)throw fail('作品已更新，请刷新后重试',409);};
   const author=user=>({name:user.username||'线网设计者',avatar:/^data:image\/(png|jpeg|webp);base64,/.test(user.avatar||'')?user.avatar:'',official:false});
@@ -28,7 +32,7 @@ module.exports = function registerGallery(app, ctx) {
     if(pub.baseMap==='amap'&&pub.cover)return stripLegacyStationLabels(pub.cover);
     if(previewCache.has(cacheKey))return previewCache.get(cacheKey);
     const svg=artwork(pub).svg;
-    while(previewCache.size>=48)previewCache.delete(previewCache.keys().next().value);
+    while(previewCache.size>=64)previewCache.delete(previewCache.keys().next().value);
     previewCache.set(cacheKey,svg);return svg;
   };
   function wgs84ToGcj02(lng,lat){
@@ -63,11 +67,11 @@ module.exports = function registerGallery(app, ctx) {
   }
   function image(res,svg,cache='private, no-store'){res.set('Cache-Control',cache);res.set('Content-Security-Policy',"default-src 'none'; img-src data:; style-src 'unsafe-inline'");res.type('image/svg+xml').send(svg);}
   async function enrich(works,userId,owner=false){const reactions=await store.reactions(works.map(w=>w.id),userId);return works.map(w=>({...summary(w,owner),...reactions[w.id],version:owner?w.version:undefined}));}
-  app.get('/api/gallery/session',optional,wrap(async(req,res)=>{const user=req.userId?await storage.findUserById(req.userId):null;res.set('Cache-Control','private, no-store').json({admin:!!user?.emailVerified&&admins.has(user.email.toLowerCase())});}));
+  app.get('/api/gallery/session',optional,wrap(async(req,res)=>{const user=req.userId?await findAuthUser(req.userId):null;res.set('Cache-Control','private, no-store').json({admin:!!user?.emailVerified&&admins.has(user.email.toLowerCase())});}));
   app.get('/api/gallery/works',optional,wrap(async(req,res)=>{
     const q=String(req.query.q||'').slice(0,100).toLowerCase(),category=String(req.query.category||''),base=String(req.query.base||'');
     let works=(await store.list()).filter(w=>{const p=w.published;return(!q||`${p.title} ${p.description} ${p.city} ${p.author.name}`.toLowerCase().includes(q))&&(!category||p.category===category)&&(!base||p.baseMap===base);});
-    if(req.query.saved==='1'){if(!req.userId)throw fail('登录后查看收藏',401);const r=await store.reactions(works.map(w=>w.id),req.userId);works=works.filter(w=>r[w.id].saved);}
+    if(req.query.saved==='1'){if(!req.userId)throw fail('登录后查看收藏',401);const savedSet=await store.savedWorkIds(req.userId);works=works.filter(w=>savedSet.has(w.id));}
     works.sort((a,b)=>(req.query.sort==='latest'?0:Number(b.featured)-Number(a.featured))||String(b.publishedAt).localeCompare(String(a.publishedAt))||a.id.localeCompare(b.id));
     const page=Math.max(1,Math.min(10000,parseInt(req.query.page,10)||1)),size=12;
     res.set('Cache-Control','private, no-store').json({works:await enrich(works.slice((page-1)*size,page*size),req.userId),total:works.length,page});
@@ -80,7 +84,28 @@ module.exports = function registerGallery(app, ctx) {
     const key=`${req.userId}:${map.id}:${map.updatedAt}:${JSON.stringify(data.coverCrop)}`;
     image(res,req.body.diagramOnly===true?artwork(data).svg:await cover(data,key));
   }));
-  app.get('/api/gallery/works/:id/cover',wrap(async(req,res)=>{const work=await publicWork(req.params.id);const svg=renderCoverSvg(work.published,`cover:${work.id}:${work.published.revision}:v2`);const etag=`"${work.published.revision}-v2"`;res.set('ETag',etag);if(req.headers['if-none-match']===etag)return res.status(304).end();image(res,svg,'public, max-age=300');}));
+  app.get('/api/gallery/works/:id/cover',wrap(async(req,res)=>{
+    const meta=await store.getCoverMeta(req.params.id);
+    if(!meta)throw fail('作品暂未公开',404);
+    const etag=`"${meta.revision}-v2"`;
+    res.set('ETag',etag);
+    if(req.headers['if-none-match']===etag){
+      res.set('Cache-Control','public, max-age=3600, stale-while-revalidate=86400');
+      return res.status(304).end();
+    }
+    const cacheKey=`cover:${req.params.id}:${meta.revision}:v2`;
+    let svg=previewCache.get(cacheKey);
+    if(!svg){
+      const pub=await store.getPublishedForCover(req.params.id,meta.baseMap);
+      if(!pub)throw fail('作品暂未公开',404);
+      svg=renderCoverSvg(pub,cacheKey);
+      if(meta.baseMap==='amap'&&svg){
+        while(previewCache.size>=64)previewCache.delete(previewCache.keys().next().value);
+        previewCache.set(cacheKey,svg);
+      }
+    }
+    image(res,svg,'public, max-age=3600, stale-while-revalidate=86400');
+  }));
   app.get('/api/gallery/works/:id',optional,wrap(async(req,res)=>{const work=await publicWork(req.params.id);const [info]=await enrich([work],req.userId);res.set('Cache-Control','private, no-store').json({work:{...info,snapshot:work.published.snapshot}});}));
   app.post('/api/gallery/works/:id/fork',optional,writeLimit,wrap(async(req,res)=>{
     const work=await publicWork(req.params.id);if(!work.published.allowFork)throw fail('作者选择了仅供展示',403);
