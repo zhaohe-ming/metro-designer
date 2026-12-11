@@ -634,6 +634,14 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
     videoSectionOffsets.set(secId, meta.directedOffset);
   });
   const videoStationTangentAngles = computeStationTangentAngles(allStations, allSections, stationWorld);
+  const videoTransferLinks = (settings.transferLinks || [])
+    .map((link) => {
+      const stA = stationById.get(link.fromStationId);
+      const stB = stationById.get(link.toStationId);
+      if (!stA || !stB || isJunctionStation(stA) || isJunctionStation(stB)) return null;
+      return { link, stA, stB };
+    })
+    .filter((item): item is { link: NonNullable<MapSettings['transferLinks']>[number]; stA: Station; stB: Station } => item !== null);
 
   const sectionPoints = new Map(
     allSections.map((section) => [
@@ -1988,7 +1996,110 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         });
       }
 
+      const drawOutOfStationTransferLinks = (settled: number, previewGhost: boolean) => {
+        if (videoTransferLinks.length === 0) return;
+        const transferW = Math.max(1.8 * uiScale, baseLw * 0.56);
+        const dashScale = Math.max(0.75, transferW / 3.2);
+        const transferStroke = usesDarkVideoSurface ? '#cbd5e1' : '#475569';
+        const fadeFrames = Math.max(8, Math.round(popSpanFrames * 1.15));
+
+        const resolveStationCanvasPt = (st: Station, activeCount: number) => {
+          const singleNudge = activeCount <= 1 ? videoParallelLayout.stationTrackNudges.get(st.id) : undefined;
+          if (singleNudge) {
+            const bw = stationWorld(st);
+            return worldToCanvas({ x: bw.x + singleNudge.dx, y: bw.y + singleNudge.dy });
+          }
+          return toCanvasPoint(st);
+        };
+
+        videoTransferLinks.forEach(({ link, stA, stB }) => {
+          const arrA = stationArrivalsMap.get(stA.id) || [];
+          const arrB = stationArrivalsMap.get(stB.id) || [];
+          const activeA = previewGhost ? [] : arrA.filter((a) => evalFrame >= a.frame);
+          const activeB = previewGhost ? [] : arrB.filter((a) => evalFrame >= a.frame);
+          const isOpen = !previewGhost && activeA.length > 0 && activeB.length > 0;
+
+          if (!isOpen && (unopenedStyle !== 'ghost' || overlayOnly)) return;
+
+          const pA = resolveStationCanvasPt(stA, activeA.length);
+          const pB = resolveStationCanvasPt(stB, activeB.length);
+
+          if (!isOpen) {
+            ctx.save();
+            ctx.globalAlpha = previewGhost ? 0.36 : 0.48;
+            ctx.strokeStyle = mutedLineColor;
+            ctx.lineWidth = Math.max(1.3 * uiScale, transferW * 0.85);
+            ctx.lineCap = 'round';
+            ctx.setLineDash([4.8 * dashScale, 4.2 * dashScale]);
+            ctx.beginPath();
+            ctx.moveTo(pA.x, pA.y);
+            ctx.lineTo(pB.x, pB.y);
+            ctx.stroke();
+            ctx.restore();
+            return;
+          }
+
+          const bothOpenFrame = Math.max(arrA[0].frame, arrB[0].frame);
+          const revealU = outCubic((evalFrame - bothOpenFrame) / fadeFrames);
+          const alpha = clamp01(revealU * settled);
+          if (alpha <= 0.01) return;
+
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          // 底色护边防止跨线糊色
+          ctx.globalAlpha = alpha * 0.9;
+          ctx.strokeStyle = surfaceCasingColor;
+          ctx.lineWidth = transferW + 3 * dashScale;
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(pA.x, pA.y);
+          ctx.lineTo(pB.x, pB.y);
+          ctx.stroke();
+
+          // 制图标准站外换乘虚线
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = transferStroke;
+          ctx.lineWidth = transferW;
+          ctx.setLineDash([5.5 * dashScale, 4.5 * dashScale]);
+          ctx.beginPath();
+          ctx.moveTo(pA.x, pA.y);
+          ctx.lineTo(pB.x, pB.y);
+          ctx.stroke();
+
+          // 可选站外换乘备注胶囊（线段足够长时于中点清晰呈现）
+          const segLen = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+          if (link.label && !overlayOnly && segLen >= 42 * uiScale) {
+            const midX = (pA.x + pB.x) / 2;
+            const midY = (pA.y + pB.y) / 2;
+            const fontSize = Math.max(9 * uiScale, 10.2 * uiScale * clamp(Math.pow(camRatio, 0.25), 0.9, 1.2));
+            ctx.font = `600 ${fontSize}px ${SANS_STACK}`;
+            const textW = ctx.measureText(link.label).width;
+            const padX = 6 * uiScale;
+            const pillW = textW + padX * 2;
+            const pillH = fontSize + 6 * uiScale;
+
+            ctx.setLineDash([]);
+            roundRect(ctx, midX - pillW / 2, midY - pillH / 2, pillW, pillH, pillH / 2);
+            ctx.fillStyle = usesDarkVideoSurface ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+            ctx.fill();
+            ctx.strokeStyle = usesDarkVideoSurface ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.35)';
+            ctx.lineWidth = Math.max(0.8 * uiScale, 1 * uiScale);
+            ctx.setLineDash([3 * uiScale, 2 * uiScale]);
+            ctx.stroke();
+
+            ctx.setLineDash([]);
+            ctx.fillStyle = usesDarkVideoSurface ? '#e2e8f0' : '#334155';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(link.label, midX, midY + 0.5 * uiScale);
+          }
+          ctx.restore();
+        });
+      };
+
       if (introPreview) {
+        drawOutOfStationTransferLinks(0.8, true);
         allStations.forEach((st) => drawStationNode(st, -1));
         return { openedLineCount: 0, openedStationCount: 0, totalKm: 0, activePlans: [] as Array<{ plan: SegmentPlan; u: number }> };
       }
@@ -2111,6 +2222,9 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
           ctx.restore();
         }
       });
+
+      // 3.5 站外换乘虚线（当两端车站均已开通时平滑淡入；未开通时在 ghost 模式下以规划虚线呈现）
+      drawOutOfStationTransferLinks(settledAlpha, false);
 
       // 4. 站点圆点与换乘枢纽符号
       const activeStationLines = new Map<string, Set<string>>();

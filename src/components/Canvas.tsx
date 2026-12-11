@@ -128,7 +128,10 @@ import {
   getDefaultCanvasBackground,
   GUIDE_THRESHOLD_DEG,
   LabelRect,
+  REFERENCE_BG_MAX_SCALE,
+  REFERENCE_BG_MIN_SCALE,
   ReferenceBgImageState,
+  scaleReferenceImageCentered,
   SECTION_HIT_STROKE_WIDTH,
   SNAP_ANGLES,
   SNAP_MAX_PERP_SCREEN_PX,
@@ -413,6 +416,7 @@ const Canvas: React.FC<CanvasProps> = ({
     getDefaultCanvasBackground(mapSettings.canvasTheme)
   );
   const [canvasBackgroundImage, setCanvasBackgroundImage] = useState<ReferenceBgImageState | null>(null);
+  const [referenceBgCalibrating, setReferenceBgCalibrating] = useState(false);
   const referenceBgUrlRef = useRef<string | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<{ visible: boolean; x: number; y: number }>({
     visible: false,
@@ -1198,6 +1202,10 @@ const Canvas: React.FC<CanvasProps> = ({
       }
 
       if (e.key === 'Escape') {
+        if (referenceBgCalibrating) {
+          setReferenceBgCalibrating(false);
+          return;
+        }
         if (pendingTransferFromId) {
           setPendingTransferFromId(null);
           setTransferHoverWorld(null);
@@ -1380,6 +1388,7 @@ const Canvas: React.FC<CanvasProps> = ({
     routePickTarget,
     routePlannerOpen,
     pendingTransferFromId,
+    referenceBgCalibrating,
     editingTransferLink,
     searchOpen,
     selectedStationIds.size,
@@ -1427,6 +1436,12 @@ const Canvas: React.FC<CanvasProps> = ({
     }
     referenceBgUrlRef.current = nextUrl;
   }, [canvasBackgroundImage?.url]);
+
+  useEffect(() => {
+    if (!canvasBackgroundImage || isAmapMode || readOnly || terrainEditMode) {
+      setReferenceBgCalibrating(false);
+    }
+  }, [canvasBackgroundImage, isAmapMode, readOnly, terrainEditMode]);
 
   useEffect(() => {
     return () => {
@@ -1887,12 +1902,16 @@ const Canvas: React.FC<CanvasProps> = ({
     if (layer) {
       layer.listening(
         canvasSceneReady &&
-          (readOnly || Boolean(routePickTarget) || Boolean(pendingTransferFromId) || activeTool !== 'pan') &&
+          (readOnly ||
+            Boolean(routePickTarget) ||
+            Boolean(pendingTransferFromId) ||
+            referenceBgCalibrating ||
+            activeTool !== 'pan') &&
           !isSpaceHeld
       );
       layer.batchDraw?.();
     }
-  }, [canvasSceneReady, readOnly, routePickTarget, pendingTransferFromId, activeTool, isSpaceHeld]);
+  }, [canvasSceneReady, readOnly, routePickTarget, pendingTransferFromId, referenceBgCalibrating, activeTool, isSpaceHeld]);
 
   useLayoutEffect(() => {
     committedViewportRef.current = { x: position.x, y: position.y, scale };
@@ -3328,7 +3347,7 @@ const Canvas: React.FC<CanvasProps> = ({
       if (activeTool === 'pan') {
         setIsDragging(true);
         if (!isAmapMode) startCanvasInteraction();
-      } else if (!terrainEditMode && activeTool === 'select' && !readOnly) {
+      } else if (!terrainEditMode && !referenceBgCalibrating && activeTool === 'select' && !readOnly) {
         const worldPos = getPointerWorldPosition(stage, pointer);
         setMarqueeWorldRect({
           x1: worldPos.x,
@@ -4225,9 +4244,17 @@ const Canvas: React.FC<CanvasProps> = ({
         url: objectUrl,
         image: img,
         ...placement,
+        baseWidth: placement.width,
+        baseHeight: placement.height,
+        scale: 1,
         opacity: 0.8
       });
-      message.success?.(isEn ? 'Reference image imported' : '参考底图已导入（将随线路同步缩放与平移）');
+      setReferenceBgCalibrating(false);
+      message.success?.(
+        isEn
+          ? 'Reference image imported (click Calibrate or right-click to adjust)'
+          : '参考底图已导入（可点击「校准参考图」或右键画布微调位置与缩放）'
+      );
     };
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
@@ -4238,10 +4265,59 @@ const Canvas: React.FC<CanvasProps> = ({
   };
 
   const handleSetReferenceBgOpacity = (opacity: number) => {
-    setCanvasBackgroundImage((prev) => (prev ? { ...prev, opacity } : null));
+    const safeOpacity = Math.max(0.1, Math.min(1, opacity));
+    setCanvasBackgroundImage((prev) => (prev ? { ...prev, opacity: safeOpacity } : null));
   };
 
+  const handleSetReferenceBgScale = (nextScale: number) => {
+    setCanvasBackgroundImage((prev) => (prev ? scaleReferenceImageCentered(prev, nextScale) : null));
+  };
+
+  const handleResetReferenceBgPlacement = () => {
+    setCanvasBackgroundImage((prev) => {
+      if (!prev) return null;
+      const stage = stageRef.current;
+      const curScale = stage?.scaleX?.() || scale || 1;
+      const curPos = stage?.position?.() || position || { x: 0, y: 0 };
+      const placement = computeReferenceImageWorldPlacement({
+        naturalWidth: prev.image.naturalWidth || prev.image.width || prev.baseWidth,
+        naturalHeight: prev.image.naturalHeight || prev.image.height || prev.baseHeight,
+        stageWidth: stageSize.width,
+        stageHeight: stageSize.height,
+        stageScale: curScale,
+        stagePosition: curPos
+      });
+      return {
+        ...prev,
+        ...placement,
+        baseWidth: placement.width,
+        baseHeight: placement.height,
+        scale: 1
+      };
+    });
+  };
+
+  const handleToggleReferenceBgCalibrating = useCallback(() => {
+    if (readOnly || isAmapMode || !canvasBackgroundImage) return;
+    setReferenceBgCalibrating((prev) => {
+      const next = !prev;
+      if (next) {
+        setTerrainEditMode(false);
+        setSelectedStationIds(new Set());
+        setSelectedSectionId(null);
+        setSelectedWaypoint(null);
+        setArcEditorWaypoint(null);
+        setPendingTransferFromId(null);
+        setEditingTransferLink(null);
+      } else {
+        message.success?.(isEn ? 'Reference image locked' : '参考底图已锁定');
+      }
+      return next;
+    });
+  }, [readOnly, isAmapMode, canvasBackgroundImage, isEn]);
+
   const handleClearReferenceBgImage = () => {
+    setReferenceBgCalibrating(false);
     setCanvasBackgroundImage(null);
   };
 
@@ -4848,7 +4924,7 @@ const Canvas: React.FC<CanvasProps> = ({
   );
 
   const fastNetworkScene = useMemo<FastNetworkScene | null>(() => {
-    if (!canvasSceneReady || isAmapMode || terrainEditMode || !useFastInteractionProxy) {
+    if (!canvasSceneReady || isAmapMode || terrainEditMode || referenceBgCalibrating || !useFastInteractionProxy) {
       return null;
     }
 
@@ -5043,6 +5119,7 @@ const Canvas: React.FC<CanvasProps> = ({
     canvasSceneReady,
     isAmapMode,
     terrainEditMode,
+    referenceBgCalibrating,
     useFastInteractionProxy,
     preparedLineSegments,
     segmentBoundsBySectionId,
@@ -5103,27 +5180,31 @@ const Canvas: React.FC<CanvasProps> = ({
   canDragLineBadgesRef.current = canDragLineBadges;
 
   useLayoutEffect(() => {
-    const allowNodeHits = readOnly || Boolean(routePickTarget) || Boolean(pendingTransferFromId) || activeTool !== 'pan';
-    const canListenLayer = canvasSceneReady && !isMapInteracting && allowNodeHits && !isSpaceHeld;
-    const canListenGroup = !terrainEditMode && !isMapInteracting && allowNodeHits && !isSpaceHeld;
+    const allowNodeHits =
+      readOnly || Boolean(routePickTarget) || Boolean(pendingTransferFromId) || activeTool !== 'pan';
+    const canListenLayer =
+      canvasSceneReady && !isMapInteracting && (allowNodeHits || referenceBgCalibrating) && !isSpaceHeld;
+    const canListenGroup =
+      !terrainEditMode && !referenceBgCalibrating && !isMapInteracting && allowNodeHits && !isSpaceHeld;
     if (!interactionSnapshotActiveRef.current) {
       mainNetworkLayerRef.current?.listening?.(canListenLayer);
     }
     mainNetworkGroupRef.current?.listening?.(canListenGroup);
     stationGroupNodeMapRef.current.forEach((node) => {
-      node?.draggable?.(canDragEditableNodes);
+      node?.draggable?.(canDragEditableNodes && !referenceBgCalibrating);
     });
     waypointNodeMapRef.current.forEach((node) => {
-      node?.draggable?.(canDragEditableNodes);
+      node?.draggable?.(canDragEditableNodes && !referenceBgCalibrating);
     });
     lineBadgeNodeMapRef.current.forEach((node) => {
-      node?.listening?.(canDragLineBadges);
-      node?.draggable?.(canDragLineBadges);
+      node?.listening?.(canDragLineBadges && !referenceBgCalibrating);
+      node?.draggable?.(canDragLineBadges && !referenceBgCalibrating);
     });
   }, [
     canvasSceneReady,
     isMapInteracting,
     terrainEditMode,
+    referenceBgCalibrating,
     readOnly,
     routePickTarget,
     pendingTransferFromId,
@@ -6034,21 +6115,23 @@ const Canvas: React.FC<CanvasProps> = ({
   const drawSnapStation = drawSnapStationId ? stationById.get(drawSnapStationId) || null : null;
 
   const activeCanvasCursor =
-    pendingTransferFromId || routePickTarget
-      ? 'crosshair'
-      : hoveredTransferLinkId && !readOnly
-        ? 'pointer'
-        : isSpaceHeld || activeTool === 'pan'
-          ? isDragging
-            ? 'grabbing'
-            : 'grab'
-          : terrainEditMode
-            ? terrainTool === 'select'
-              ? 'default'
-              : 'crosshair'
-            : activeTool === 'draw'
-              ? 'crosshair'
-              : 'default';
+    referenceBgCalibrating
+      ? 'move'
+      : pendingTransferFromId || routePickTarget
+        ? 'crosshair'
+        : hoveredTransferLinkId && !readOnly
+          ? 'pointer'
+          : isSpaceHeld || activeTool === 'pan'
+            ? isDragging
+              ? 'grabbing'
+              : 'grab'
+            : terrainEditMode
+              ? terrainTool === 'select'
+                ? 'default'
+                : 'crosshair'
+              : activeTool === 'draw'
+                ? 'crosshair'
+                : 'default';
 
   const openTransferLinkEditor = useCallback(
     (linkId: string) => {
@@ -6421,7 +6504,7 @@ const Canvas: React.FC<CanvasProps> = ({
           })}
         </div>
 
-        {!readOnly && !terrainEditMode && (isLightCityMode || activeTool === 'draw') && (
+        {!readOnly && !terrainEditMode && (isLightCityMode || activeTool === 'draw' || (!isAmapMode && Boolean(canvasBackgroundImage))) && (
           <div className="metro-canvas-tools__subrow">
             {isLightCityMode && (
               <button
@@ -6429,6 +6512,7 @@ const Canvas: React.FC<CanvasProps> = ({
                 className="metro-draw-subbar__pill metro-lightcity-entry-btn"
                 onClick={() => {
                   liftDrawingPen();
+                  setReferenceBgCalibrating(false);
                   setSelectedStationIds(new Set());
                   setSelectedSectionId(null);
                   setSelectedWaypoint(null);
@@ -6438,6 +6522,17 @@ const Canvas: React.FC<CanvasProps> = ({
               >
                 <CompassOutlined />
                 <span>{isEn ? 'Edit Basemap' : '编辑底图'}</span>
+              </button>
+            )}
+
+            {!isAmapMode && canvasBackgroundImage && !referenceBgCalibrating && (
+              <button
+                type="button"
+                className="metro-draw-subbar__pill metro-lightcity-entry-btn"
+                onClick={handleToggleReferenceBgCalibrating}
+              >
+                <DragOutlined />
+                <span>{isEn ? 'Calibrate Reference' : '校准参考图'}</span>
               </button>
             )}
 
@@ -6678,6 +6773,83 @@ const Canvas: React.FC<CanvasProps> = ({
         onUpdateLegend={handleUpdateLegend}
       />
 
+      {referenceBgCalibrating && !readOnly && !isAmapMode && canvasBackgroundImage ? (
+        <div
+          className="metro-ref-bg-bar"
+          role="region"
+          aria-label={isEn ? 'Calibrate reference image' : '校准参考底图'}
+          onMouseDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+        >
+          <span className="metro-ref-bg-bar__badge">
+            <span className="metro-ref-bg-bar__dot" aria-hidden="true" />
+            <span>{isEn ? 'Drag image to align' : '拖动底图对齐线路'}</span>
+          </span>
+          <span className="metro-ref-bg-bar__divider" aria-hidden="true" />
+          <div className="metro-ref-bg-bar__control">
+            <span className="metro-ref-bg-bar__label">{isEn ? 'Scale' : '缩放'}</span>
+            <button
+              type="button"
+              className="metro-ref-bg-bar__step-btn"
+              aria-label={isEn ? 'Decrease scale' : '缩小参考底图'}
+              onClick={() => handleSetReferenceBgScale(canvasBackgroundImage.scale - 0.05)}
+            >
+              −
+            </button>
+            <input
+              type="range"
+              className="metro-ref-bg-bar__slider"
+              aria-label={isEn ? 'Reference image scale' : '参考底图缩放比例'}
+              min={REFERENCE_BG_MIN_SCALE}
+              max={REFERENCE_BG_MAX_SCALE}
+              step={0.01}
+              value={canvasBackgroundImage.scale}
+              onChange={(e) => handleSetReferenceBgScale(parseFloat(e.target.value))}
+            />
+            <button
+              type="button"
+              className="metro-ref-bg-bar__step-btn"
+              aria-label={isEn ? 'Increase scale' : '放大参考底图'}
+              onClick={() => handleSetReferenceBgScale(canvasBackgroundImage.scale + 0.05)}
+            >
+              +
+            </button>
+            <span className="metro-ref-bg-bar__value">{Math.round(canvasBackgroundImage.scale * 100)}%</span>
+          </div>
+          <span className="metro-ref-bg-bar__divider" aria-hidden="true" />
+          <div className="metro-ref-bg-bar__control">
+            <span className="metro-ref-bg-bar__label">{isEn ? 'Opacity' : '透明度'}</span>
+            <input
+              type="range"
+              className="metro-ref-bg-bar__slider"
+              aria-label={isEn ? 'Reference image opacity' : '参考底图透明度'}
+              min={0.15}
+              max={1}
+              step={0.05}
+              value={canvasBackgroundImage.opacity}
+              onChange={(e) => handleSetReferenceBgOpacity(parseFloat(e.target.value))}
+            />
+            <span className="metro-ref-bg-bar__value">{Math.round(canvasBackgroundImage.opacity * 100)}%</span>
+          </div>
+          <div className="metro-ref-bg-bar__actions">
+            <button
+              type="button"
+              className="metro-ref-bg-bar__ghost-btn"
+              onClick={handleResetReferenceBgPlacement}
+            >
+              {isEn ? 'Reset' : '居中重置'}
+            </button>
+            <button
+              type="button"
+              className="metro-ref-bg-bar__done-btn"
+              onClick={handleToggleReferenceBgCalibrating}
+            >
+              {isEn ? 'Done & Lock' : '完成锁定'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {pendingTransferFromId && !readOnly ? (
         <div className="metro-transfer-pick-banner" role="status" onMouseDown={(e) => e.stopPropagation()}>
           <span className="metro-transfer-pick-banner__dash" aria-hidden="true" />
@@ -6879,7 +7051,7 @@ const Canvas: React.FC<CanvasProps> = ({
                   }}
                 />
               )}
-              {!isAmapMode && canvasBackgroundImage && (
+              {!isAmapMode && canvasBackgroundImage && !referenceBgCalibrating && (
                 <KonvaImage
                   name="reference-bg-image"
                   image={canvasBackgroundImage.image}
@@ -6953,9 +7125,75 @@ const Canvas: React.FC<CanvasProps> = ({
                 onCommitLightCityUpdate={commitLightCityUpdate}
               />
 
+              {!readOnly && !isAmapMode && referenceBgCalibrating && canvasBackgroundImage && (() => {
+                const invS = 1 / Math.max(0.25, viewportScaleForHit);
+                const handleSz = 8 * invS;
+                const w = canvasBackgroundImage.width;
+                const h = canvasBackgroundImage.height;
+                return (
+                  <Group
+                    name="reference-bg-calibrator"
+                    x={canvasBackgroundImage.x}
+                    y={canvasBackgroundImage.y}
+                    draggable={!isSpaceHeld}
+                    onDragMove={(e) => {
+                      const nx = e.target.x();
+                      const ny = e.target.y();
+                      setCanvasBackgroundImage((prev) => (prev ? { ...prev, x: nx, y: ny } : null));
+                    }}
+                    onDragEnd={(e) => {
+                      const nx = e.target.x();
+                      const ny = e.target.y();
+                      setCanvasBackgroundImage((prev) => (prev ? { ...prev, x: nx, y: ny } : null));
+                    }}
+                  >
+                    <KonvaImage
+                      image={canvasBackgroundImage.image}
+                      x={0}
+                      y={0}
+                      width={w}
+                      height={h}
+                      opacity={canvasBackgroundImage.opacity}
+                      perfectDrawEnabled={false}
+                    />
+                    <Rect
+                      x={0}
+                      y={0}
+                      width={w}
+                      height={h}
+                      stroke="#2563eb"
+                      strokeWidth={2 * invS}
+                      dash={[8 * invS, 5 * invS]}
+                      listening={false}
+                      perfectDrawEnabled={false}
+                    />
+                    {[
+                      [0, 0],
+                      [w, 0],
+                      [0, h],
+                      [w, h]
+                    ].map(([cx, cy], idx) => (
+                      <Rect
+                        key={`ref-corner-${idx}`}
+                        x={cx - handleSz / 2}
+                        y={cy - handleSz / 2}
+                        width={handleSz}
+                        height={handleSz}
+                        cornerRadius={2 * invS}
+                        fill="#ffffff"
+                        stroke="#2563eb"
+                        strokeWidth={1.8 * invS}
+                        listening={false}
+                        perfectDrawEnabled={false}
+                      />
+                    ))}
+                  </Group>
+                );
+              })()}
+
               <Group
                 ref={mainNetworkGroupRef}
-                opacity={terrainEditMode ? 0.32 : 1}
+                opacity={terrainEditMode ? 0.32 : referenceBgCalibrating ? 0.78 : 1}
               >
               {renderedTrackLines}
 
@@ -7858,6 +8096,7 @@ const Canvas: React.FC<CanvasProps> = ({
         canvasBackgroundColor={canvasBackgroundColor}
         hasReferenceBgImage={Boolean(canvasBackgroundImage)}
         referenceBgOpacity={canvasBackgroundImage?.opacity ?? 0.8}
+        referenceBgCalibrating={referenceBgCalibrating}
         canvasContextMenu={canvasContextMenu}
         sectionContextMenu={sectionContextMenu}
         stationContextMenu={stationContextMenu}
@@ -7874,6 +8113,7 @@ const Canvas: React.FC<CanvasProps> = ({
         onOpenCheatsheet={() => setOnboardingState({ open: true, view: 'cheatsheet' })}
         onSetCanvasColorModal={setCanvasColorModal}
         onSetReferenceBgOpacity={handleSetReferenceBgOpacity}
+        onToggleReferenceBgCalibrating={!readOnly && !isAmapMode ? handleToggleReferenceBgCalibrating : undefined}
         onClearReferenceBgImage={handleClearReferenceBgImage}
         onSetCanvasBackgroundColor={setCanvasBackgroundColor}
         onBeginInteraction={onBeginInteraction}

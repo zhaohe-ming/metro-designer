@@ -165,7 +165,41 @@ export interface ReferenceBgImageState {
   y: number;
   width: number;
   height: number;
+  /** 导入初始适配尺寸（供缩放比例 100% 基准与居中重置使用） */
+  baseWidth: number;
+  baseHeight: number;
+  /** 相对初始适配尺寸的缩放倍率（0.15..4.0） */
+  scale: number;
   opacity: number;
+}
+
+export const REFERENCE_BG_MIN_SCALE = 0.15;
+export const REFERENCE_BG_MAX_SCALE = 4;
+
+/**
+ * 以参考底图自身中心为锚点无漂移缩放，保持宽高比严格不变。
+ */
+export function scaleReferenceImageCentered(
+  prev: ReferenceBgImageState,
+  nextScale: number
+): ReferenceBgImageState {
+  const safeScale = Math.max(
+    REFERENCE_BG_MIN_SCALE,
+    Math.min(REFERENCE_BG_MAX_SCALE, Number.isFinite(nextScale) ? nextScale : prev.scale)
+  );
+  const roundedScale = Math.round(safeScale * 1000) / 1000;
+  const cx = prev.x + prev.width / 2;
+  const cy = prev.y + prev.height / 2;
+  const nextWidth = prev.baseWidth * roundedScale;
+  const nextHeight = prev.baseHeight * roundedScale;
+  return {
+    ...prev,
+    scale: roundedScale,
+    width: nextWidth,
+    height: nextHeight,
+    x: cx - nextWidth / 2,
+    y: cy - nextHeight / 2
+  };
 }
 
 /**

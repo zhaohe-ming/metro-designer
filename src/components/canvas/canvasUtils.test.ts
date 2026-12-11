@@ -1,4 +1,9 @@
-import { computeReferenceImageWorldPlacement } from './canvasUtils';
+import {
+  computeReferenceImageWorldPlacement,
+  REFERENCE_BG_MAX_SCALE,
+  REFERENCE_BG_MIN_SCALE,
+  scaleReferenceImageCentered
+} from './canvasUtils';
 
 describe('computeReferenceImageWorldPlacement', () => {
   test('centers image in current visible world viewport and preserves aspect ratio at 1x zoom', () => {
@@ -35,5 +40,35 @@ describe('computeReferenceImageWorldPlacement', () => {
     expect(rect.width).toBeCloseTo(150 * 0.86, 2);
     expect(rect.x + rect.width / 2).toBeCloseTo(450, 2);
     expect(rect.y + rect.height / 2).toBeCloseTo(250, 2);
+  });
+});
+
+describe('scaleReferenceImageCentered', () => {
+  const baseState = {
+    url: 'blob:test',
+    image: {} as HTMLImageElement,
+    x: 100,
+    y: 200,
+    width: 400,
+    height: 200,
+    baseWidth: 400,
+    baseHeight: 200,
+    scale: 1,
+    opacity: 0.8
+  };
+
+  test('scales around exact image center without drifting and preserves aspect ratio', () => {
+    const scaled = scaleReferenceImageCentered(baseState, 1.5);
+    expect(scaled.scale).toBe(1.5);
+    expect(scaled.width).toBeCloseTo(600, 4);
+    expect(scaled.height).toBeCloseTo(300, 4);
+    expect(scaled.x + scaled.width / 2).toBeCloseTo(300, 4);
+    expect(scaled.y + scaled.height / 2).toBeCloseTo(300, 4);
+    expect(scaled.width / scaled.height).toBeCloseTo(2, 5);
+  });
+
+  test('clamps scale strictly within allowed min/max bounds', () => {
+    expect(scaleReferenceImageCentered(baseState, 0.01).scale).toBe(REFERENCE_BG_MIN_SCALE);
+    expect(scaleReferenceImageCentered(baseState, 99).scale).toBe(REFERENCE_BG_MAX_SCALE);
   });
 });

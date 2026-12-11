@@ -13206,3 +13206,196 @@ body[data-interface-theme="dark"] .metro-route-transfer-walk {
   background: rgba(59, 130, 246, 0.14);
   color: #bfdbfe;
 }
+
+
+/* ========================================================================== */
+/* Reference Background Image Calibration Bar                                 */
+/* ========================================================================== */
+
+.metro-ref-bg-bar {
+  position: absolute;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 8px 11px 8px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  background: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 12px 30px rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  font-size: 12.5px;
+  user-select: none;
+}
+
+@media (max-width: 960px) {
+  .metro-ref-bg-bar {
+    flex-wrap: wrap;
+    width: auto;
+    bottom: 76px;
+  }
+}
+
+.metro-ref-bg-bar__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: #1d4ed8;
+  white-space: nowrap;
+}
+
+.metro-ref-bg-bar__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.metro-ref-bg-bar__divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(15, 23, 42, 0.1);
+}
+
+.metro-ref-bg-bar__control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.metro-ref-bg-bar__label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.metro-ref-bg-bar__step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.metro-ref-bg-bar__step-btn:hover {
+  border-color: rgba(37, 99, 235, 0.4);
+  color: #2563eb;
+}
+
+.metro-ref-bg-bar__slider {
+  width: 74px;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.metro-ref-bg-bar__value {
+  min-width: 38px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.metro-ref-bg-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.metro-ref-bg-bar__ghost-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.metro-ref-bg-bar__ghost-btn:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #2563eb;
+}
+
+.metro-ref-bg-bar__done-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.metro-ref-bg-bar__done-btn:hover {
+  background: #1d4ed8;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar {
+  background: rgba(15, 23, 42, 0.94);
+  border-color: rgba(96, 165, 250, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(226, 232, 240, 0.08),
+    0 14px 32px rgba(2, 6, 23, 0.48);
+  color: #f8fafc;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar__badge,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar__badge {
+  color: #93c5fd;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar__divider,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar__divider {
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar__label,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar__label {
+  color: #94a3b8;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar__value,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar__value {
+  color: #e2e8f0;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar__step-btn,
+.metro-canvas-surface.is-canvas-dark .metro-ref-bg-bar__ghost-btn,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar__step-btn,
+.metro-app-shell[data-interface-theme="dark"] .metro-ref-bg-bar__ghost-btn {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(100, 116, 139, 0.45);
+  color: #e2e8f0;
+}

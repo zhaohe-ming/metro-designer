@@ -1,5 +1,6 @@
 import { CITY_STYLE_PRESETS } from '../stylePresets';
-import { computeVideoVisualMetrics, layoutIntroTitleLines } from './exportVideo';
+import { DEFAULT_MAP_SETTINGS } from '../types';
+import { computeVideoVisualMetrics, createVideoSceneRenderer, layoutIntroTitleLines } from './exportVideo';
 
 describe('computeVideoVisualMetrics', () => {
   it('keeps small city nodes and labels crisp without ballooning on 2x-3x zoom', () => {
@@ -134,5 +135,113 @@ describe('layoutIntroTitleLines', () => {
     layout.lines.forEach((line) => {
       expect(measureCjk(line, layout.fontSize)).toBeLessThanOrEqual(maxWidth);
     });
+  });
+});
+
+describe('createVideoSceneRenderer out-of-station transfer links', () => {
+  function createMockCtx() {
+    const fillTexts: string[] = [];
+    const dashedStrokes: Array<{ dash: number[]; strokeStyle: string }> = [];
+    let currentDash: number[] = [];
+    const gradient = { addColorStop: jest.fn() };
+    const ctx: any = {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      filter: 'none',
+      save: jest.fn(),
+      restore: jest.fn(),
+      beginPath: jest.fn(),
+      closePath: jest.fn(),
+      moveTo: jest.fn(),
+      lineTo: jest.fn(),
+      arc: jest.fn(),
+      arcTo: jest.fn(),
+      quadraticCurveTo: jest.fn(),
+      rect: jest.fn(),
+      clip: jest.fn(),
+      fill: jest.fn(),
+      fillRect: jest.fn(),
+      clearRect: jest.fn(),
+      drawImage: jest.fn(),
+      translate: jest.fn(),
+      scale: jest.fn(),
+      rotate: jest.fn(),
+      setTransform: jest.fn(),
+      createLinearGradient: jest.fn(() => gradient),
+      createRadialGradient: jest.fn(() => gradient),
+      measureText: jest.fn((text: string) => ({ width: String(text).length * 10 })),
+      setLineDash: jest.fn((dash: number[]) => {
+        currentDash = [...dash];
+      }),
+      stroke: jest.fn(() => {
+        if (currentDash.length > 0) {
+          dashedStrokes.push({ dash: [...currentDash], strokeStyle: String(ctx.strokeStyle) });
+        }
+      }),
+      fillText: jest.fn((text: string) => {
+        fillTexts.push(String(text));
+      }),
+      strokeText: jest.fn()
+    };
+    return { ctx: ctx as CanvasRenderingContext2D, fillTexts, dashedStrokes };
+  }
+
+  it('reveals out-of-station transfer dashed connector and label pill once both endpoint stations open', () => {
+    const lines = [
+      { id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['a1', 'a2'], sectionIds: ['s1'] },
+      { id: 'l2', name: '2号线', color: '#2563eb', stationIds: ['b1', 'b2'], sectionIds: ['s2'] }
+    ];
+    const stations = [
+      { id: 'a1', name: '西门', x: 100, y: 200 },
+      { id: 'a2', name: '北站1线', x: 300, y: 200 },
+      { id: 'b1', name: '北站2线', x: 300, y: 380 },
+      { id: 'b2', name: '东门', x: 520, y: 380 }
+    ];
+    const sections = [
+      { id: 's1', lineId: 'l1', startStationId: 'a1', endStationId: 'a2' },
+      { id: 's2', lineId: 'l2', startStationId: 'b1', endStationId: 'b2' }
+    ];
+    const settings = {
+      ...DEFAULT_MAP_SETTINGS,
+      transferLinks: [{ id: 'tl_vid', fromStationId: 'a2', toStationId: 'b1', label: '出站换乘3分' }]
+    };
+
+    const scene = createVideoSceneRenderer({
+      segments: [
+        { id: 'seg1', lineId: 'l1', startStationId: 'a1', endStationId: 'a2', openDate: '2020-01' },
+        { id: 'seg2', lineId: 'l2', startStationId: 'b1', endStationId: 'b2', openDate: '2022-01' }
+      ],
+      lines,
+      stations,
+      sections,
+      settings,
+      resolution: '720p',
+      fps: 30,
+      unopenedStyle: 'hidden',
+      titleDurationSec: 1
+    });
+
+    // After only segment 1 has opened (before segment 2 starts), hidden mode must NOT draw the transfer pill yet
+    const early = createMockCtx();
+    scene.drawFrame(early.ctx, scene.segmentMarkers[0].endFrame);
+    expect(early.fillTexts).not.toContain('出站换乘3分');
+
+    // Near the end of the video (both endpoints fully open), dashed transfer line and label pill MUST be drawn
+    const late = createMockCtx();
+    scene.drawFrame(late.ctx, scene.totalFrames - 5);
+    expect(late.fillTexts).toContain('出站换乘3分');
+    expect(late.dashedStrokes.some((s) => s.strokeStyle === '#475569')).toBe(true);
   });
 });

@@ -58,6 +58,7 @@ export interface CanvasContextMenusProps {
   canvasBackgroundColor: string;
   hasReferenceBgImage: boolean;
   referenceBgOpacity: number;
+  referenceBgCalibrating?: boolean;
   canvasContextMenu: CanvasContextMenuState;
   sectionContextMenu: SectionContextMenuState;
   stationContextMenu: StationContextMenuState;
@@ -74,6 +75,7 @@ export interface CanvasContextMenusProps {
   onOpenCheatsheet: () => void;
   onSetCanvasColorModal: (next: CanvasColorModalState) => void;
   onSetReferenceBgOpacity: (opacity: number) => void;
+  onToggleReferenceBgCalibrating?: () => void;
   onClearReferenceBgImage: () => void;
   onSetCanvasBackgroundColor: (color: string) => void;
   onBeginInteraction?: () => void;
@@ -128,6 +130,7 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   canvasBackgroundColor,
   hasReferenceBgImage,
   referenceBgOpacity,
+  referenceBgCalibrating,
   canvasContextMenu,
   sectionContextMenu,
   stationContextMenu,
@@ -144,6 +147,7 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   onOpenCheatsheet,
   onSetCanvasColorModal,
   onSetReferenceBgOpacity,
+  onToggleReferenceBgCalibrating,
   onClearReferenceBgImage,
   onSetCanvasBackgroundColor,
   onBeginInteraction,
@@ -259,6 +263,27 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
               </button>
               {hasReferenceBgImage ? (
                 <>
+                  {onToggleReferenceBgCalibrating ? (
+                    <button
+                      type="button"
+                      className="metro-floating-menu__item"
+                      onClick={() => {
+                        onCloseAllFloatingMenus();
+                        onToggleReferenceBgCalibrating();
+                      }}
+                    >
+                      <SwapOutlined />
+                      <span>
+                        {referenceBgCalibrating
+                          ? isEn
+                            ? 'Lock Reference Image'
+                            : '完成并锁定参考底图'
+                          : isEn
+                            ? 'Calibrate Position & Scale'
+                            : '校准底图位置与大小'}
+                      </span>
+                    </button>
+                  ) : null}
                   <div style={{ padding: '4px 10px 2px', fontSize: 11, fontWeight: 600, opacity: 0.65 }}>
                     {isEn ? 'Reference Opacity' : '参考底图透明度'}
                   </div>
