@@ -84,6 +84,11 @@ import {
   drawMapLegendToCanvas2D,
   resolveEffectiveLegendSettings
 } from './lib/mapLegend';
+import {
+  readSmartAlignPreferences,
+  SmartAlignPreferences,
+  writeSmartAlignPreferences
+} from './lib/smartAlign';
 import BaseMapPicker from './components/BaseMapPicker';
 import type { VideoExportProgress } from './lib/recordVideo';
 import {
@@ -655,6 +660,14 @@ const App: React.FC = () => {
   const [openTerrainSculptSeq, setOpenTerrainSculptSeq] = useState(0);
   const [language, setLanguage] = useState<AppLanguage>(getInitialLanguage);
   const [interfaceTheme, setInterfaceTheme] = useState<InterfaceTheme>(getInitialInterfaceTheme);
+  const [smartAlignPrefs, setSmartAlignPrefs] = useState<SmartAlignPreferences>(readSmartAlignPreferences);
+  const updateSmartAlignPrefs = useCallback((patch: Partial<SmartAlignPreferences>) => {
+    setSmartAlignPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      writeSmartAlignPreferences(next);
+      return next;
+    });
+  }, []);
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(getSystemTheme);
   const [mapSettings, setMapSettings] = useState<MapSettings>(() => ({
     ...DEFAULT_MAP_SETTINGS,
@@ -4662,6 +4675,7 @@ const App: React.FC = () => {
                 stations={stations}
                 mapSettings={mapSettings}
                 mapName={mapDisplayName}
+                smartAlignPrefs={smartAlignPrefs}
                 proOps={proOps}
                 language={language}
                 onAddStation={handleAddStation}
@@ -5204,6 +5218,78 @@ const App: React.FC = () => {
                           { value: 'system', label: text.system }
                         ]}
                       />
+                    </section>
+
+                    <section className="metro-settings-section">
+                      <div className="metro-settings-label">
+                        {language === 'en-US' ? 'Smart Alignment Guides' : '智能制图对齐'}
+                      </div>
+                      <ElasticCapsuleTabs<'on' | 'off'>
+                        ariaLabel={language === 'en-US' ? 'Smart Alignment Guides' : '智能制图对齐'}
+                        value={smartAlignPrefs.enabled ? 'on' : 'off'}
+                        onChange={(next) => updateSmartAlignPrefs({ enabled: next === 'on' })}
+                        options={[
+                          { value: 'on', label: language === 'en-US' ? 'Enabled' : '开启' },
+                          { value: 'off', label: language === 'en-US' ? 'Disabled' : '关闭' }
+                        ]}
+                      />
+                      {smartAlignPrefs.enabled && (
+                        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                                {language === 'en-US' ? '45° Diagonal Cross-Station Guides' : '目标站 45° 斜线预对齐'}
+                              </div>
+                              <div style={{ fontSize: 12, color: 'var(--color-text-muted, #64748b)' }}>
+                                {language === 'en-US'
+                                  ? 'Also snap to 45°/135° diagonal rays from other stations (default: vertical & horizontal)'
+                                  : '除垂线与水平线外，拉线时同步对齐其他站点的 45° / 135° 斜参考线'}
+                              </div>
+                            </div>
+                            <div style={{ flexShrink: 0, width: 132 }}>
+                              <ElasticCapsuleTabs<'on' | 'off'>
+                                ariaLabel={language === 'en-US' ? 'Diagonal Cross-Station Guides' : '目标站 45° 斜线预对齐'}
+                                value={smartAlignPrefs.diagonalCrossGuides ? 'on' : 'off'}
+                                onChange={(next) => updateSmartAlignPrefs({ diagonalCrossGuides: next === 'on' })}
+                                options={[
+                                  { value: 'on', label: language === 'en-US' ? 'On' : '开启' },
+                                  { value: 'off', label: language === 'en-US' ? 'Off' : '关闭' }
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                                {language === 'en-US' ? 'Equal-Spacing Rhythm Snap' : '同线等距节奏吸附'}
+                              </div>
+                              <div style={{ fontSize: 12, color: 'var(--color-text-muted, #64748b)' }}>
+                                {language === 'en-US'
+                                  ? 'Snap consecutive stops to match the previous segment length'
+                                  : '连续延伸站点时自动吸附上一区间相同距离并显示等距标尺'}
+                              </div>
+                            </div>
+                            <div style={{ flexShrink: 0, width: 132 }}>
+                              <ElasticCapsuleTabs<'on' | 'off'>
+                                ariaLabel={language === 'en-US' ? 'Equal-Spacing Rhythm Snap' : '同线等距节奏吸附'}
+                                value={smartAlignPrefs.equalSpacing ? 'on' : 'off'}
+                                onChange={(next) => updateSmartAlignPrefs({ equalSpacing: next === 'on' })}
+                                options={[
+                                  { value: 'on', label: language === 'en-US' ? 'On' : '开启' },
+                                  { value: 'off', label: language === 'en-US' ? 'Off' : '关闭' }
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          <div style={{ fontSize: 12, color: 'var(--color-text-muted, #64748b)' }}>
+                            {language === 'en-US'
+                              ? 'Active on Plain & Light City canvases. Hold Alt while drawing or dragging to temporarily bypass snapping.'
+                              : '纯画布与轻城市底图下生效；画图或拖拽时按住 Alt 键可临时屏蔽吸附自由落点。'}
+                          </div>
+                        </div>
+                      )}
                     </section>
 
                     <section className="metro-settings-section">

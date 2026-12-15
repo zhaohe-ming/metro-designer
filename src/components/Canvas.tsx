@@ -126,16 +126,12 @@ import {
   DRAW_STATION_SNAP_SCREEN_PX,
   generateNextStationName,
   getDefaultCanvasBackground,
-  GUIDE_THRESHOLD_DEG,
   LabelRect,
   REFERENCE_BG_MAX_SCALE,
   REFERENCE_BG_MIN_SCALE,
   ReferenceBgImageState,
   scaleReferenceImageCentered,
   SECTION_HIT_STROKE_WIDTH,
-  SNAP_ANGLES,
-  SNAP_MAX_PERP_SCREEN_PX,
-  SNAP_THRESHOLD_DEG,
   StationInfoModalState,
   WHEEL_STEP_LOCK_MS,
   ZOOM_MAX,
@@ -155,6 +151,13 @@ import MapLegendCard from './canvas/MapLegendCard';
 import RoutePlannerPanel, { RoutePickTarget } from './canvas/RoutePlannerPanel';
 import { resolveEffectiveLegendSettings } from '../lib/mapLegend';
 import { planTransitRoutes, RouteOption } from '../lib/routePlanner';
+import {
+  computeSmartAlign,
+  DEFAULT_SMART_ALIGN_PREFS,
+  SmartAlignCandidate,
+  SmartAlignPreferences,
+  SmartAlignResult
+} from '../lib/smartAlign';
 import type { ProOpsDocument } from '../pro-ops/types';
 
 export type { CanvasTool, CanvasOverlayRenderContext };
@@ -196,6 +199,7 @@ interface CanvasProps {
   stations: Station[];
   mapSettings: MapSettings;
   mapName?: string;
+  smartAlignPrefs?: SmartAlignPreferences;
   proOps?: ProOpsDocument | null;
   documentKey?: string;
   isDocumentLoading?: boolean;
@@ -248,6 +252,7 @@ const Canvas: React.FC<CanvasProps> = ({
   stations,
   mapSettings,
   mapName,
+  smartAlignPrefs = DEFAULT_SMART_ALIGN_PREFS,
   proOps,
   documentKey = 'draft',
   isDocumentLoading = false,
@@ -472,6 +477,7 @@ const Canvas: React.FC<CanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const amapContainerRef = useRef<HTMLDivElement | null>(null);
   const cursorDotDomRef = useRef<HTMLDivElement | null>(null);
+  const alignBadgeDomRef = useRef<HTMLDivElement | null>(null);
   const touchAimDomRef = useRef<HTMLDivElement | null>(null);
   const touchAimStemDomRef = useRef<HTMLDivElement | null>(null);
   const touchAimStateRef = useRef<{
@@ -498,6 +504,9 @@ const Canvas: React.FC<CanvasProps> = ({
   const drawingPreviewLineRef = useRef<any>(null);
   const tempDragWaypointRef = useRef<any>(null);
   const guideLineRefs = useRef<Array<any>>([null, null, null, null]);
+  const alignTargetRingRefs = useRef<Array<any>>([null, null]);
+  const alignIntersectRef = useRef<any>(null);
+  const alignSpacingRefs = useRef<Array<any>>([null, null]);
   const sectionVisNodeMapRef = useRef<Map<string, Map<number, any>>>(new Map());
   const sectionHitNodeMapRef = useRef<Map<string, any>>(new Map());
   const stationGroupNodeMapRef = useRef<Map<string, any>>(new Map());
@@ -807,6 +816,9 @@ const Canvas: React.FC<CanvasProps> = ({
     if (cursorDotDomRef.current) {
       cursorDotDomRef.current.style.opacity = '0';
     }
+    if (alignBadgeDomRef.current) {
+      alignBadgeDomRef.current.style.opacity = '0';
+    }
     hideTouchAim();
     if (drawSnapStationIdRef.current !== null) {
       drawSnapStationIdRef.current = null;
@@ -821,6 +833,21 @@ const Canvas: React.FC<CanvasProps> = ({
         g.points([]);
         g.visible(false);
       }
+    }
+    for (let i = 0; i < 2; i += 1) {
+      const ring = alignTargetRingRefs.current[i];
+      if (ring) ring.visible(false);
+      const sp = alignSpacingRefs.current[i];
+      if (sp) {
+        sp.points([]);
+        sp.visible(false);
+      }
+    }
+    if (alignIntersectRef.current) {
+      alignIntersectRef.current.visible(false);
+    }
+    if (alignBadgeDomRef.current) {
+      alignBadgeDomRef.current.style.opacity = '0';
     }
     overlayLayerRef.current?.batchDraw?.();
   }, []);
@@ -2074,89 +2101,213 @@ const Canvas: React.FC<CanvasProps> = ({
   };
 
   // 轻柔 360° 轴向辅助吸附
-  const getDirectionalSnap = (
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number,
-    thresholdDeg: number,
-    checkPerpLimit = false
-  ) => {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    if (dx === 0 && dy === 0) return null;
-
-    const rawAngle = (Math.atan2(dy, dx) * 180) / Math.PI;
-    const normalizedAngle = ((rawAngle % 180) + 180) % 180;
-    const best = SNAP_ANGLES.map((angle) => {
-      const diff = Math.min(Math.abs(normalizedAngle - angle), 180 - Math.abs(normalizedAngle - angle));
-      return { angle, diff };
-    }).sort((a, b) => a.diff - b.diff)[0];
-
-    if (!best || best.diff > thresholdDeg) return null;
-
-    const radians = (best.angle * Math.PI) / 180;
-    const ux = Math.cos(radians);
-    const uy = Math.sin(radians);
-    const projectedLength = dx * ux + dy * uy;
-    const sx = x1 + ux * projectedLength;
-    const sy = y1 + uy * projectedLength;
-
-    if (checkPerpLimit) {
-      const viewScale = isAmapMode ? 1 : stageRef.current?.scaleX?.() || scale;
-      const perpScreen = Math.hypot(x2 - sx, y2 - sy) * viewScale;
-      if (perpScreen > SNAP_MAX_PERP_SCREEN_PX) return null;
+  const resolveSmartAlignCandidates = (excludeStationIds?: ReadonlySet<string>): SmartAlignCandidate[] => {
+    if (isAmapMode || stations.length === 0) return [];
+    const stage = stageRef.current;
+    const curScale = stage?.scaleX?.() || scale || 1;
+    const curPos = stage?.position?.() || position || { x: 0, y: 0 };
+    const vis = computeVisibleWorldBounds(curPos, curScale, stageSize.width, stageSize.height, 260);
+    const out: SmartAlignCandidate[] = [];
+    for (let i = 0; i < stations.length; i += 1) {
+      const st = stations[i];
+      if (isJunctionStation(st)) continue;
+      if (excludeStationIds?.has(st.id)) continue;
+      const pt = getDisplayPoint(st);
+      if (vis && !pointInBounds(pt.x, pt.y, vis, 0)) continue;
+      out.push({ id: st.id, name: st.name, x: pt.x, y: pt.y });
     }
-
-    return { x: sx, y: sy, diff: best.diff };
+    return out;
   };
 
-  const buildAxisGuide = (x1: number, y1: number, x2: number, y2: number): number[] | null => {
-    const snapped = getDirectionalSnap(x1, y1, x2, y2, GUIDE_THRESHOLD_DEG, false);
-    return snapped ? [x1, y1, snapped.x, snapped.y] : null;
+  const resolveDrawPrevAnchorPoint = (anchorStationId: string | null): { x: number; y: number } | null => {
+    if (drawPendingWaypoints.length >= 2) {
+      return getWaypointDisplayPoint(drawPendingWaypoints[drawPendingWaypoints.length - 2]);
+    }
+    const anchorSt = anchorStationId ? stationById.get(anchorStationId) : null;
+    if (drawPendingWaypoints.length === 1 && anchorSt) {
+      return getDisplayPoint(anchorSt);
+    }
+    if (!anchorSt || !currentLineId) return null;
+    const incident = (stationToSections.get(anchorSt.id) || []).filter((s) => s.lineId === currentLineId);
+    if (incident.length === 0) return null;
+    // 若当前站为末站（仅 1 条同线邻接区间）直接取其前一节点；多条时取在 line.stationIds 中位于其前的相邻站
+    let prevSec = incident[0];
+    if (incident.length > 1 && currentLine) {
+      const idx = currentLine.stationIds.indexOf(anchorSt.id);
+      const prevStId = idx > 0 ? currentLine.stationIds[idx - 1] : null;
+      const matched = prevStId
+        ? incident.find(
+            (s) =>
+              (s.startStationId === anchorSt.id && s.endStationId === prevStId) ||
+              (s.endStationId === anchorSt.id && s.startStationId === prevStId)
+          )
+        : undefined;
+      if (matched) prevSec = matched;
+    }
+    const wps = prevSec.waypoints || [];
+    if (prevSec.startStationId === anchorSt.id) {
+      if (wps.length > 0) return getWaypointDisplayPoint(wps[0]);
+      const nb = stationById.get(prevSec.endStationId);
+      return nb ? getDisplayPoint(nb) : null;
+    }
+    if (wps.length > 0) return getWaypointDisplayPoint(wps[wps.length - 1]);
+    const nb = stationById.get(prevSec.startStationId);
+    return nb ? getDisplayPoint(nb) : null;
   };
 
   const snapWorldPointRelativeTo = (
     rawWorld: { x: number; y: number },
     referencePoints: Array<{ x: number; y: number }>,
-    bypassSnap: boolean
-  ): { x: number; y: number; guides: number[][] } => {
+    bypassSnap: boolean,
+    opts?: {
+      mode?: 'draw' | 'drag';
+      excludeStationIds?: ReadonlySet<string>;
+      prevAnchorPoint?: { x: number; y: number } | null;
+    }
+  ): SmartAlignResult => {
     if (bypassSnap || isAmapMode) {
-      return { x: rawWorld.x, y: rawWorld.y, guides: [] };
+      return {
+        x: rawWorld.x,
+        y: rawWorld.y,
+        snapped: false,
+        isIntersection: false,
+        isRightAngle: false,
+        guides: [],
+        targets: []
+      };
     }
-    let snappedX = rawWorld.x;
-    let snappedY = rawWorld.y;
-    const guides: number[][] = [];
-    let bestDiff = Number.POSITIVE_INFINITY;
-
-    for (let i = 0; i < referencePoints.length; i += 1) {
-      const ref = referencePoints[i];
-      const guide = buildAxisGuide(ref.x, ref.y, rawWorld.x, rawWorld.y);
-      if (guide) guides.push(guide);
-      const snap = getDirectionalSnap(ref.x, ref.y, rawWorld.x, rawWorld.y, SNAP_THRESHOLD_DEG, true);
-      if (snap && snap.diff < bestDiff) {
-        bestDiff = snap.diff;
-        snappedX = snap.x;
-        snappedY = snap.y;
-      }
-    }
-
-    return { x: snappedX, y: snappedY, guides: guides.slice(0, 4) };
+    const viewScale = stageRef.current?.scaleX?.() || scale || 1;
+    const candidates = resolveSmartAlignCandidates(opts?.excludeStationIds);
+    return computeSmartAlign({
+      rawPoint: rawWorld,
+      anchorPoints: referencePoints,
+      prevAnchorPoint: opts?.prevAnchorPoint,
+      candidates,
+      viewScale,
+      prefs: smartAlignPrefs,
+      bypassSnap,
+      mode: opts?.mode || 'draw',
+      language
+    });
   };
 
-  // O(1) 直接写辅助层虚线，彻底消除 stage.findOne 递归全树扫描
-  const updateImperativeGuides = (guides: number[][]) => {
+  // O(1) 直接写辅助层虚线、目标站高亮环、交点标记、等距标尺与 GPU 浮标，彻底零 React 重绘
+  const updateImperativeGuides = (alignResult: SmartAlignResult | null) => {
+    if (!alignResult) {
+      clearImperativeGuides();
+      return;
+    }
+    const curScale = isAmapMode ? 1 : Math.max(0.25, stageRef.current?.scaleX?.() || scale || 1);
+    const invS = 1 / curScale;
+    const primaryColor = canvasPalette.activeGuide;
+    const crossColor = isDarkCanvas ? '#34d399' : '#059669';
+    const spacingColor = isDarkCanvas ? '#fbbf24' : '#d97706';
+
+    const guides = alignResult.guides;
     for (let i = 0; i < 4; i += 1) {
       const node = guideLineRefs.current[i];
       if (!node) continue;
-      if (guides[i]) {
-        node.points(guides[i]);
+      const g = guides[i];
+      if (g) {
+        node.points(g.points);
+        node.stroke(g.kind === 'cross' ? crossColor : primaryColor);
+        node.strokeWidth((g.kind === 'cross' ? 1.25 : 1.05) * invS);
+        node.dash(g.kind === 'cross' ? [4.5 * invS, 4 * invS] : [6 * invS, 5 * invS]);
+        node.opacity(g.kind === 'cross' ? 0.92 : 0.88);
         node.visible(true);
       } else {
         node.points([]);
         node.visible(false);
       }
     }
+
+    // 目标对齐站高亮定位环
+    for (let i = 0; i < 2; i += 1) {
+      const ring = alignTargetRingRefs.current[i];
+      if (!ring) continue;
+      const t = alignResult.targets[i];
+      if (t) {
+        ring.position({ x: t.x, y: t.y });
+        ring.radius(Math.max(10 * invS, scaledInterchangeRadius + 4 * dotScale));
+        ring.stroke(crossColor);
+        ring.strokeWidth(2 * invS);
+        ring.visible(true);
+      } else {
+        ring.visible(false);
+      }
+    }
+
+    // 双约束交点十字菱形标记
+    const intersectNode = alignIntersectRef.current;
+    if (intersectNode) {
+      if (alignResult.isIntersection) {
+        const arm = 6 * invS;
+        intersectNode.position({ x: alignResult.x, y: alignResult.y });
+        intersectNode.points([-arm, 0, arm, 0, 0, 0, 0, -arm, 0, arm]);
+        intersectNode.stroke(crossColor);
+        intersectNode.strokeWidth(1.8 * invS);
+        intersectNode.visible(true);
+      } else {
+        intersectNode.visible(false);
+      }
+    }
+
+    // 同线等距节奏双标尺括号
+    const sp = alignResult.spacingIndicator;
+    for (let i = 0; i < 2; i += 1) {
+      const lineNode = alignSpacingRefs.current[i];
+      if (!lineNode) continue;
+      if (sp) {
+        const a = i === 0 ? sp.prevA : sp.currA;
+        const b = i === 0 ? sp.prevB : sp.currB;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        // 垂直法向量偏移 13px 屏幕距离画平行等距标尺
+        const nx = (-dy / len) * (13 * invS);
+        const ny = (dx / len) * (13 * invS);
+        const tick = 4.5 * invS;
+        const tx = (-dy / len) * tick;
+        const ty = (dx / len) * tick;
+        lineNode.points([
+          a.x + nx - tx,
+          a.y + ny - ty,
+          a.x + nx + tx,
+          a.y + ny + ty,
+          a.x + nx,
+          a.y + ny,
+          b.x + nx,
+          b.y + ny,
+          b.x + nx - tx,
+          b.y + ny - ty,
+          b.x + nx + tx,
+          b.y + ny + ty
+        ]);
+        lineNode.stroke(spacingColor);
+        lineNode.strokeWidth(1.35 * invS);
+        lineNode.visible(true);
+      } else {
+        lineNode.points([]);
+        lineNode.visible(false);
+      }
+    }
+
+    // GPU 轻提示浮标（如「垂线对齐 · 城市中心」/「等距对齐」）
+    const badgeEl = alignBadgeDomRef.current;
+    if (badgeEl) {
+      if (alignResult.badgeLabel) {
+        const screenPt = worldToScreenPoint({ x: alignResult.x, y: alignResult.y });
+        const bx = Math.max(12, Math.min(screenPt.x + 14, stageSize.width - 170));
+        const by = Math.max(12, screenPt.y - 30);
+        badgeEl.textContent = alignResult.badgeLabel;
+        badgeEl.dataset.kind = alignResult.spacingIndicator ? 'spacing' : 'cross';
+        badgeEl.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
+        badgeEl.style.opacity = '1';
+      } else {
+        badgeEl.style.opacity = '0';
+      }
+    }
+
     overlayLayerRef.current?.batchDraw?.();
   };
 
@@ -2244,7 +2395,9 @@ const Canvas: React.FC<CanvasProps> = ({
     const nextPoint =
       waypointIndex === next.length - 1 ? getDisplayPoint(endStation) : getWaypointDisplayPoint(next[waypointIndex + 1]);
 
-    const snapped = snapWorldPointRelativeTo({ x, y }, [prevPoint, nextPoint], bypassSnap);
+    const snapped = snapWorldPointRelativeTo({ x, y }, [prevPoint, nextPoint], bypassSnap, {
+      mode: 'drag'
+    });
 
     next[waypointIndex] = {
       ...next[waypointIndex],
@@ -2262,7 +2415,7 @@ const Canvas: React.FC<CanvasProps> = ({
       if (tempDragWaypointRef.current?.visible?.()) {
         tempDragWaypointRef.current.position({ x: snapped.x, y: snapped.y });
       }
-      updateImperativeGuides(snapped.guides);
+      updateImperativeGuides(snapped);
       updateSectionKonvaLineImperative(section, undefined, next);
       stageRef.current.batchDraw?.();
       return;
@@ -2676,7 +2829,7 @@ const Canvas: React.FC<CanvasProps> = ({
 
     let snappedX = pos.x;
     let snappedY = pos.y;
-    let guides: number[][] = [];
+    let alignResult: SmartAlignResult | null = null;
     let candidateMergeId: string | null = null;
 
     if (!altKey) {
@@ -2713,10 +2866,13 @@ const Canvas: React.FC<CanvasProps> = ({
           }
         }
       });
-      const snapped = snapWorldPointRelativeTo(pos, refPoints, altKey);
+      const snapped = snapWorldPointRelativeTo(pos, refPoints, altKey, {
+        mode: 'drag',
+        excludeStationIds: new Set([id])
+      });
       snappedX = snapped.x;
       snappedY = snapped.y;
-      guides = snapped.guides;
+      alignResult = snapped;
     }
 
     if (candidateMergeId !== mergeTargetStationId) {
@@ -2736,7 +2892,7 @@ const Canvas: React.FC<CanvasProps> = ({
     if (groupNode?.position && !isAmapMode) {
       groupNode.position({ x: snappedX, y: snappedY });
     }
-    updateImperativeGuides(guides);
+    updateImperativeGuides(alignResult);
 
     const overrides = new Map<string, { x: number; y: number }>([[id, { x: snappedX, y: snappedY }]]);
     if (stageRef.current) {
@@ -2864,17 +3020,27 @@ const Canvas: React.FC<CanvasProps> = ({
 
     let finalWorldX = rawWorld.x;
     let finalWorldY = rawWorld.y;
-    let guides: number[][] = [];
+    let alignResult: SmartAlignResult | null = null;
 
     if (snapStation) {
       const sp = getDisplayPoint(snapStation);
       finalWorldX = sp.x;
       finalWorldY = sp.y;
-    } else if (lastRefPoint) {
-      const snapped = snapWorldPointRelativeTo(rawWorld, [lastRefPoint], Boolean(e.altKey));
+    } else {
+      const excludeIds = drawAnchorStationId && drawPendingWaypoints.length === 0 ? new Set([drawAnchorStationId]) : undefined;
+      const snapped = snapWorldPointRelativeTo(
+        rawWorld,
+        lastRefPoint ? [lastRefPoint] : [],
+        Boolean(e.altKey),
+        {
+          mode: 'draw',
+          excludeStationIds: excludeIds,
+          prevAnchorPoint: resolveDrawPrevAnchorPoint(drawAnchorStationId)
+        }
+      );
       finalWorldX = snapped.x;
       finalWorldY = snapped.y;
-      guides = snapped.guides;
+      alignResult = snapped;
     }
 
     // 1) 直接以 GPU translate3d 更新跟随小圆点（0ms 延迟；重合到既有站点时隐藏实心新建圆点，改由站点磁吸环+提示标接管）
@@ -2909,7 +3075,7 @@ const Canvas: React.FC<CanvasProps> = ({
       drawingPreviewLineRef.current.points(nextPts);
       drawingPreviewLineRef.current.visible(true);
     }
-    updateImperativeGuides(guides);
+    updateImperativeGuides(alignResult);
   };
 
   // ==================== 触屏与鼠标 Stage 事件 ====================
@@ -3150,17 +3316,23 @@ const Canvas: React.FC<CanvasProps> = ({
 
           let finalWorldX = rawWorld.x;
           let finalWorldY = rawWorld.y;
-          let guides: number[][] = [];
+          let alignResult: SmartAlignResult | null = null;
 
           if (snapStation) {
             const sp = getDisplayPoint(snapStation);
             finalWorldX = sp.x;
             finalWorldY = sp.y;
-          } else if (lastRefPoint) {
-            const snapped = snapWorldPointRelativeTo(rawWorld, [lastRefPoint], false);
+          } else {
+            const excludeIds =
+              drawAnchorStationId && drawPendingWaypoints.length === 0 ? new Set([drawAnchorStationId]) : undefined;
+            const snapped = snapWorldPointRelativeTo(rawWorld, lastRefPoint ? [lastRefPoint] : [], false, {
+              mode: 'draw',
+              excludeStationIds: excludeIds,
+              prevAnchorPoint: resolveDrawPrevAnchorPoint(drawAnchorStationId)
+            });
             finalWorldX = snapped.x;
             finalWorldY = snapped.y;
-            guides = snapped.guides;
+            alignResult = snapped;
           }
 
           aim.aimedScreen = aimedScreen;
@@ -3178,7 +3350,7 @@ const Canvas: React.FC<CanvasProps> = ({
             drawingPreviewLineRef.current.points(nextPts);
             drawingPreviewLineRef.current.visible(true);
           }
-          updateImperativeGuides(guides);
+          updateImperativeGuides(alignResult);
 
           const lineColor = (currentLineId && lineById.get(currentLineId)?.color) || LINE_COLORS[0];
           const displayScreen = worldToScreenPoint({ x: finalWorldX, y: finalWorldY });
@@ -3526,9 +3698,18 @@ const Canvas: React.FC<CanvasProps> = ({
           : anchorSt
             ? getDisplayPoint(anchorSt)
             : null;
-      const snapped = lastRefPoint
-        ? snapWorldPointRelativeTo(rawWorld, [lastRefPoint], Boolean(e.evt?.altKey))
-        : { x: rawWorld.x, y: rawWorld.y };
+      const excludeIds =
+        drawAnchorStationId && drawPendingWaypoints.length === 0 ? new Set([drawAnchorStationId]) : undefined;
+      const snapped = snapWorldPointRelativeTo(
+        rawWorld,
+        lastRefPoint ? [lastRefPoint] : [],
+        Boolean(e.evt?.altKey),
+        {
+          mode: 'draw',
+          excludeStationIds: excludeIds,
+          prevAnchorPoint: resolveDrawPrevAnchorPoint(drawAnchorStationId)
+        }
+      );
 
       if (placingWaypoint) {
         const lngLat = getLngLatFromContainerPoint(pointer) || {};
@@ -6308,6 +6489,7 @@ const Canvas: React.FC<CanvasProps> = ({
     >
       {/* 0ms GPU 硬件直连跟随小圆点（仅在绘制模式空白区激活，重合既有站时自动隐身让位） */}
       <div ref={cursorDotDomRef} className="metro-draw-cursor-dot" style={{ opacity: 0 }} aria-hidden="true" />
+      <div ref={alignBadgeDomRef} className="metro-align-badge" style={{ opacity: 0 }} aria-hidden="true" />
       {/* 移动端按住偏移 52px 瞄准连接杆与十字准星靶环（零重绘 GPU 跟随） */}
       <div ref={touchAimStemDomRef} className="metro-touch-aim-stem" style={{ opacity: 0 }} aria-hidden="true" />
       <div ref={touchAimDomRef} className="metro-touch-aim-reticle" style={{ opacity: 0 }} aria-hidden="true" />
@@ -7572,6 +7754,53 @@ const Canvas: React.FC<CanvasProps> = ({
                   strokeWidth={1 / Math.max(0.4, viewportScaleForHit)}
                   dash={[6, 6]}
                   opacity={0.9}
+                  listening={false}
+                  perfectDrawEnabled={false}
+                />
+              ))}
+
+              {[0, 1].map((idx) => (
+                <Circle
+                  key={`imp_align_target_${idx}`}
+                  ref={(node) => {
+                    alignTargetRingRefs.current[idx] = node;
+                  }}
+                  x={0}
+                  y={0}
+                  radius={12}
+                  visible={false}
+                  fill="rgba(5, 150, 105, 0.1)"
+                  stroke={isDarkCanvas ? '#34d399' : '#059669'}
+                  strokeWidth={2 / Math.max(0.4, viewportScaleForHit)}
+                  dash={[4 / Math.max(0.4, viewportScaleForHit), 3 / Math.max(0.4, viewportScaleForHit)]}
+                  listening={false}
+                  perfectDrawEnabled={false}
+                />
+              ))}
+
+              <Line
+                ref={alignIntersectRef}
+                points={[]}
+                visible={false}
+                stroke={isDarkCanvas ? '#34d399' : '#059669'}
+                strokeWidth={1.8 / Math.max(0.4, viewportScaleForHit)}
+                lineCap="round"
+                listening={false}
+                perfectDrawEnabled={false}
+              />
+
+              {[0, 1].map((idx) => (
+                <Line
+                  key={`imp_align_spacing_${idx}`}
+                  ref={(node) => {
+                    alignSpacingRefs.current[idx] = node;
+                  }}
+                  points={[]}
+                  visible={false}
+                  stroke={isDarkCanvas ? '#fbbf24' : '#d97706'}
+                  strokeWidth={1.35 / Math.max(0.4, viewportScaleForHit)}
+                  lineCap="round"
+                  lineJoin="round"
                   listening={false}
                   perfectDrawEnabled={false}
                 />

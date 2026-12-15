@@ -13399,3 +13399,43 @@ body[data-interface-theme="dark"] .metro-route-transfer-walk {
   border-color: rgba(100, 116, 139, 0.45);
   color: #e2e8f0;
 }
+
+
+/* 智能制图预对齐 GPU 轻提示浮标 */
+.metro-align-badge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 42;
+  pointer-events: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: #047857;
+  background: rgba(236, 253, 245, 0.94);
+  border: 1px solid rgba(5, 150, 105, 0.34);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1);
+  will-change: transform, opacity;
+  transition: opacity 90ms ease;
+}
+
+.metro-align-badge[data-kind="spacing"] {
+  color: #b45309;
+  background: rgba(255, 251, 235, 0.95);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-align-badge {
+  color: #6ee7b7;
+  background: rgba(6, 78, 59, 0.9);
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-align-badge[data-kind="spacing"] {
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.9);
+  border-color: rgba(251, 191, 36, 0.45);
+}
