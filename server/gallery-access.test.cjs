@@ -355,6 +355,38 @@ test('official Chengdu 2026 all-mode gallery seed validates with 20 lines, 390+ 
   assert.doesNotMatch(art.svg, /<text\b/);
 });
 
+test('official Chongqing 2026 all-mode gallery seed validates with 16 lines, 280+ stations, 2025-2026 new lines, chongqing_wide basemap, and label-free cover', () => {
+  const seeds = require('./lib/gallerySeeds');
+  const { publication } = require('./lib/galleryDomain');
+  const cq = seeds.find(item => item.id === 'example-chongqing-full');
+  assert.ok(cq, 'official Chongqing seed should be registered in gallerySeeds');
+  assert.equal(cq.category, 'real');
+  assert.equal(cq.city, '重庆');
+  const pub = publication(cq, cq.snapshot, cq.author);
+  const clean = pub.snapshot;
+  assert.equal(clean.lines.length, 16, 'Chongqing seed should contain 16 operating metro/monorail/express/suburban lines & branches');
+  assert.ok(clean.stations.length >= 280, `Chongqing seed should have 280+ unique physical stations (got ${clean.stations.length})`);
+  assert.equal(clean.mapSettings.hideWaypoints, true);
+  assert.equal(clean.mapSettings.labelDensity, 'adaptive');
+  assert.equal(clean.mapSettings.baseMap.mode, 'light-city');
+  assert.equal(clean.mapSettings.baseMap.lightCity.archetype, 'chongqing_wide');
+  const lineByName = new Map(clean.lines.map(l => [l.name, l]));
+  for (const requiredLine of ['1号线', '2号线', '3号线', '3号线空港线', '4号线', '5号线', '6号线', '6号线国博线', '6号线东站段', '9号线', '10号线', '15号线（快线）', '18号线', '环线', '江跳线', '璧铜线']) {
+    assert.ok(lineByName.has(requiredLine), `missing required Chongqing line: ${requiredLine}`);
+  }
+  assert.equal(lineByName.get('15号线（快线）').lineStyle, 'suburban-casing');
+  assert.equal(lineByName.get('江跳线').lineStyle, 'suburban-casing');
+  assert.equal(lineByName.get('璧铜线').lineStyle, 'suburban-casing');
+  const names = new Set(clean.stations.map(s => s.name));
+  for (const required of ['朝天门', '小什字', '较场口', '两路口', '牛角沱', '李子坝', '大礼堂', '曾家岩', '观音桥', '红旗河沟', '沙坪坝', '磁器口', '南坪', '上新街', '四公里', '重庆北站北广场', '重庆北站南广场', '重庆西站', '重庆东站', '江北机场T2航站楼', '江北机场T3航站楼', '两江影视城', '石马河立交', '井口', '礼嘉', '悦来', '北碚', '茶园', '鱼洞', '圣泉寺', '璧山', '铜梁西', '铜梁龙城天街']) {
+    assert.ok(names.has(required), `missing required Chongqing station: ${required}`);
+  }
+  const art = artwork(pub);
+  assert.match(art.svg, /<svg /);
+  assert.match(art.svg, /<path d="M /);
+  assert.doesNotMatch(art.svg, /<text\b/);
+});
+
 test('all 6 fictional gallery seeds have bespoke light-city basemaps, full unique station names, paper labelDensity, and label-free covers', () => {
   const seeds = require('./lib/gallerySeeds');
   const fictionalIds = [
@@ -385,10 +417,11 @@ test('all 6 fictional gallery seeds have bespoke light-city basemaps, full uniqu
   }
 });
 
-test('all 9 official real-world network seeds include chronological videoExport segments and valid proOps service patterns', () => {
+test('all 10 official real-world network seeds include chronological videoExport segments and valid proOps service patterns', () => {
   const seeds = require('./lib/gallerySeeds');
   const expected = [
     { id: 'example-china-hsr-full', minSegs: 145, minPatterns: 8 },
+    { id: 'example-chongqing-full', minSegs: 36, minPatterns: 8 },
     { id: 'example-chengdu-full', minSegs: 36, minPatterns: 8 },
     { id: 'example-paris-full', minSegs: 60, minPatterns: 6 },
     { id: 'example-shanghai-full', minSegs: 40, minPatterns: 5 },

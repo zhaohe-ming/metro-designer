@@ -447,4 +447,24 @@ describe('Light City generator, normalization & SVG export', () => {
     expect(normalized.baseMap.lightCity?.archetype).toBe('chengdu_wide');
     expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
   });
+
+  test('chongqing_wide macro archetype survives normalizeMapSettings and enables edge feathering', () => {
+    expect(shouldFeatherLightCityEdges({ archetype: 'chongqing_wide' })).toBe(true);
+    const normalized = normalizeMapSettings({
+      ...DEFAULT_MAP_SETTINGS,
+      baseMap: {
+        mode: 'light-city',
+        lightCity: {
+          theme: 'paper-grey',
+          archetype: 'chongqing_wide',
+          seed: 202615,
+          opacity: 1,
+          layerVisibility: { zones: true, water: true, roads: true, labels: true },
+          features: [{ id: 'cq_lbl', type: 'label', kind: 'water', x: 0, y: 0, text: '两江交汇 · 朝天门' }]
+        }
+      }
+    });
+    expect(normalized.baseMap.lightCity?.archetype).toBe('chongqing_wide');
+    expect(normalized.baseMap.lightCity?.features).toHaveLength(1);
+  });
 });

@@ -167,6 +167,7 @@ export type AmapBaseMapSettings = {
 export type LightCityArchetype =
   | 'china_wide'
   | 'chengdu_wide'
+  | 'chongqing_wide'
   | 'shanghai_wide'
   | 'gba_wide'
   | 'beijing_wide'
@@ -391,6 +392,7 @@ export const normalizeLightCitySettings = (raw: unknown): LightCitySettings | un
   const archetypes: LightCityArchetype[] = [
     'china_wide',
     'chengdu_wide',
+    'chongqing_wide',
     'shanghai_wide',
     'gba_wide',
     'beijing_wide',
