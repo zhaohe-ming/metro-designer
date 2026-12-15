@@ -150,14 +150,23 @@ import CanvasSelectionModals from './canvas/CanvasSelectionModals';
 import CanvasContextMenus from './canvas/CanvasContextMenus';
 import MapLegendCard from './canvas/MapLegendCard';
 import RoutePlannerPanel, { RoutePickTarget } from './canvas/RoutePlannerPanel';
+import SelectionAlignBar from './canvas/SelectionAlignBar';
 import { resolveEffectiveLegendSettings } from '../lib/mapLegend';
 import { planTransitRoutes, RouteOption } from '../lib/routePlanner';
 import {
+  alignSelectedStations,
+  BatchAlignOperationResult,
   computeSmartAlign,
   DEFAULT_SMART_ALIGN_PREFS,
+  distributeSelectedStations,
+  findInternalWaypointSectionIds,
   SmartAlignCandidate,
   SmartAlignPreferences,
-  SmartAlignResult
+  SmartAlignResult,
+  StationAlignMode,
+  StationDistributeAxis,
+  straightenSelectedStations,
+  StraightenStationsOptions
 } from '../lib/smartAlign';
 import type { ProOpsDocument } from '../pro-ops/types';
 
@@ -6493,6 +6502,166 @@ const Canvas: React.FC<CanvasProps> = ({
     worldToScreenPoint
   ]);
 
+  // ==================== 第二阶段：框选多站悬浮规整栏状态与原子事务处理 ====================
+  const selectedRegularStationCount = useMemo(() => {
+    if (selectedStationIds.size < 2) return 0;
+    let count = 0;
+    selectedStationIds.forEach((id) => {
+      const st = stationById.get(id);
+      if (st && !isJunctionStation(st)) count += 1;
+    });
+    return count;
+  }, [selectedStationIds, stationById]);
+
+  const selectedInternalWaypointIds = useMemo(() => {
+    if (selectedRegularStationCount < 2) return [] as string[];
+    return findInternalWaypointSectionIds(sections, selectedStationIds);
+  }, [selectedRegularStationCount, sections, selectedStationIds]);
+
+  const interchangeAnchorIds = useMemo(() => {
+    const set = new Set<string>();
+    Object.entries(stationLineCounts).forEach(([id, count]) => {
+      if (count >= 2) set.add(id);
+    });
+    return set;
+  }, [stationLineCounts]);
+
+  const commitBatchAlignResult = useCallback(
+    (result: BatchAlignOperationResult, successMessage: string, noopMessage: string) => {
+      const hasMoves = result.updates.size > 0;
+      const hasClearedWps = result.clearWaypointSectionIds.length > 0;
+      if (!hasMoves && !hasClearedWps) {
+        message.info?.(noopMessage);
+        return;
+      }
+      const clearWpSet = new Set(result.clearWaypointSectionIds);
+      if (onApplyGraphTransaction) {
+        onApplyGraphTransaction(
+          (graph) => ({
+            ...graph,
+            stations: hasMoves
+              ? graph.stations.map((st) => {
+                  const pt = result.updates.get(st.id);
+                  return pt ? { ...st, x: pt.x, y: pt.y } : st;
+                })
+              : graph.stations,
+            sections: hasClearedWps
+              ? graph.sections.map((sec) => (clearWpSet.has(sec.id) ? { ...sec, waypoints: [] } : sec))
+              : graph.sections
+          }),
+          { recordHistory: true }
+        );
+      } else {
+        onBeginInteraction?.();
+        if (hasMoves && onUpdateStations) {
+          onUpdateStations(
+            stations.map((st) => {
+              const pt = result.updates.get(st.id);
+              return pt ? { ...st, x: pt.x, y: pt.y } : st;
+            })
+          );
+        }
+        if (hasClearedWps && onUpdateSection) {
+          result.clearWaypointSectionIds.forEach((secId) => {
+            onUpdateSection(secId, { waypoints: [] });
+          });
+        }
+      }
+      message.success?.(successMessage);
+    },
+    [onApplyGraphTransaction, onBeginInteraction, onUpdateSection, onUpdateStations, stations]
+  );
+
+  const handleBatchAlignStations = useCallback(
+    (mode: StationAlignMode) => {
+      if (readOnly || isAmapMode) return;
+      const res = alignSelectedStations(stations, selectedStationIds, mode);
+      const labelMap: Record<StationAlignMode, string> = isEn
+        ? {
+            left: 'Aligned left',
+            centerX: 'Aligned horizontally',
+            right: 'Aligned right',
+            top: 'Aligned top',
+            centerY: 'Aligned vertically',
+            bottom: 'Aligned bottom'
+          }
+        : {
+            left: '已左对齐',
+            centerX: '已水平居中对齐',
+            right: '已右对齐',
+            top: '已顶对齐',
+            centerY: '已垂直居中对齐',
+            bottom: '已底对齐'
+          };
+      commitBatchAlignResult(
+        res,
+        isEn ? `${labelMap[mode]} (${res.stationCount} stations)` : `${labelMap[mode]} ${res.stationCount} 座车站`,
+        isEn ? 'Selected stations are already aligned' : '选中车站已处于对齐位置'
+      );
+    },
+    [readOnly, isAmapMode, stations, selectedStationIds, isEn, commitBatchAlignResult]
+  );
+
+  const handleBatchDistributeStations = useCallback(
+    (axis: StationDistributeAxis) => {
+      if (readOnly || isAmapMode) return;
+      const res = distributeSelectedStations(stations, selectedStationIds, axis);
+      commitBatchAlignResult(
+        res,
+        isEn
+          ? `Distributed ${res.stationCount} stations ${axis === 'horizontal' ? 'horizontally' : 'vertically'}`
+          : `已${axis === 'horizontal' ? '水平' : '垂直'}等距分布 ${res.stationCount} 座车站`,
+        isEn ? 'Selected stations are already evenly spaced' : '选中车站间距已均匀分布'
+      );
+    },
+    [readOnly, isAmapMode, stations, selectedStationIds, isEn, commitBatchAlignResult]
+  );
+
+  const handleBatchStraightenStations = useCallback(
+    (options: StraightenStationsOptions) => {
+      if (readOnly || isAmapMode) return;
+      const res = straightenSelectedStations(stations, sections, selectedStationIds, {
+        ...options,
+        anchorStationIds: interchangeAnchorIds
+      });
+      const wpCount = res.clearWaypointSectionIds.length;
+      const angleTag =
+        typeof res.snappedAngleDeg === 'number'
+          ? isEn
+            ? ` at ${res.snappedAngleDeg}°`
+            : `（${res.snappedAngleDeg}° 八方向）`
+          : '';
+      const wpTag =
+        wpCount > 0
+          ? isEn
+            ? `, cleared ${wpCount} curved sections`
+            : `，并清理 ${wpCount} 段拐点`
+          : '';
+      commitBatchAlignResult(
+        res,
+        isEn
+          ? `Straightened ${res.stationCount} stations${angleTag}${wpTag}`
+          : `已拉直 ${res.stationCount} 座车站${angleTag}${wpTag}`,
+        isEn ? 'Selected stations are already straight' : '选中车站已处于标准直线位置'
+      );
+    },
+    [readOnly, isAmapMode, stations, sections, selectedStationIds, interchangeAnchorIds, isEn, commitBatchAlignResult]
+  );
+
+  const handleClearSelectedInternalWaypoints = useCallback(() => {
+    if (readOnly || isAmapMode) return;
+    const clearIds = findInternalWaypointSectionIds(sections, selectedStationIds);
+    commitBatchAlignResult(
+      {
+        updates: new Map(),
+        clearWaypointSectionIds: clearIds,
+        stationCount: selectedRegularStationCount
+      },
+      isEn ? `Cleared waypoints in ${clearIds.length} sections` : `已清理选中区间的 ${clearIds.length} 段途经点`,
+      isEn ? 'No intermediate waypoints inside selection' : '选中区间内暂无多余途经点'
+    );
+  }, [readOnly, isAmapMode, sections, selectedStationIds, selectedRegularStationCount, isEn, commitBatchAlignResult]);
+
   return (
     <div
       ref={containerRef}
@@ -6978,6 +7147,26 @@ const Canvas: React.FC<CanvasProps> = ({
         onSelectLine={(lineId) => onSelectLine?.(lineId)}
         onUpdateLegend={handleUpdateLegend}
       />
+
+      {!readOnly &&
+      !isAmapMode &&
+      !terrainEditMode &&
+      !referenceBgCalibrating &&
+      !pendingTransferFromId &&
+      !routePickTarget &&
+      activeTool === 'select' &&
+      selectedRegularStationCount >= 2 ? (
+        <SelectionAlignBar
+          stationCount={selectedRegularStationCount}
+          internalWaypointSectionCount={selectedInternalWaypointIds.length}
+          language={language}
+          onAlign={handleBatchAlignStations}
+          onDistribute={handleBatchDistributeStations}
+          onStraighten={handleBatchStraightenStations}
+          onClearInternalWaypoints={handleClearSelectedInternalWaypoints}
+          onClearSelection={() => setSelectedStationIds(new Set())}
+        />
+      ) : null}
 
       {referenceBgCalibrating && !readOnly && !isAmapMode && canvasBackgroundImage ? (
         <div

@@ -601,3 +601,382 @@ export function computeSmartAlign(input: ComputeSmartAlignInput): SmartAlignResu
     targets: []
   };
 }
+
+// ============================================================================
+// 第二阶段：框选多站批量规整几何引擎（6 向对齐 · 等距分布 · 沿线八方向拉直）
+// ============================================================================
+
+export type StationAlignMode = 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom';
+export type StationDistributeAxis = 'horizontal' | 'vertical';
+
+export interface AlignableStation {
+  id: string;
+  x: number;
+  y: number;
+  kind?: string;
+}
+
+export interface AlignableSection {
+  id: string;
+  startStationId: string;
+  endStationId: string;
+  waypoints?: ReadonlyArray<unknown>;
+}
+
+export interface BatchAlignOperationResult {
+  /** 实际发生坐标变动的车站映射（stationId -> 新世界坐标） */
+  updates: Map<string, SmartAlignPoint>;
+  /** 需同步清理抖动途经点的内部区间 ID 列表 */
+  clearWaypointSectionIds: string[];
+  /** 八方向拉直命中的标准角度（0 | 45 | 90 | 135），自由直线拉直时为 undefined */
+  snappedAngleDeg?: number;
+  /** 参与规整的非道岔车站数量 */
+  stationCount: number;
+}
+
+export interface StraightenStationsOptions {
+  /** 是否吸附到最近的 0° / 45° / 90° / 135° 八方向标准线（默认 true） */
+  octilinear?: boolean;
+  /** 是否同时沿直线等距均分中间车站（默认 true）；false 时仅垂足投影保留原间距比例 */
+  equalSpacing?: boolean;
+  /** 是否返回选中区间内的途经点以便同步清理（默认 true） */
+  clearWaypoints?: boolean;
+  /** 优先保持不动的锚点站（如换乘枢纽）：若首末两站中仅有一端在此集合内，则以该枢纽站为不动锚点 */
+  anchorStationIds?: ReadonlySet<string>;
+}
+
+const roundCoord = (v: number): number => Math.round(v * 10) / 10;
+
+const OCTILINEAR_DIR_VECTORS: Record<number, { ux: number; uy: number }> = {
+  0: { ux: 1, uy: 0 },
+  45: { ux: Math.SQRT1_2, uy: Math.SQRT1_2 },
+  90: { ux: 0, uy: 1 },
+  135: { ux: -Math.SQRT1_2, uy: Math.SQRT1_2 },
+  180: { ux: -1, uy: 0 },
+  225: { ux: -Math.SQRT1_2, uy: -Math.SQRT1_2 },
+  270: { ux: 0, uy: -1 },
+  315: { ux: Math.SQRT1_2, uy: -Math.SQRT1_2 }
+};
+
+function collectSelectedRegularStations(
+  stations: ReadonlyArray<AlignableStation>,
+  selectedIds: ReadonlySet<string>
+): AlignableStation[] {
+  const out: AlignableStation[] = [];
+  for (let i = 0; i < stations.length; i += 1) {
+    const st = stations[i];
+    if (st.kind === 'junction') continue;
+    if (selectedIds.has(st.id)) out.push(st);
+  }
+  return out;
+}
+
+/**
+ * 找出两端均在当前选中站集合内且包含途经点的区间 ID（用于一键拉直时自动清理多余抖动拐点）。
+ */
+export function findInternalWaypointSectionIds(
+  sections: ReadonlyArray<AlignableSection>,
+  selectedIds: ReadonlySet<string>
+): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    if (
+      selectedIds.has(sec.startStationId) &&
+      selectedIds.has(sec.endStationId) &&
+      Array.isArray(sec.waypoints) &&
+      sec.waypoints.length > 0
+    ) {
+      out.push(sec.id);
+    }
+  }
+  return out;
+}
+
+/**
+ * 基础 6 向批量对齐（左/水平居中/右/顶/垂直居中/底），要求至少选中 2 座普通/换乘车站。
+ */
+export function alignSelectedStations(
+  stations: ReadonlyArray<AlignableStation>,
+  selectedIds: ReadonlySet<string>,
+  mode: StationAlignMode
+): BatchAlignOperationResult {
+  const picked = collectSelectedRegularStations(stations, selectedIds);
+  const updates = new Map<string, SmartAlignPoint>();
+  if (picked.length < 2) {
+    return { updates, clearWaypointSectionIds: [], stationCount: picked.length };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < picked.length; i += 1) {
+    const st = picked[i];
+    if (st.x < minX) minX = st.x;
+    if (st.x > maxX) maxX = st.x;
+    if (st.y < minY) minY = st.y;
+    if (st.y > maxY) maxY = st.y;
+  }
+
+  const targetX = mode === 'left' ? minX : mode === 'right' ? maxX : (minX + maxX) / 2;
+  const targetY = mode === 'top' ? minY : mode === 'bottom' ? maxY : (minY + maxY) / 2;
+  const isHorizontalAlign = mode === 'left' || mode === 'centerX' || mode === 'right';
+
+  for (let i = 0; i < picked.length; i += 1) {
+    const st = picked[i];
+    const nx = isHorizontalAlign ? roundCoord(targetX) : st.x;
+    const ny = isHorizontalAlign ? st.y : roundCoord(targetY);
+    if (Math.hypot(nx - st.x, ny - st.y) > 0.05) {
+      updates.set(st.id, { x: nx, y: ny });
+    }
+  }
+
+  return { updates, clearWaypointSectionIds: [], stationCount: picked.length };
+}
+
+/**
+ * 水平或垂直等距分布（首末两站位置锚定不动，中间车站均匀分布），要求至少选中 3 座车站。
+ */
+export function distributeSelectedStations(
+  stations: ReadonlyArray<AlignableStation>,
+  selectedIds: ReadonlySet<string>,
+  axis: StationDistributeAxis
+): BatchAlignOperationResult {
+  const picked = collectSelectedRegularStations(stations, selectedIds);
+  const updates = new Map<string, SmartAlignPoint>();
+  if (picked.length < 3) {
+    return { updates, clearWaypointSectionIds: [], stationCount: picked.length };
+  }
+
+  const sorted = [...picked].sort((a, b) => {
+    if (axis === 'horizontal') {
+      return a.x - b.x || a.y - b.y || a.id.localeCompare(b.id);
+    }
+    return a.y - b.y || a.x - b.x || a.id.localeCompare(b.id);
+  });
+
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const startCoord = axis === 'horizontal' ? first.x : first.y;
+  const endCoord = axis === 'horizontal' ? last.x : last.y;
+  const span = endCoord - startCoord;
+  const intervals = sorted.length - 1;
+
+  for (let i = 1; i < sorted.length - 1; i += 1) {
+    const st = sorted[i];
+    const nextCoord = roundCoord(startCoord + (span * i) / intervals);
+    const nx = axis === 'horizontal' ? nextCoord : st.x;
+    const ny = axis === 'horizontal' ? st.y : nextCoord;
+    if (Math.hypot(nx - st.x, ny - st.y) > 0.05) {
+      updates.set(st.id, { x: nx, y: ny });
+    }
+  }
+
+  return { updates, clearWaypointSectionIds: [], stationCount: picked.length };
+}
+
+/**
+ * 对选中车站进行智能排序：
+ * 1) 若选中车站在路网拓扑中恰好构成一条连续简单链（无分岔/闭环），严格按线路连接顺序遍历；
+ * 2) 否则用二维主成分主轴（PCA）投影排序，保证任意框选方向都能准确找出首末两站与中间顺序。
+ */
+function orderStationsForStraightening(
+  picked: AlignableStation[],
+  sections: ReadonlyArray<AlignableSection>,
+  anchorStationIds?: ReadonlySet<string>
+): AlignableStation[] {
+  const byId = new Map<string, AlignableStation>();
+  const adj = new Map<string, Set<string>>();
+  for (let i = 0; i < picked.length; i += 1) {
+    byId.set(picked[i].id, picked[i]);
+    adj.set(picked[i].id, new Set());
+  }
+
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    if (sec.startStationId === sec.endStationId) continue;
+    if (byId.has(sec.startStationId) && byId.has(sec.endStationId)) {
+      adj.get(sec.startStationId)!.add(sec.endStationId);
+      adj.get(sec.endStationId)!.add(sec.startStationId);
+    }
+  }
+
+  const orientChain = (chain: AlignableStation[]): AlignableStation[] => {
+    if (chain.length < 2) return chain;
+    const first = chain[0];
+    const last = chain[chain.length - 1];
+    if (anchorStationIds && anchorStationIds.size > 0) {
+      const firstAnchored = anchorStationIds.has(first.id);
+      const lastAnchored = anchorStationIds.has(last.id);
+      if (lastAnchored && !firstAnchored) {
+        return [...chain].reverse();
+      }
+      if (firstAnchored && !lastAnchored) {
+        return chain;
+      }
+    }
+    const dx = last.x - first.x;
+    const dy = last.y - first.y;
+    const shouldReverse = Math.abs(dx) >= Math.abs(dy) ? dx < 0 : dy < 0;
+    return shouldReverse ? [...chain].reverse() : chain;
+  };
+
+  // Attempt 1: Exact topological open chain
+  let allDegLe2 = true;
+  const endpoints: string[] = [];
+  adj.forEach((neighbors, id) => {
+    if (neighbors.size > 2) allDegLe2 = false;
+    if (neighbors.size === 1) endpoints.push(id);
+  });
+
+  if (allDegLe2 && endpoints.length === 2) {
+    const visited = new Set<string>();
+    const chain: AlignableStation[] = [];
+    let curr: string | undefined = endpoints[0];
+    while (curr && !visited.has(curr)) {
+      visited.add(curr);
+      const st = byId.get(curr);
+      if (st) chain.push(st);
+      let nextId: string | undefined;
+      adj.get(curr)?.forEach((nb) => {
+        if (!visited.has(nb) && !nextId) nextId = nb;
+      });
+      curr = nextId;
+    }
+    if (chain.length === picked.length) {
+      return orientChain(chain);
+    }
+  }
+
+  // Attempt 2: 2D PCA principal axis projection
+  let meanX = 0;
+  let meanY = 0;
+  for (let i = 0; i < picked.length; i += 1) {
+    meanX += picked[i].x;
+    meanY += picked[i].y;
+  }
+  meanX /= picked.length;
+  meanY /= picked.length;
+
+  let cxx = 0;
+  let cxy = 0;
+  let cyy = 0;
+  for (let i = 0; i < picked.length; i += 1) {
+    const dx = picked[i].x - meanX;
+    const dy = picked[i].y - meanY;
+    cxx += dx * dx;
+    cxy += dx * dy;
+    cyy += dy * dy;
+  }
+
+  let vx = 1;
+  let vy = 0;
+  const trace = cxx + cyy;
+  if (trace > 1e-6) {
+    const diff = cxx - cyy;
+    const disc = Math.sqrt(diff * diff + 4 * cxy * cxy);
+    const lambda1 = (trace + disc) / 2;
+    if (Math.abs(cxy) > 1e-6) {
+      vx = lambda1 - cyy;
+      vy = cxy;
+    } else if (cxx >= cyy) {
+      vx = 1;
+      vy = 0;
+    } else {
+      vx = 0;
+      vy = 1;
+    }
+    const vLen = Math.hypot(vx, vy) || 1;
+    vx /= vLen;
+    vy /= vLen;
+  }
+
+  const sorted = [...picked].sort((a, b) => {
+    const pa = (a.x - meanX) * vx + (a.y - meanY) * vy;
+    const pb = (b.x - meanX) * vx + (b.y - meanY) * vy;
+    return pa - pb || a.id.localeCompare(b.id);
+  });
+
+  return orientChain(sorted);
+}
+
+/**
+ * 沿线一键拉直（支持八方向 0°/45°/90°/135° 标准角吸附、可选等距均分、自动识别并清理内部区间抖动拐点）。
+ * 支持选中 >= 2 座车站（2 站可自动按八方向校直区间，>= 3 站将整段中间车站工整排列在直线上）。
+ */
+export function straightenSelectedStations(
+  stations: ReadonlyArray<AlignableStation>,
+  sections: ReadonlyArray<AlignableSection>,
+  selectedIds: ReadonlySet<string>,
+  options: StraightenStationsOptions = {}
+): BatchAlignOperationResult {
+  const {
+    octilinear = true,
+    equalSpacing = true,
+    clearWaypoints = true,
+    anchorStationIds
+  } = options;
+
+  const picked = collectSelectedRegularStations(stations, selectedIds);
+  const updates = new Map<string, SmartAlignPoint>();
+  const clearWaypointSectionIds = clearWaypoints ? findInternalWaypointSectionIds(sections, selectedIds) : [];
+
+  if (picked.length < 2) {
+    return { updates, clearWaypointSectionIds: [], stationCount: picked.length };
+  }
+
+  const ordered = orderStationsForStraightening(picked, sections, anchorStationIds);
+  const start = ordered[0];
+  const end = ordered[ordered.length - 1];
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const rawLen = Math.hypot(dx, dy);
+
+  if (rawLen < 1e-4) {
+    return { updates, clearWaypointSectionIds, stationCount: picked.length };
+  }
+
+  let ux = dx / rawLen;
+  let uy = dy / rawLen;
+  let span = rawLen;
+  let snappedAngleDeg: number | undefined;
+
+  if (octilinear) {
+    const rawDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+    const snappedDir = (Math.round(rawDeg / 45) * 45) % 360;
+    const dirVec = OCTILINEAR_DIR_VECTORS[snappedDir] || { ux, uy };
+    ux = dirVec.ux;
+    uy = dirVec.uy;
+    span = Math.max(0, dx * ux + dy * uy);
+    snappedAngleDeg = snappedDir % 180;
+  }
+
+  const count = ordered.length;
+  for (let i = 0; i < count; i += 1) {
+    const st = ordered[i];
+    let t: number;
+    if (i === 0) {
+      t = 0;
+    } else if (i === count - 1) {
+      t = span;
+    } else if (equalSpacing) {
+      t = (span * i) / (count - 1);
+    } else {
+      const proj = (st.x - start.x) * ux + (st.y - start.y) * uy;
+      t = Math.max(0, Math.min(span, proj));
+    }
+    const nx = roundCoord(start.x + ux * t);
+    const ny = roundCoord(start.y + uy * t);
+    if (Math.hypot(nx - st.x, ny - st.y) > 0.05) {
+      updates.set(st.id, { x: nx, y: ny });
+    }
+  }
+
+  return {
+    updates,
+    clearWaypointSectionIds,
+    snappedAngleDeg,
+    stationCount: picked.length
+  };
+}
