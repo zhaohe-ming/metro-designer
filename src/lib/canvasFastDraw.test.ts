@@ -274,4 +274,35 @@ describe('canvasFastDraw', () => {
     });
     expect(sOn.drawnStations).toBe(sOff.drawnStations + 1);
   });
+
+  test('batches contiguous cased & checkered rail segments into shared multi-pass strokes', () => {
+    const s1 = [0, 0, 100, 0];
+    const s2 = [100, 0, 200, 0];
+    const s3 = [200, 0, 300, 0];
+    const base = makeBaseScene();
+    const scene: FastNetworkScene = {
+      ...base,
+      segments: [
+        { flatPoints: s1, color: '#16a34a', lineStyle: 'rail-checkered', isSelected: false, bounds: computeFlatPolylineBounds(s1)! },
+        { flatPoints: s2, color: '#16a34a', lineStyle: 'rail-checkered', isSelected: false, bounds: computeFlatPolylineBounds(s2)! },
+        { flatPoints: s3, color: '#16a34a', lineStyle: 'rail-checkered', isSelected: false, bounds: computeFlatPolylineBounds(s3)! }
+      ],
+      stations: [],
+      lineBadges: [],
+      style: { ...base.style, lineWidth: 5, lineCasingWidth: 1.25 }
+    };
+    const { ctx, calls } = createMockCanvas2DContext();
+    const stats = drawFastNetworkToCanvas2D(ctx, scene, {
+      x: 50,
+      y: 200,
+      scale: 1,
+      width: 900,
+      height: 600
+    });
+    // 3 contiguous rail-checkered segments collapse into 1 multi-pass batch (4 passes total, not 12!)
+    expect(stats.drawnSegments).toBe(3);
+    expect(stats.strokeBatches).toBe(1);
+    const strokeOps = calls.filter((c) => c.op === 'stroke');
+    expect(strokeOps).toHaveLength(4);
+  });
 });

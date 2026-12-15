@@ -9,7 +9,7 @@ import {
   fillCurvedArrowCanvas2d,
   InterchangePlan
 } from './interchange';
-import { strokeTrackPassesCanvas2d } from './lineTrackStyle';
+import { getTrackStrokePasses } from './lineTrackStyle';
 import {
   boundsIntersect,
   computeVisibleWorldBounds,
@@ -151,6 +151,14 @@ function traceRoundedRect(
 ) {
   const r = Math.max(0, Math.min(radius, width / 2, height / 2));
   ctx.beginPath();
+  // Prefer native Canvas 2D roundRect() so Chromium/Skia takes its analytic RRect fast path
+  // instead of triangulating thousands of arbitrary arcTo conic paths on GPU every frame.
+  const nativeRoundRect = (ctx as unknown as { roundRect?: (x: number, y: number, w: number, h: number, r: number) => void })
+    .roundRect;
+  if (typeof nativeRoundRect === 'function') {
+    nativeRoundRect.call(ctx, x, y, width, height, r);
+    return;
+  }
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + width - r, y);
   ctx.arcTo(x + width, y, x + width, y + r, r);
@@ -224,25 +232,90 @@ export function drawFastNetworkToCanvas2D(
 
   ctx.save();
 
-  // ==================== Pass 1: Track segments (fast batched for plain solid, multi-pass for styled/cased tracks) ====================
+  // ==================== Pass 1: Track segments (batched across ALL track styles & casings) ====================
+  // Batch consecutive visible segments sharing (lineStyle, color, isSelected) so styled tracks
+  // (e.g. Tokyo rail-checkered / suburban-casing with overpass casings) execute ~100-200 batched GPU
+  // strokes instead of 4,000+ unbatched save/setLineDash/stroke/restore calls per wheel frame,
+  // avoiding Skia Ganesh D3D11 SharedContextState GPU context loss on mega-networks while preserving
+  // exact per-line painter's order.
   const segmentPad = Math.max(24, baseLineWidth * 2.5);
-  const presetCasingWidth = (style.lineCasingWidth || 0) * liveStrokeScale;
+  const rawCasingWidth = style.lineCasingWidth || 0;
+  // Cap casing magnification at extreme overview scales so hairline overpass casings stay crisp
+  // without ballooning into oversized high-overdraw slabs during fast zoom sweeps.
+  const presetCasingWidth = rawCasingWidth > 0 ? rawCasingWidth * Math.min(liveStrokeScale, 1.15) : 0;
   const surfaceColor = style.surfaceColor || style.stationStroke;
   const isDark = Boolean(style.isDark);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
+  let batchStyle: LineStrokeStyle = 'solid';
   let batchColor = '';
   let batchSelected = false;
-  let batchOpen = false;
+  let batchSegments: Array<readonly number[]> = [];
+  let dashActive = false;
 
   const flushLineBatch = () => {
-    if (!batchOpen) return;
-    ctx.strokeStyle = batchColor;
-    ctx.lineWidth = batchSelected ? baseLineWidth * 1.18 : baseLineWidth;
-    ctx.stroke();
+    if (batchSegments.length === 0) return;
+    const width = batchSelected ? baseLineWidth * 1.18 : baseLineWidth;
+    if (batchStyle === 'solid' && presetCasingWidth <= 0) {
+      if (dashActive) {
+        ctx.setLineDash([]);
+        dashActive = false;
+      }
+      ctx.globalAlpha = 1;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = batchColor;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let s = 0; s < batchSegments.length; s += 1) {
+        const pts = batchSegments[s];
+        ctx.moveTo(pts[0], pts[1]);
+        for (let p = 2; p + 1 < pts.length; p += 2) {
+          ctx.lineTo(pts[p], pts[p + 1]);
+        }
+      }
+      ctx.stroke();
+      stats.strokeBatches += 1;
+      batchSegments = [];
+      return;
+    }
+
+    const passes = getTrackStrokePasses({
+      color: batchColor,
+      lineStyle: batchStyle,
+      baseWidth: width,
+      isDark,
+      surfaceColor,
+      presetCasingWidth
+    });
+
+    for (let k = 0; k < passes.length; k += 1) {
+      const pass = passes[k];
+      ctx.globalAlpha = pass.opacity;
+      ctx.strokeStyle = pass.stroke;
+      ctx.lineWidth = pass.width;
+      ctx.lineCap = pass.lineCap;
+      ctx.lineJoin = 'round';
+      if (pass.dash && pass.dash.length > 0) {
+        ctx.setLineDash(pass.dash);
+        dashActive = true;
+      } else if (dashActive) {
+        ctx.setLineDash([]);
+        dashActive = false;
+      }
+      ctx.beginPath();
+      for (let s = 0; s < batchSegments.length; s += 1) {
+        const pts = batchSegments[s];
+        ctx.moveTo(pts[0], pts[1]);
+        for (let p = 2; p + 1 < pts.length; p += 2) {
+          ctx.lineTo(pts[p], pts[p + 1]);
+        }
+      }
+      ctx.stroke();
+    }
     stats.strokeBatches += 1;
-    batchOpen = false;
+    batchSegments = [];
   };
 
   for (let i = 0; i < scene.segments.length; i += 1) {
@@ -250,49 +323,30 @@ export function drawFastNetworkToCanvas2D(
     if (seg.flatPoints.length < 4) continue;
     if (!boundsIntersect(seg.bounds, visibleBounds, segmentPad)) continue;
 
-    const segLineStyle = seg.lineStyle || 'solid';
-    if (segLineStyle !== 'solid' || presetCasingWidth > 0) {
+    const segLineStyle: LineStrokeStyle = seg.lineStyle || 'solid';
+    if (
+      batchSegments.length > 0 &&
+      (segLineStyle !== batchStyle || seg.color !== batchColor || seg.isSelected !== batchSelected)
+    ) {
       flushLineBatch();
-      const pts = seg.flatPoints;
-      strokeTrackPassesCanvas2d(
-        ctx,
-        () => {
-          ctx.beginPath();
-          ctx.moveTo(pts[0], pts[1]);
-          for (let p = 2; p + 1 < pts.length; p += 2) {
-            ctx.lineTo(pts[p], pts[p + 1]);
-          }
-        },
-        {
-          color: seg.color,
-          lineStyle: segLineStyle,
-          baseWidth: seg.isSelected ? baseLineWidth * 1.18 : baseLineWidth,
-          isDark,
-          surfaceColor,
-          presetCasingWidth
-        }
-      );
-      stats.strokeBatches += 1;
-      stats.drawnSegments += 1;
-      continue;
     }
-
-    if (!batchOpen || seg.color !== batchColor || seg.isSelected !== batchSelected) {
-      flushLineBatch();
-      ctx.beginPath();
+    if (batchSegments.length === 0) {
+      batchStyle = segLineStyle;
       batchColor = seg.color;
       batchSelected = seg.isSelected;
-      batchOpen = true;
     }
-
-    const pts = seg.flatPoints;
-    ctx.moveTo(pts[0], pts[1]);
-    for (let p = 2; p + 1 < pts.length; p += 2) {
-      ctx.lineTo(pts[p], pts[p + 1]);
-    }
+    batchSegments.push(seg.flatPoints);
     stats.drawnSegments += 1;
   }
   flushLineBatch();
+
+  // Restore clean stroke defaults once after Pass 1
+  if (dashActive) {
+    ctx.setLineDash([]);
+  }
+  ctx.globalAlpha = 1;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
   // ==================== Pass 1.5: Out-of-station transfer dashed connectors ====================
   if (scene.transferLinks && scene.transferLinks.length > 0) {

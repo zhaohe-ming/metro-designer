@@ -497,8 +497,58 @@ interface CachedLightCityRaster {
   scale: number;
 }
 
-const rasterCache = new WeakMap<LightCityFeature[], Map<string, CachedLightCityRaster>>();
+let rasterCache = new WeakMap<LightCityFeature[], Map<string, CachedLightCityRaster>>();
+const activeRasterCanvases = new Set<HTMLCanvasElement>();
 let viewportScratchCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * 浏览器 2D Canvas 发生 GPU 上下文丢失/重建（contextlost / contextrestored）后，
+ * 离屏缓存位图与临时合成画布的 GPU 像素会被清空为全透明。
+ * 主动丢弃并归零离屏画布引用，确保下次绘制立即按当前上下文重建清晰的轻城市底图。
+ */
+export function invalidateLightCityCanvasCaches(): void {
+  rasterCache = new WeakMap<LightCityFeature[], Map<string, CachedLightCityRaster>>();
+  activeRasterCanvases.forEach((canvas) => {
+    try {
+      canvas.width = 0;
+      canvas.height = 0;
+    } catch {
+      // ignore
+    }
+  });
+  activeRasterCanvases.clear();
+  if (viewportScratchCanvas) {
+    try {
+      viewportScratchCanvas.width = 0;
+      viewportScratchCanvas.height = 0;
+    } catch {
+      // ignore
+    }
+    viewportScratchCanvas = null;
+  }
+}
+
+function isViewportStrictlyInsideOpaqueCore(
+  domMat: DOMMatrix | null,
+  canvasWidth: number,
+  canvasHeight: number,
+  bounds: LightCityBounds
+): boolean {
+  if (!domMat || canvasWidth <= 0 || canvasHeight <= 0) return false;
+  // Standard Konva Stage transform is uniform scale + translation (b ≈ 0, c ≈ 0)
+  if (Math.abs(domMat.b) > 1e-4 || Math.abs(domMat.c) > 1e-4 || domMat.a <= 1e-4 || domMat.d <= 1e-4) {
+    return false;
+  }
+  const visMinX = -domMat.e / domMat.a;
+  const visMaxX = (canvasWidth - domMat.e) / domMat.a;
+  const visMinY = -domMat.f / domMat.d;
+  const visMaxY = (canvasHeight - domMat.f) / domMat.d;
+  const coreMinX = bounds.minX + bounds.width * 0.145;
+  const coreMaxX = bounds.maxX - bounds.width * 0.145;
+  const coreMinY = bounds.minY + bounds.height * 0.145;
+  const coreMaxY = bounds.maxY - bounds.height * 0.145;
+  return visMinX >= coreMinX && visMaxX <= coreMaxX && visMinY >= coreMinY && visMaxY <= coreMaxY;
+}
 
 function applyWorldFeatherMaskToCanvas(ctx: CanvasRenderingContext2D, bounds: LightCityBounds) {
   const { minX, minY, maxX, maxY, width, height } = bounds;
@@ -745,6 +795,7 @@ function getCachedLightCityRaster(
 
   const raster: CachedLightCityRaster = { canvas, minX, minY, worldW, worldH, scale };
   byKey.set(key, raster);
+  activeRasterCanvases.add(canvas);
   return raster;
 }
 
@@ -759,8 +810,10 @@ export function drawLightCityToCanvas2D(params: {
   worldScale: number;
   fontStack?: string;
   identityWorldTransform?: boolean;
+  /** 正在连续滚轮缩放/拖拽平移时优先复用离屏超采样位图，待停手后再切矢量精绘以减轻 GPU 瞬时压力 */
+  preferRaster?: boolean;
 }) {
-  const { ctx, lightCity, isDark, worldToCanvas, worldScale, identityWorldTransform } = params;
+  const { ctx, lightCity, isDark, worldToCanvas, worldScale, identityWorldTransform, preferRaster } = params;
   if (!lightCity || !lightCity.features.length) return;
   const fontStack = params.fontStack || '"PingFang SC", "Microsoft YaHei", sans-serif';
   const feathered = shouldFeatherLightCityEdges(lightCity);
@@ -771,8 +824,9 @@ export function drawLightCityToCanvas2D(params: {
   const pixelScale = domMat ? Math.hypot(domMat.a, domMat.b) : Math.max(0.1, worldScale);
 
   const raster = getCachedLightCityRaster(lightCity, bundle, isDark, feathered, fontStack);
-  // 1. 常态/全景/视频帧快速通道：直接贴预渲染超采样羽化位图（单帧 1 次 drawImage，< 0.08ms）
-  if (raster && pixelScale <= raster.scale * 1.25) {
+  const rasterMaxMultiplier = preferRaster ? 3.5 : 1.25;
+  // 1. 常态/全景/交互/视频帧快速通道：直接贴预渲染超采样羽化位图（单帧 1 次 drawImage，< 0.08ms）
+  if (raster && pixelScale <= raster.scale * rasterMaxMultiplier) {
     ctx.save();
     ctx.globalAlpha *= opacity;
     if (identityWorldTransform) {
@@ -786,11 +840,13 @@ export function drawLightCityToCanvas2D(params: {
     return;
   }
 
-  // 2. 深度放大（> 180%~500% 街区特写）：自动无缝切换为 Path2D 纯矢量合批直绘，保持无限锐利且羽化边缘零跳变
+  // 2. 深度放大（街区特写）：自动无缝切换为 Path2D 纯矢量合批直绘，保持无限锐利且羽化边缘零跳变
   if (typeof document !== 'undefined' && ctx.canvas) {
     const cw = ctx.canvas.width;
     const ch = ctx.canvas.height;
-    if (feathered && cw > 0 && ch > 0) {
+    const needsFeatherComposite =
+      feathered && !isViewportStrictlyInsideOpaqueCore(domMat, cw, ch, bundle.bounds);
+    if (needsFeatherComposite && cw > 0 && ch > 0) {
       if (!viewportScratchCanvas) {
         viewportScratchCanvas = document.createElement('canvas');
       }

@@ -62,13 +62,14 @@ import {
   drawLightCityToCanvas2D,
   getLightCityPalette,
   getLightCityWorldBounds,
+  invalidateLightCityCanvasCaches,
   snapTerrainDrawPoint,
   TerrainSnapResult
 } from '../lib/lightCityCanvas';
 import { LightCitySculptBar, TerrainTool } from './LightCitySculptBar';
 import { getCityStylePreset, resolveLineBadgeVisual } from '../stylePresets';
 import { resolveLineBadgeColors, resolveReadableStationLabelColor } from '../lib/canvasTheme';
-import { scheduleKonvaStageRecovery } from '../lib/konvaRecovery';
+import { attachKonvaContextRecovery, scheduleKonvaStageRecovery } from '../lib/konvaRecovery';
 import {
   planInterchange,
   buildCurvedArrowPath,
@@ -528,6 +529,8 @@ const Canvas: React.FC<CanvasProps> = ({
   const previousBaseMapModeRef = useRef(mapSettings.baseMap.mode);
   const previousDocumentKeyRef = useRef(documentKey);
   const [isMapInteracting, setIsMapInteracting] = useState(false);
+  const isMapInteractingRef = useRef(false);
+  isMapInteractingRef.current = isMapInteracting;
   const [isDragging, setIsDragging] = useState(false);
   const [isDraggingNode, setIsDraggingNode] = useState(false);
   const isAmapMode = mapSettings.baseMap.mode === 'amap';
@@ -1963,57 +1966,78 @@ const Canvas: React.FC<CanvasProps> = ({
     canvasSceneReady
   ]);
 
-  // 移动端弹出系统文件保存器、下载面板或切后台再返回前台时，主动清理可能被中断的触控态
-  // 并复位各 Konva Layer 画布上下文（重建 DPR scale 矩阵 + 同步重绘），防止拖动线网出现重影/拖尾。
+  // 桌面端 GPU 进程重启（contextlost / contextrestored）以及移动端弹出系统文件保存器、切后台返回前台时：
+  // 1) 监听全部 Konva Layer 画布的 contextlost/contextrestored 与 beforeDraw DPR 矩阵漂移守卫；
+  // 2) 上下文丢失/重建时立即失效轻城市离屏位图缓存，并复位各 Layer 的 DPR 变换矩阵后重绘，
+  //    彻底消除高 DPI 屏只清屏左上角 1/dpr² 导致的永久重影重叠与底图变白问题。
   useEffect(() => {
     let cancelPendingRecovery: (() => void) | null = null;
-    const recoverSurface = () => {
+    const recoverSurface = (invalidateCaches = false) => {
+      if (invalidateCaches) {
+        invalidateLightCityCanvasCaches();
+      }
       touchGestureRef.current.cancel();
+      isMapInteractingRef.current = false;
       setIsDragging(false);
       setIsMapInteracting(false);
       releaseInteractionSnapshot();
       cancelPendingRecovery?.();
       cancelPendingRecovery = scheduleKonvaStageRecovery(stageRef.current);
     };
+    const detachContextRecovery = attachKonvaContextRecovery(stageRef.current, {
+      onContextLost: () => {
+        invalidateLightCityCanvasCaches();
+      },
+      onContextRestored: () => {
+        recoverSurface(true);
+      },
+      onMatrixDrift: () => {
+        invalidateLightCityCanvasCaches();
+      }
+    });
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        recoverSurface();
+        recoverSurface(false);
       } else {
         touchGestureRef.current.cancel();
+        isMapInteractingRef.current = false;
         setIsDragging(false);
         setIsMapInteracting(false);
         releaseInteractionSnapshot();
       }
     };
     const handlePageShow = () => {
-      recoverSurface();
+      recoverSurface(false);
     };
     const handleFocusRecovery = () => {
       if (isCompact) {
-        recoverSurface();
+        recoverSurface(false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('focus', handleFocusRecovery);
     return () => {
+      detachContextRecovery();
       cancelPendingRecovery?.();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('focus', handleFocusRecovery);
     };
-  }, [isCompact, releaseInteractionSnapshot]);
+  }, [isCompact, releaseInteractionSnapshot, canvasSceneReady, routePlannerOpen, routeFromStationId, routeToStationId]);
 
   const startCanvasInteraction = () => {
     if (canvasInteractionEndTimerRef.current !== null) {
       window.clearTimeout(canvasInteractionEndTimerRef.current);
       canvasInteractionEndTimerRef.current = null;
     }
+    isMapInteractingRef.current = true;
     captureInteractionSnapshot();
     setIsMapInteracting(true);
   };
 
   const finishCanvasInteractionNow = () => {
+    isMapInteractingRef.current = false;
     const stage = stageRef.current;
     if (stage && !isAmapMode) {
       const pos = stage.position();
@@ -7228,7 +7252,8 @@ const Canvas: React.FC<CanvasProps> = ({
                       isDark: isDarkCanvas,
                       worldToCanvas: (pt) => pt,
                       worldScale: 1,
-                      identityWorldTransform: true
+                      identityWorldTransform: true,
+                      preferRaster: isMapInteractingRef.current || interactionSnapshotActiveRef.current
                     });
                   }}
                 />
