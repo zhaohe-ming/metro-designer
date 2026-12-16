@@ -273,6 +273,7 @@ function normalizeMapSettings(settings) {
     cornerRadius: normalizeNumber(settings && settings.cornerRadius, DEFAULT_MAP_SETTINGS.cornerRadius, 0, 40),
     hideWaypoints: Boolean(settings && settings.hideWaypoints === true),
     ...(settings && settings.lockLineNameLabels === true ? { lockLineNameLabels: true } : {}),
+    ...(settings && settings.showStationSubNames === false ? { showStationSubNames: false } : {}),
     ...(legend ? { legend } : {}),
     ...(transferLinks.length > 0 ? { transferLinks } : {}),
     ...(settings && settings.videoExport ? { videoExport: normalizeVideoExportConfig(settings.videoExport) } : {})

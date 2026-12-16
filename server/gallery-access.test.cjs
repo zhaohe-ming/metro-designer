@@ -580,3 +580,31 @@ test('all 5 official mega-city seeds carry authentic multi-mode lineStyle and ci
   assert.equal(ny.lines.find(l => l.id === 'ny_sir').lineStyle, 'suburban-casing');
   assert.equal(ny.lines.find(l => l.id === 'ny_airtrain').lineStyle, 'tram-fine');
 });
+
+test('gallery snapshot preserves station subName, build statuses, and showStationSubNames while rendering dashed cover paths', () => {
+  const snap = snapshot(
+    {
+      lines: [{ id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['s1', 's2', 's3'], sectionIds: ['e1', 'e2'] }],
+      stations: [
+        { id: 's1', name: '朝天门', subName: 'Chaotianmen', x: 0, y: 0 },
+        { id: 's2', name: '在建东延', subName: 'East Ext.', status: 'under-construction', x: 120, y: 0 },
+        { id: 's3', name: '远期终点', subName: 'Future Term.', status: 'planned', x: 240, y: 0 }
+      ],
+      sections: [
+        { id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2', status: 'under-construction' },
+        { id: 'e2', lineId: 'l1', startStationId: 's2', endStationId: 's3', status: 'planned' }
+      ],
+      mapSettings: { showStationSubNames: false }
+    },
+    false
+  );
+  assert.equal(snap.stations[0].subName, 'Chaotianmen');
+  assert.equal(snap.stations[1].status, 'under-construction');
+  assert.equal(snap.stations[2].status, 'planned');
+  assert.equal(snap.sections[0].status, 'under-construction');
+  assert.equal(snap.sections[1].status, 'planned');
+  assert.equal(snap.mapSettings.showStationSubNames, false);
+
+  const cover = artwork({ title: '在建规划测试', snapshot: snap, coverCrop: { zoom: 1, x: 0, y: 0 } });
+  assert.match(cover.svg, /stroke-dasharray="/);
+});

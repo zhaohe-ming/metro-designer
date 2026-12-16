@@ -26,6 +26,7 @@ export interface StationLabelLayoutParams {
   scaledStationLabelMinHeight: number;
   scaledStationCollisionRadius: number;
   scaledLineCollisionDistance: number;
+  showStationSubNames?: boolean;
 }
 
 export function computeStationLabelPlacements(params: StationLabelLayoutParams): Record<string, LabelRect> {
@@ -50,7 +51,8 @@ export function computeStationLabelPlacements(params: StationLabelLayoutParams):
     scaledStationLabelMinWidth,
     scaledStationLabelMinHeight,
     scaledStationCollisionRadius,
-    scaledLineCollisionDistance
+    scaledLineCollisionDistance,
+    showStationSubNames = true
   } = params;
 
   const pointOf = (station: Station) => stationDisplayPoints[station.id] || { x: station.x, y: station.y };
@@ -128,6 +130,7 @@ export function computeStationLabelPlacements(params: StationLabelLayoutParams):
     const stationPoint = pointOf(station);
     const labelMetrics = computeStationLabelMetrics({
       name: station.name,
+      subName: showStationSubNames ? station.subName : undefined,
       badges: station.badges,
       fontSize: scaledFontSize,
       labelScale,

@@ -1,4 +1,4 @@
-import { normalizeStationBadges, StationBadgeKind } from '../types';
+import { normalizeStationBadges, normalizeStationSubName, StationBadgeKind } from '../types';
 import { estimateSingleLineTextWidth } from './canvasZoom';
 
 export interface StationBadgeDefinition {
@@ -214,14 +214,24 @@ export interface StationLabelMetrics {
   badgesStartX: number;
   /** Y coordinate inside label box for top of badge pills */
   badgesY: number;
+  /** Whether a secondary/bilingual subtitle line is rendered beneath the primary station name */
+  hasSubName: boolean;
+  subName: string;
+  subFontSize: number;
+  subTextWidth: number;
+  /** Vertical center of primary name + badges row inside label box */
+  primaryCenterY: number;
+  /** Vertical center of bilingual sub-name row inside label box */
+  subCenterY: number;
 }
 
 /**
- * Shared station label + micro-badge layout metrics used by label collision placement,
- * Konva rendering, Canvas 2D fast-draw proxy, and SVG export.
+ * Shared station label + micro-badge + bilingual sub-name layout metrics used by label collision
+ * placement, Konva rendering, Canvas 2D fast-draw proxy, and SVG export.
  */
 export function computeStationLabelMetrics(params: {
   name: string;
+  subName?: string | null;
   badges?: readonly StationBadgeKind[] | null;
   fontSize: number;
   labelScale: number;
@@ -230,51 +240,104 @@ export function computeStationLabelMetrics(params: {
 }): StationLabelMetrics {
   const { name, fontSize, labelScale, minWidth, minHeight } = params;
   const badges = normalizeStationBadges(params.badges);
+  const subName = normalizeStationSubName(params.subName) || '';
+  const hasSubName = subName.length > 0;
+  const hasBadges = badges.length > 0;
   const textWidth = Math.ceil(estimateSingleLineTextWidth(name, fontSize));
+  const padX = 4 * labelScale;
+  const padY = 4 * labelScale;
 
-  if (badges.length === 0) {
-    const width = Math.max(minWidth, Math.ceil(textWidth + 8 * labelScale));
-    const height = Math.max(minHeight, Math.ceil(fontSize + 8 * labelScale));
+  const badgeSize = hasBadges ? Math.max(11.5 * labelScale, fontSize * 1.18) : 0;
+  const badgeGap = hasBadges ? Math.max(2.5 * labelScale, fontSize * 0.22) : 0;
+  const textBadgeGap = hasBadges ? Math.max(4 * labelScale, fontSize * 0.32) : 0;
+  const badgeStripWidth = hasBadges ? badges.length * badgeSize + (badges.length - 1) * badgeGap : 0;
+  const primaryRowWidth = hasBadges ? textWidth + textBadgeGap + badgeStripWidth : textWidth;
+  const primaryRowHeight = hasBadges ? Math.max(fontSize, badgeSize) : fontSize;
+
+  if (!hasSubName) {
+    const width = Math.max(minWidth, Math.ceil(primaryRowWidth + padX * 2));
+    const height = Math.max(minHeight, Math.ceil(primaryRowHeight + padY * 2));
+    const primaryCenterY = height / 2;
+    if (!hasBadges) {
+      return {
+        width,
+        height,
+        textWidth,
+        hasBadges: false,
+        badges,
+        badgeSize: 0,
+        badgeGap: 0,
+        textBadgeGap: 0,
+        textEndX: width / 2,
+        badgesStartX: width,
+        badgesY: 0,
+        hasSubName: false,
+        subName: '',
+        subFontSize: 0,
+        subTextWidth: 0,
+        primaryCenterY,
+        subCenterY: height
+      };
+    }
+    const contentStartX = Math.max(padX, (width - primaryRowWidth) / 2);
+    const textEndX = contentStartX + textWidth;
+    const badgesStartX = textEndX + textBadgeGap;
+    const badgesY = (height - badgeSize) / 2;
     return {
       width,
       height,
       textWidth,
-      hasBadges: false,
+      hasBadges: true,
       badges,
-      badgeSize: 0,
-      badgeGap: 0,
-      textBadgeGap: 0,
-      textEndX: width / 2,
-      badgesStartX: width,
-      badgesY: 0
+      badgeSize,
+      badgeGap,
+      textBadgeGap,
+      textEndX,
+      badgesStartX,
+      badgesY,
+      hasSubName: false,
+      subName: '',
+      subFontSize: 0,
+      subTextWidth: 0,
+      primaryCenterY,
+      subCenterY: height
     };
   }
 
-  const badgeSize = Math.max(11.5 * labelScale, fontSize * 1.18);
-  const badgeGap = Math.max(2.5 * labelScale, fontSize * 0.22);
-  const textBadgeGap = Math.max(4 * labelScale, fontSize * 0.32);
-  const padX = 4 * labelScale;
-  const badgeStripWidth = badges.length * badgeSize + (badges.length - 1) * badgeGap;
-  const contentWidth = textWidth + textBadgeGap + badgeStripWidth;
+  const subFontSize = Math.max(7.5 * labelScale, Math.round(fontSize * 0.66 * 10) / 10);
+  const subLineGap = Math.max(1.5 * labelScale, fontSize * 0.14);
+  const subTextWidth = Math.ceil(estimateSingleLineTextWidth(subName, subFontSize));
+  const contentWidth = Math.max(primaryRowWidth, subTextWidth);
   const width = Math.max(minWidth, Math.ceil(contentWidth + padX * 2));
-  const height = Math.max(minHeight, Math.ceil(Math.max(fontSize, badgeSize) + 8 * labelScale));
-  const contentStartX = Math.max(padX, (width - contentWidth) / 2);
-  const textEndX = contentStartX + textWidth;
-  const badgesStartX = textEndX + textBadgeGap;
-  const badgesY = (height - badgeSize) / 2;
+  const totalInnerHeight = primaryRowHeight + subLineGap + subFontSize;
+  const height = Math.max(minHeight, Math.ceil(totalInnerHeight + padY * 2));
+  const topOffset = Math.max(padY, (height - totalInnerHeight) / 2);
+  const primaryCenterY = topOffset + primaryRowHeight / 2;
+  const subCenterY = topOffset + primaryRowHeight + subLineGap + subFontSize / 2;
+
+  const primaryStartX = Math.max(padX, (width - primaryRowWidth) / 2);
+  const textEndX = hasBadges ? primaryStartX + textWidth : width / 2;
+  const badgesStartX = hasBadges ? textEndX + textBadgeGap : width;
+  const badgesY = hasBadges ? primaryCenterY - badgeSize / 2 : 0;
 
   return {
     width,
     height,
     textWidth,
-    hasBadges: true,
+    hasBadges,
     badges,
     badgeSize,
     badgeGap,
     textBadgeGap,
     textEndX,
     badgesStartX,
-    badgesY
+    badgesY,
+    hasSubName: true,
+    subName,
+    subFontSize,
+    subTextWidth,
+    primaryCenterY,
+    subCenterY
   };
 }
 

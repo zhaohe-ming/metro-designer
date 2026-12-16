@@ -4,10 +4,12 @@ import {
   MapSettings,
   Section,
   Station,
+  normalizeBuildStatus,
   normalizeLineStrokeStyle,
   normalizeMapSettings,
   normalizeSections,
-  normalizeStationBadges
+  normalizeStationBadges,
+  normalizeStationSubName
 } from '../types';
 import {
   hasMeaningfulProOps,
@@ -88,10 +90,16 @@ export function serializeMetroProject(input: {
       stationIds: Array.isArray(line.stationIds) ? [...line.stationIds] : [],
       sectionIds: Array.isArray(line.sectionIds) ? [...line.sectionIds] : []
     })),
-    stations: input.stations.map((st) => ({
-      ...st,
-      ...(st.badges ? { badges: normalizeStationBadges(st.badges) } : {})
-    })),
+    stations: input.stations.map((st) => {
+      const subName = st.kind === 'junction' ? undefined : normalizeStationSubName(st.subName);
+      const status = st.kind === 'junction' ? undefined : normalizeBuildStatus(st.status);
+      return {
+        ...st,
+        ...(st.badges ? { badges: normalizeStationBadges(st.badges) } : {}),
+        ...(subName ? { subName } : { subName: undefined }),
+        ...(status ? { status } : { status: undefined })
+      };
+    }),
     sections: normalizeSections(input.sections),
     mapSettings: normalizeMapSettings(input.mapSettings),
     currentLineId: input.currentLineId ?? null,
@@ -133,6 +141,10 @@ function normalizeStations(rawStations: unknown): Station[] {
       if (typeof st.note === 'string' && st.note) normalized.note = st.note;
       const badges = normalizeStationBadges(st.badges);
       if (badges.length > 0 && st.kind !== 'junction') normalized.badges = badges;
+      const subName = st.kind === 'junction' ? undefined : normalizeStationSubName(st.subName);
+      if (subName) normalized.subName = subName;
+      const status = st.kind === 'junction' ? undefined : normalizeBuildStatus(st.status);
+      if (status) normalized.status = status;
       if (typeof st.labelPosition === 'string') normalized.labelPosition = st.labelPosition as Station['labelPosition'];
       if (st.kind === 'junction') {
         normalized.kind = 'junction';

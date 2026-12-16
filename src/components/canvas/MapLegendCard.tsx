@@ -11,6 +11,7 @@ import {
   MapLegendPosition,
   MapLegendSettings,
   MapSettings,
+  Section,
   Station
 } from '../../types';
 import { getCityStylePreset } from '../../stylePresets';
@@ -86,6 +87,31 @@ const LegendSymbolGlyph: React.FC<{
       </svg>
     );
   }
+  if (kind === 'under-construction') {
+    const ucStroke = isDark ? '#cbd5e1' : '#334155';
+    return (
+      <svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+        <line
+          x1="2"
+          y1="7"
+          x2="18"
+          y2="7"
+          stroke={ucStroke}
+          strokeWidth="3.8"
+          strokeDasharray="5.5 2.8"
+        />
+        <line
+          x1="2"
+          y1="7"
+          x2="18"
+          y2="7"
+          stroke={surface}
+          strokeWidth="1.4"
+          strokeDasharray="5.5 2.8"
+        />
+      </svg>
+    );
+  }
   return (
     <svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
       <line
@@ -104,6 +130,7 @@ const LegendSymbolGlyph: React.FC<{
 export interface MapLegendCardProps {
   lines: LineType[];
   stations: Station[];
+  sections?: Section[];
   mapSettings: MapSettings;
   mapName?: string;
   currentLineId: string | null;
@@ -130,6 +157,7 @@ const LAYOUT_OPTIONS: Array<{ key: MapLegendLayout; zh: string; en: string }> = 
 const MapLegendCard: React.FC<MapLegendCardProps> = ({
   lines,
   stations,
+  sections,
   mapSettings,
   mapName,
   currentLineId,
@@ -147,11 +175,12 @@ const MapLegendCard: React.FC<MapLegendCardProps> = ({
       computeMapLegendModel({
         lines,
         stations,
+        sections,
         mapSettings,
         mapName,
         language
       }),
-    [lines, stations, mapSettings, mapName, language]
+    [lines, stations, sections, mapSettings, mapName, language]
   );
 
   const stylePreset = useMemo(() => getCityStylePreset(mapSettings), [mapSettings]);

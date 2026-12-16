@@ -10,11 +10,14 @@ import {
   DisconnectOutlined,
   EditOutlined,
   EyeInvisibleOutlined,
+  LoadingOutlined,
   NodeIndexOutlined,
   PlusCircleOutlined,
-  SwapOutlined
+  SwapOutlined,
+  TranslationOutlined
 } from '@ant-design/icons';
 import {
+  BuildStatus,
   isJunctionStation,
   Line as LineType,
   LINE_COLORS,
@@ -91,6 +94,7 @@ export interface CanvasSelectionModalsProps {
   onDeleteStation: (stationId: string) => void;
   onRemoveStationFromLine?: (lineId: string, stationId: string) => void;
   onDeleteSection: (sectionId: string) => void;
+  onUpdateSectionStatus?: (sectionId: string, status: BuildStatus) => void;
   onSetSelectedStationIds: (ids: Set<string>) => void;
   onSetSelectedSectionId: (id: string | null) => void;
   onSetActiveTool: (tool: CanvasTool) => void;
@@ -119,6 +123,8 @@ export interface CanvasSelectionModalsProps {
   onImportImage: (event: React.ChangeEvent<HTMLInputElement>) => void;
   onSetStationInfoModal: React.Dispatch<React.SetStateAction<StationInfoModalState>>;
   onSaveStationNote: () => void;
+  translatingSubName?: boolean;
+  onTranslateStationSubName?: () => void;
   onSetRouteOrigin?: (stationId: string) => void;
   onSetRouteDestination?: (stationId: string) => void;
 }
@@ -161,6 +167,7 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
   onDeleteStation,
   onRemoveStationFromLine,
   onDeleteSection,
+  onUpdateSectionStatus,
   onSetSelectedStationIds,
   onSetSelectedSectionId,
   onSetActiveTool,
@@ -179,6 +186,8 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
   onImportImage,
   onSetStationInfoModal,
   onSaveStationNote,
+  translatingSubName,
+  onTranslateStationSubName,
   onSetRouteOrigin,
   onSetRouteDestination
 }) => {
@@ -314,7 +323,9 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                           visible: true,
                           station: st,
                           note: st.note || '',
-                          badges: normalizeStationBadges(st.badges)
+                          badges: normalizeStationBadges(st.badges),
+                          subName: st.subName || '',
+                          status: st.status || 'operating'
                         })
                       }
                     >
@@ -431,6 +442,33 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                     >
                       <NodeIndexOutlined /> {isEn ? 'Branch' : '出岔引支线'}
                     </button>
+                    {onUpdateSectionStatus ? (
+                      <button
+                        type="button"
+                        className={`metro-mobile-sel-bar__chip${sec.status && sec.status !== 'operating' ? ' is-active' : ''}`}
+                        onClick={() => {
+                          const nextStatus: BuildStatus =
+                            sec.status === 'under-construction'
+                              ? 'planned'
+                              : sec.status === 'planned'
+                                ? 'operating'
+                                : 'under-construction';
+                          onUpdateSectionStatus(sec.id, nextStatus);
+                        }}
+                      >
+                        {sec.status === 'under-construction'
+                          ? isEn
+                            ? 'Building'
+                            : '在建中'
+                          : sec.status === 'planned'
+                            ? isEn
+                              ? 'Planned'
+                              : '规划中'
+                            : isEn
+                              ? 'Operating'
+                              : '运营中'}
+                      </button>
+                    ) : null}
                     {pMeta && pMeta.totalSlots === 2 ? (
                       <button
                         type="button"
@@ -690,9 +728,18 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
       <DraggableModal
         title={isEn ? 'Station Info' : '站点信息'}
         open={stationInfoModal.visible}
-        onCancel={() => onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] })}
+        onCancel={() =>
+          onSetStationInfoModal({
+            visible: false,
+            station: null,
+            note: '',
+            badges: [],
+            subName: '',
+            status: 'operating'
+          })
+        }
         footer={null}
-        width={468}
+        width={480}
       >
         {stationInfoModal.station &&
           (() => {
@@ -702,6 +749,10 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
             const selectedBadges = stationInfoModal.badges || [];
             const noteLength = stationInfoModal.note.length;
             const isMaxBadges = selectedBadges.length >= MAX_STATION_BADGES;
+            const displaySubName = readOnly ? st.subName || '' : stationInfoModal.subName;
+            const currentStatus: BuildStatus = readOnly
+              ? st.status || 'operating'
+              : stationInfoModal.status || 'operating';
 
             const toggleBadge = (kind: StationBadgeKind) => {
               if (readOnly) return;
@@ -722,18 +773,38 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                 {/* 头部站名 + 换乘标识 + 经过线路彩色胶囊 */}
                 <div className="metro-station-info__hero">
                   <div className="metro-station-info__title-row">
-                    <div className="metro-station-info__name" title={st.name}>
-                      {st.name}
+                    <div className="metro-station-info__name-stack">
+                      <div className="metro-station-info__name" title={st.name}>
+                        {st.name}
+                      </div>
+                      {displaySubName ? (
+                        <div className="metro-station-info__subname" title={displaySubName}>
+                          {displaySubName}
+                        </div>
+                      ) : null}
                     </div>
-                    <span className={`metro-station-info__kind-pill${isTransfer ? ' is-transfer' : ''}`}>
-                      {isTransfer
-                        ? isEn
-                          ? `${passingLines.length}-Line Transfer`
-                          : `${passingLines.length} 线换乘`
-                        : isEn
-                          ? 'Station'
-                          : '普通站'}
-                    </span>
+                    <div className="metro-station-info__hero-pills">
+                      {currentStatus !== 'operating' ? (
+                        <span className={`metro-station-info__status-tag is-${currentStatus}`}>
+                          {currentStatus === 'under-construction'
+                            ? isEn
+                              ? 'Under Const.'
+                              : '在建 / 暂缓'
+                            : isEn
+                              ? 'Planned'
+                              : '规划中'}
+                        </span>
+                      ) : null}
+                      <span className={`metro-station-info__kind-pill${isTransfer ? ' is-transfer' : ''}`}>
+                        {isTransfer
+                          ? isEn
+                            ? `${passingLines.length}-Line Transfer`
+                            : `${passingLines.length} 线换乘`
+                          : isEn
+                            ? 'Station'
+                            : '普通站'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="metro-station-info__lines">
@@ -760,6 +831,86 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* 双语副站名 + 运营状态（编辑态） */}
+                {!readOnly ? (
+                  <div className="metro-station-info__section">
+                    <div className="metro-station-info__section-head">
+                      <span className="metro-station-info__section-title">
+                        {isEn ? 'Bilingual Sub-name' : '双语副站名（英文 / 拼音 / 日文假名）'}
+                      </span>
+                      {mapSettings.showStationSubNames === false ? (
+                        <span className="metro-station-info__section-meta">
+                          {isEn ? 'Hidden in Settings' : '当前设置已隐藏副站名'}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="metro-station-info__bilingual-row">
+                      <Input
+                        className="metro-station-info__subname-input"
+                        value={stationInfoModal.subName}
+                        onChange={(e) =>
+                          onSetStationInfoModal((prev) => ({ ...prev, subName: e.target.value }))
+                        }
+                        placeholder={
+                          isEn
+                            ? 'e.g. Tianfu Square / Shinjuku (optional)'
+                            : '如：Tianfu Square / しんじゅく（留空不显示）'
+                        }
+                        maxLength={64}
+                        allowClear
+                      />
+                      {onTranslateStationSubName ? (
+                        <button
+                          type="button"
+                          className="metro-station-info__ai-btn"
+                          disabled={translatingSubName}
+                          onClick={onTranslateStationSubName}
+                          title={
+                            isEn
+                              ? 'AI translate station name to English / Pinyin'
+                              : '调用 AI 自动生成英文 / 拼音副站名'
+                          }
+                        >
+                          {translatingSubName ? <LoadingOutlined /> : <TranslationOutlined />}
+                          <span>{isEn ? 'AI Translate' : 'AI 翻译'}</span>
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <div className="metro-station-info__section-head" style={{ marginTop: 12 }}>
+                      <span className="metro-station-info__section-title">
+                        {isEn ? 'Station Status' : '车站运营状态'}
+                      </span>
+                    </div>
+                    <div
+                      className="metro-station-info__status-group"
+                      role="group"
+                      aria-label={isEn ? 'Station build status' : '车站运营状态'}
+                    >
+                      {(
+                        [
+                          { key: 'operating', zh: '运营中', en: 'Operating' },
+                          { key: 'under-construction', zh: '在建 / 暂缓', en: 'Under Const.' },
+                          { key: 'planned', zh: '规划中', en: 'Planned' }
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          className={`metro-station-info__status-btn is-${opt.key}${currentStatus === opt.key ? ' is-selected' : ''}`}
+                          aria-pressed={currentStatus === opt.key}
+                          onClick={() =>
+                            onSetStationInfoModal((prev) => ({ ...prev, status: opt.key }))
+                          }
+                        >
+                          <span className={`metro-station-info__status-dot is-${opt.key}`} aria-hidden="true" />
+                          <span>{isEn ? opt.en : opt.zh}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* 站点标识图标选择器（编辑态 4×2 极简矢量网格；只读态展示已选徽章） */}
                 {!readOnly ? (
@@ -898,7 +1049,14 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                         className="metro-station-route-btn is-origin"
                         onClick={() => {
                           const id = st.id;
-                          onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] });
+                          onSetStationInfoModal({
+                            visible: false,
+                            station: null,
+                            note: '',
+                            badges: [],
+                            subName: '',
+                            status: 'operating'
+                          });
                           onSetRouteOrigin(id);
                         }}
                       >
@@ -910,7 +1068,14 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                         className="metro-station-route-btn is-dest"
                         onClick={() => {
                           const id = st.id;
-                          onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] });
+                          onSetStationInfoModal({
+                            visible: false,
+                            station: null,
+                            note: '',
+                            badges: [],
+                            subName: '',
+                            status: 'operating'
+                          });
                           onSetRouteDestination(id);
                         }}
                       >
@@ -925,7 +1090,14 @@ const CanvasSelectionModals: React.FC<CanvasSelectionModalsProps> = ({
                     <div className="metro-station-info__save-actions">
                       <Button
                         onClick={() =>
-                          onSetStationInfoModal({ visible: false, station: null, note: '', badges: [] })
+                          onSetStationInfoModal({
+                            visible: false,
+                            station: null,
+                            note: '',
+                            badges: [],
+                            subName: '',
+                            status: 'operating'
+                          })
                         }
                       >
                         {isEn ? 'Cancel' : '取消'}

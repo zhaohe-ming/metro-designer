@@ -12,6 +12,23 @@ export type StationLabelPosition =
 
 export type StationKind = 'station' | 'junction';
 
+export type BuildStatus = 'operating' | 'under-construction' | 'planned';
+
+export const VALID_BUILD_STATUSES: readonly BuildStatus[] = [
+  'operating',
+  'under-construction',
+  'planned'
+];
+
+export const normalizeBuildStatus = (raw: unknown): BuildStatus | undefined =>
+  raw === 'under-construction' || raw === 'planned' ? raw : undefined;
+
+export const normalizeStationSubName = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64);
+  return cleaned || undefined;
+};
+
 export type StationBadgeKind =
   | 'airport'
   | 'rail'
@@ -69,6 +86,10 @@ export interface Station {
   note?: string;
   /** 站点附加图标徽章（最多 3 个）：机场、高铁/火车、港口、客运、P+R、高校、医院、地标 */
   badges?: StationBadgeKind[];
+  /** 可选双语/副站名（如英文、拼音、日文假名等，显示于主站名下方） */
+  subName?: string;
+  /** 站点建设/运营状态：缺省或 'operating' 为已运营，'under-construction' 为在建/暂缓开通，'planned' 为规划中 */
+  status?: BuildStatus;
   labelPosition?: StationLabelPosition;
   /** 节点类型：'station' 普通车站（默认），'junction' 无站名隐形分岔/合流道岔点（在线路/途经点上引出支线时生成） */
   kind?: StationKind;
@@ -99,6 +120,8 @@ export interface Section {
   waypoints?: Waypoint[];
   /** 可选：共线并行走廊中各线路的上/左 → 下/右槽位顺序（lineId 数组；缺省按左侧线路列表顺序排布） */
   parallelOrder?: string[];
+  /** 可选：单段区间建设/运营状态（缺省跟随线路常规线型；设为在建/规划时单段切换为虚线制式） */
+  status?: BuildStatus;
 }
 
 export interface LineLabelPosition {
@@ -341,6 +364,8 @@ export interface MapSettings {
   hideWaypoints?: boolean;
   // 是否锁定线路名胶囊位置禁止鼠标拖拽（默认 false，即在选择模式下可直接拖拽移动线路标签）
   lockLineNameLabels?: boolean;
+  // 是否在画布与导出图中显示站点双语副站名（缺省 true；关闭后临时隐藏而不清除各站已填副站名）
+  showStationSubNames?: boolean;
   // 自动生成图例卡片配置
   legend?: MapLegendSettings;
   // 站外换乘虚线连接列表（连接两座物理分离但可出站步行换乘的车站）
@@ -663,6 +688,7 @@ export const normalizeMapSettings = (settings?: Partial<MapSettings> | null): Ma
     cornerRadius: normalizeNumber(settings?.cornerRadius, DEFAULT_MAP_SETTINGS.cornerRadius, 0, 40),
     hideWaypoints: settings?.hideWaypoints === true,
     ...(settings?.lockLineNameLabels === true ? { lockLineNameLabels: true } : {}),
+    ...(settings?.showStationSubNames === false ? { showStationSubNames: false } : {}),
     ...(legend ? { legend } : {}),
     ...(transferLinks.length > 0 ? { transferLinks } : {}),
     ...(settings?.videoExport ? { videoExport: normalizeVideoExportConfig(settings.videoExport) } : {})
@@ -704,6 +730,8 @@ export const normalizeSections = (rawSections: any): Section[] => {
         endStationId: String(section.endStationId)
       };
       if (waypoints.length) normalized.waypoints = waypoints;
+      const status = normalizeBuildStatus(section.status);
+      if (status) normalized.status = status;
       if (Array.isArray(section.parallelOrder)) {
         const seen = new Set<string>();
         const order = section.parallelOrder

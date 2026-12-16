@@ -44,13 +44,22 @@ function snapshot(map, includeNotes) {
     }
     return seen;
   };
+  const cleanSubName = raw => {
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64);
+  };
+  const cleanBuildStatus = raw => (raw === 'under-construction' || raw === 'planned' ? raw : '');
   const stations = map.stations.map(item => {
     const badges = item.kind === 'junction' ? [] : cleanBadges(item.badges);
+    const subName = item.kind === 'junction' ? '' : cleanSubName(item.subName);
+    const status = item.kind === 'junction' ? '' : cleanBuildStatus(item.status);
     return {
       id: item.id, name: text(item.name, 80, true), ...point(item),
       labelPosition: item.kind === 'junction' ? 'hidden' : (VALID_LABEL_POS.includes(item.labelPosition) ? item.labelPosition : 'auto'),
       ...(item.kind === 'junction' ? { kind: 'junction' } : {}),
       ...(badges.length ? { badges } : {}),
+      ...(subName ? { subName } : {}),
+      ...(status ? { status } : {}),
       ...(includeNotes && typeof item.note === 'string' ? { note: item.note.slice(0, 2000) } : {})
     };
   });
@@ -71,9 +80,11 @@ function snapshot(map, includeNotes) {
     const parallelOrder = Array.isArray(item.parallelOrder)
       ? [...new Set(item.parallelOrder.filter(id => typeof id === 'string' && lineIds.has(id)))].slice(0, 16)
       : [];
+    const status = cleanBuildStatus(item.status);
     return { id: item.id, lineId: item.lineId, startStationId: item.startStationId, endStationId: item.endStationId,
       ...(item.waypoints?.length ? { waypoints: item.waypoints.map(cleanWaypoint) } : {}),
-      ...(parallelOrder.length >= 2 ? { parallelOrder } : {}) };
+      ...(parallelOrder.length >= 2 ? { parallelOrder } : {}),
+      ...(status ? { status } : {}) };
   });
   const VALID_LINE_STYLES = ['solid', 'rail-checkered', 'hsr-double', 'suburban-casing', 'tram-fine', 'planned-dashed'];
   const lines = map.lines.map(item => {
@@ -194,7 +205,18 @@ function artwork(work, baseImage, baseAttribution = '© 高德地图') {
     const d = buildRoundedRouteSvgPath(pts, radii, defaultCornerR);
     const lineObj = lineById.get(edge.lineId);
     const strokeCol = color(lineObj.color);
-    const ls = lineObj.lineStyle || 'solid';
+    const ls = edge.status === 'under-construction'
+      ? 'under-construction'
+      : edge.status === 'planned'
+        ? 'planned-dashed'
+        : (lineObj.lineStyle || 'solid');
+    if (ls === 'under-construction') {
+      const outerW = +Math.max(1.5, routeStrokeW * 1.06).toFixed(2);
+      const coreW = +Math.max(0.7, routeStrokeW * 0.36).toFixed(2);
+      const dashOn = +Math.max(4.5, routeStrokeW * 2.45).toFixed(2);
+      const dashOff = +Math.max(2.6, routeStrokeW * 1.15).toFixed(2);
+      return `<path d="${d}" fill="none" stroke="${strokeCol}" stroke-width="${outerW}" stroke-dasharray="${dashOn} ${dashOff}" opacity="0.94" stroke-linejoin="round" stroke-linecap="butt"/><path d="${d}" fill="none" stroke="${surfaceBg}" stroke-width="${coreW}" stroke-dasharray="${dashOn} ${dashOff}" opacity="0.94" stroke-linejoin="round" stroke-linecap="butt"/>`;
+    }
     if (ls === 'rail-checkered') {
       const outerW = +(routeStrokeW * 1.16 + Math.max(0.9, routeStrokeW * 0.28)).toFixed(2);
       const innerW = +Math.max(0.8, routeStrokeW * 1.16 - Math.max(0.8, routeStrokeW * 0.24)).toFixed(2);

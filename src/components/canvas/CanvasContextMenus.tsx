@@ -20,6 +20,7 @@ import {
   SwapOutlined
 } from '@ant-design/icons';
 import {
+  BuildStatus,
   isJunctionStation,
   Line as LineType,
   MapSettings,
@@ -84,6 +85,7 @@ export interface CanvasContextMenusProps {
   onDeleteStation: (stationId: string) => void;
   onRemoveStationFromLine?: (lineId: string, stationId: string) => void;
   onDeleteSection: (sectionId: string) => void;
+  onUpdateSectionStatus?: (sectionId: string, status: BuildStatus) => void;
   onSetActiveTool: (tool: CanvasTool) => void;
   onSetDrawAnchorStationId: (id: string | null) => void;
   onSetDrawPendingWaypoints: (wps: Waypoint[]) => void;
@@ -156,6 +158,7 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
   onDeleteStation,
   onRemoveStationFromLine,
   onDeleteSection,
+  onUpdateSectionStatus,
   onSetActiveTool,
   onSetDrawAnchorStationId,
   onSetDrawPendingWaypoints,
@@ -412,7 +415,45 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                   </>
                 ) : (
                   <>
-                    <div className="metro-floating-menu__header">区间操作</div>
+                    <div className="metro-floating-menu__header">{isEn ? 'Section Actions' : '区间操作'}</div>
+                    {onUpdateSectionStatus &&
+                      (() => {
+                        const sec = sectionById.get(sectionKey);
+                        if (!sec) return null;
+                        const curStatus: BuildStatus = sec.status || 'operating';
+                        const options: Array<{ key: BuildStatus; label: string }> = [
+                          { key: 'operating', label: isEn ? 'Operating' : '运营中' },
+                          { key: 'under-construction', label: isEn ? 'Building' : '在建中' },
+                          { key: 'planned', label: isEn ? 'Planned' : '规划中' }
+                        ];
+                        return (
+                          <>
+                            <div className="metro-floating-menu__status-block">
+                              <span className="metro-floating-menu__status-label">
+                                {isEn ? 'Track Status' : '区间建设状态'}
+                              </span>
+                              <div className="metro-floating-menu__status-row" role="group" aria-label={isEn ? 'Section status' : '区间状态'}>
+                                {options.map((opt) => (
+                                  <button
+                                    key={opt.key}
+                                    type="button"
+                                    className={`metro-floating-menu__status-pill${curStatus === opt.key ? ' is-active' : ''}`}
+                                    data-section-status={opt.key}
+                                    aria-pressed={curStatus === opt.key}
+                                    onClick={() => {
+                                      onUpdateSectionStatus(sectionKey, opt.key);
+                                      onCloseAllFloatingMenus();
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="metro-floating-menu__divider" />
+                          </>
+                        );
+                      })()}
                     {(() => {
                       const sec = sectionById.get(sectionKey);
                       const pMeta = parallelMetaBySectionId.get(sectionKey);
@@ -751,7 +792,12 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
             >
               <div className="metro-floating-menu__header">
                 <span className="metro-floating-menu__dot" style={{ backgroundColor: getStationColor(st.id) }} />
-                <span className="metro-floating-menu__title">{st.name}</span>
+                <span className="metro-floating-menu__title">
+                  {st.name}
+                  {st.subName ? (
+                    <span className="metro-floating-menu__subname">{st.subName}</span>
+                  ) : null}
+                </span>
               </div>
 
               <button
@@ -794,12 +840,14 @@ const CanvasContextMenus: React.FC<CanvasContextMenusProps> = ({
                     visible: true,
                     station: st,
                     note: st.note || '',
-                    badges: normalizeStationBadges(st.badges)
+                    badges: normalizeStationBadges(st.badges),
+                    subName: st.subName || '',
+                    status: st.status || 'operating'
                   });
                 }}
               >
                 <PlusCircleOutlined />
-                <span>站点详情与备注</span>
+                <span>{isEn ? 'Station Info, Bilingual & Badges' : '站点详情 · 双语与标识'}</span>
               </button>
 
               {onStartTransferLinkFrom ? (

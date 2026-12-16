@@ -2,7 +2,72 @@
 // 为 Konva 实时画布、高速 Canvas 2D（canvasFastDraw）、无损 SVG 导出（exportSvg）、
 // 动态生长视频导出（exportVideo）与 UI 缩略预览统一提供完全一致的多层笔触规格与站标朝向计算。
 
-import { LineStrokeStyle, Section, Station } from '../types';
+import { BuildStatus, Line, LineStrokeStyle, Section, Station } from '../types';
+
+export type TrackRenderStyle = LineStrokeStyle | 'under-construction';
+
+/**
+ * 解析单段区间的最终绘制线型：
+ * 区间级别的「在建 / 规划」状态优先级高于整线线型，使同一条运营线路可以自然接出在建或远期规划延伸段。
+ */
+export function resolveSectionTrackStyle(
+  lineStyle?: LineStrokeStyle,
+  sectionStatus?: BuildStatus
+): TrackRenderStyle {
+  if (sectionStatus === 'under-construction') return 'under-construction';
+  if (sectionStatus === 'planned') return 'planned-dashed';
+  return lineStyle || 'solid';
+}
+
+/**
+ * 推导哪些普通车站应呈现「在建/暂缓」或「规划中」空心虚线站标：
+ * 1. 车站本身显式标记为 under-construction / planned（如既有线上暂缓开通车站）；
+ * 2. 或该站所连全部区间均为在建/规划状态（至少有一段区间）。
+ */
+export function computePendingStationStatusMap(
+  stations: readonly Station[],
+  sections: readonly Section[],
+  lines: readonly Line[]
+): Map<string, 'under-construction' | 'planned'> {
+  const lineStyleById = new Map<string, LineStrokeStyle>();
+  for (let i = 0; i < lines.length; i += 1) {
+    lineStyleById.set(lines[i].id, lines[i].lineStyle || 'solid');
+  }
+
+  const incidentStyles = new Map<string, { total: number; underConst: number; planned: number }>();
+  const record = (stationId: string, effective: TrackRenderStyle) => {
+    let entry = incidentStyles.get(stationId);
+    if (!entry) {
+      entry = { total: 0, underConst: 0, planned: 0 };
+      incidentStyles.set(stationId, entry);
+    }
+    entry.total += 1;
+    if (effective === 'under-construction') entry.underConst += 1;
+    else if (effective === 'planned-dashed') entry.planned += 1;
+  };
+
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    const eff = resolveSectionTrackStyle(lineStyleById.get(sec.lineId), sec.status);
+    record(sec.startStationId, eff);
+    record(sec.endStationId, eff);
+  }
+
+  const result = new Map<string, 'under-construction' | 'planned'>();
+  for (let i = 0; i < stations.length; i += 1) {
+    const st = stations[i];
+    if (st.kind === 'junction') continue;
+    if (st.status === 'under-construction' || st.status === 'planned') {
+      result.set(st.id, st.status);
+      continue;
+    }
+    const stats = incidentStyles.get(st.id);
+    if (stats && stats.total > 0 && stats.underConst + stats.planned === stats.total) {
+      result.set(st.id, stats.underConst > 0 ? 'under-construction' : 'planned');
+    }
+  }
+  return result;
+}
 
 export interface TrackStrokePass {
   stroke: string;
@@ -92,7 +157,7 @@ export const LINE_STROKE_STYLE_MAP: Record<LineStrokeStyle, LineStrokeStyleMeta>
 
 export interface TrackStrokeParams {
   color: string;
-  lineStyle?: LineStrokeStyle;
+  lineStyle?: TrackRenderStyle;
   baseWidth: number;
   isDark: boolean;
   /** 画布底色（用于中空双轨槽与东京立交护边） */
@@ -183,6 +248,31 @@ export function getTrackStrokePasses(params: TrackStrokeParams): TrackStrokePass
     passes.push(
       { stroke: color, width: haloW, lineCap: 'round', opacity: isDark ? 0.3 : 0.22 },
       { stroke: color, width: coreW, lineCap: 'round', opacity: 1, isShadowBase: true }
+    );
+    return passes;
+  }
+
+  if (lineStyle === 'under-construction') {
+    const outerW = Math.max(2.2, w * 1.06);
+    const coreW = Math.max(1.0, w * 0.36);
+    const dashOn = Math.max(6, w * 2.45);
+    const dashOff = Math.max(3.4, w * 1.15);
+    passes.push(
+      {
+        stroke: color,
+        width: outerW,
+        dash: [dashOn, dashOff],
+        lineCap: 'butt',
+        opacity: 0.94,
+        isShadowBase: true
+      },
+      {
+        stroke: surfaceColor,
+        width: coreW,
+        dash: [dashOn, dashOff],
+        lineCap: 'butt',
+        opacity: 0.94
+      }
     );
     return passes;
   }

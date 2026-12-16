@@ -10,6 +10,7 @@ import {
   MapLegendPosition,
   MapLegendSettings,
   MapSettings,
+  Section,
   Station,
   StationBadgeKind,
   VALID_STATION_BADGES
@@ -19,7 +20,12 @@ import { estimateSingleLineTextWidth } from './canvasZoom';
 import { getTrackStrokePasses, strokeTrackPassesCanvas2d } from './lineTrackStyle';
 import { buildStationBadgesSvg, drawStationBadgesCanvas2d, getStationBadgeLabel } from './stationBadges';
 
-export type LegendSymbolKind = 'station' | 'interchange' | 'out-of-station-transfer' | 'planned';
+export type LegendSymbolKind =
+  | 'station'
+  | 'interchange'
+  | 'out-of-station-transfer'
+  | 'under-construction'
+  | 'planned';
 
 export interface MapLegendLineItem {
   id: string;
@@ -67,11 +73,12 @@ export function resolveEffectiveLegendSettings(
 export function computeMapLegendModel(params: {
   lines: Line[];
   stations: Station[];
+  sections?: Section[];
   mapSettings: MapSettings;
   mapName?: string;
   language?: 'zh-CN' | 'en-US';
 }): MapLegendModel {
-  const { lines, stations, mapSettings, mapName, language = 'zh-CN' } = params;
+  const { lines, stations, sections = [], mapSettings, mapName, language = 'zh-CN' } = params;
   const isEn = language === 'en-US';
   const isDark = mapSettings.canvasTheme === 'dark';
   const settings = resolveEffectiveLegendSettings(mapSettings.legend);
@@ -167,8 +174,27 @@ export function computeMapLegendModel(params: {
     if (stats.transferLinkCount > 0) {
       symbols.push({ kind: 'out-of-station-transfer', label: isEn ? 'Out-of-station' : '站外换乘' });
     }
-    if (lineItems.some((l) => l.lineStyle === 'planned-dashed')) {
-      symbols.push({ kind: 'planned', label: isEn ? 'Planned' : '在建 / 规划' });
+    const hasUnderConstruction =
+      sections.some((sec) => sec.status === 'under-construction') ||
+      stations.some((st) => !isJunctionStation(st) && st.status === 'under-construction');
+    const hasPlannedLine = lineItems.some((l) => l.lineStyle === 'planned-dashed');
+    const hasPlannedSectionOrStation =
+      sections.some((sec) => sec.status === 'planned') ||
+      stations.some((st) => !isJunctionStation(st) && st.status === 'planned');
+    if (hasUnderConstruction) {
+      symbols.push({ kind: 'under-construction', label: isEn ? 'Under const.' : '在建中' });
+    }
+    if (hasPlannedLine || hasPlannedSectionOrStation) {
+      symbols.push({
+        kind: 'planned',
+        label: hasUnderConstruction
+          ? isEn
+            ? 'Planned'
+            : '规划中'
+          : isEn
+            ? 'Planned'
+            : '在建 / 规划'
+      });
     }
   }
 
@@ -609,6 +635,20 @@ export function drawMapLegendToCanvas2D(
         ctx.setLineDash([4, 3.2]);
         ctx.stroke();
         ctx.restore();
+      } else if (sym.kind === 'under-construction') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(symX + 1, symY);
+        ctx.lineTo(symX + 19, symY);
+        ctx.strokeStyle = isDark ? '#cbd5e1' : '#334155';
+        ctx.lineWidth = 3.8;
+        ctx.lineCap = 'butt';
+        ctx.setLineDash([5.5, 2.8]);
+        ctx.stroke();
+        ctx.strokeStyle = solidSurface;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
       } else if (sym.kind === 'planned') {
         ctx.save();
         ctx.beginPath();
@@ -783,6 +823,12 @@ export function buildMapLegendSvg(
       } else if (sym.kind === 'out-of-station-transfer') {
         parts.push(
           `    <line x1="${fmt(symX + 1)}" y1="${fmt(symY)}" x2="${fmt(symX + 19)}" y2="${fmt(symY)}" stroke="${transferStroke}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="4 3.2" />`
+        );
+      } else if (sym.kind === 'under-construction') {
+        const ucColor = isDark ? '#cbd5e1' : '#334155';
+        parts.push(
+          `    <line x1="${fmt(symX + 1)}" y1="${fmt(symY)}" x2="${fmt(symX + 19)}" y2="${fmt(symY)}" stroke="${ucColor}" stroke-width="3.8" stroke-dasharray="5.5 2.8" />`,
+          `    <line x1="${fmt(symX + 1)}" y1="${fmt(symY)}" x2="${fmt(symX + 19)}" y2="${fmt(symY)}" stroke="${cardFill}" stroke-width="1.4" stroke-dasharray="5.5 2.8" />`
         );
       } else if (sym.kind === 'planned') {
         parts.push(

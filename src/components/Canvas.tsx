@@ -42,6 +42,7 @@ import {
   LightCityFeature,
   LightCityLabelKind,
   LightCityPoint,
+  BuildStatus,
   LightCityRoadKind,
   LightCitySettings,
   LightCityZoneKind,
@@ -54,8 +55,10 @@ import {
   Waypoint,
   LINE_COLORS,
   isJunctionStation,
+  normalizeBuildStatus,
   normalizeMapSettings,
-  normalizeStationBadges
+  normalizeStationBadges,
+  normalizeStationSubName
 } from '../types';
 import { computeStationLabelMetrics, drawStationBadgesCanvas2d } from '../lib/stationBadges';
 import {
@@ -76,7 +79,12 @@ import {
   computeCapsuleLayout,
   computeHubCapsuleLayout
 } from '../lib/interchange';
-import { computeStationTangentAngles, getTrackStrokePasses } from '../lib/lineTrackStyle';
+import {
+  computePendingStationStatusMap,
+  computeStationTangentAngles,
+  getTrackStrokePasses,
+  resolveSectionTrackStyle
+} from '../lib/lineTrackStyle';
 import {
   computeCornerHandleInfo,
   radiusFromCornerHandleDrag,
@@ -472,8 +480,11 @@ const Canvas: React.FC<CanvasProps> = ({
     visible: false,
     station: null,
     note: '',
-    badges: []
+    badges: [],
+    subName: '',
+    status: 'operating'
   });
+  const [translatingSubName, setTranslatingSubName] = useState(false);
 
   const touchGestureRef = useRef(new TouchViewportGesture());
   const touchTapAllowedRef = useRef(false);
@@ -4254,7 +4265,9 @@ const Canvas: React.FC<CanvasProps> = ({
         visible: true,
         station,
         note: station.note || '',
-        badges: normalizeStationBadges(station.badges)
+        badges: normalizeStationBadges(station.badges),
+        subName: station.subName || '',
+        status: station.status || 'operating'
       });
       return;
     }
@@ -4364,15 +4377,70 @@ const Canvas: React.FC<CanvasProps> = ({
     if (!stationInfoModal.station) return;
     onBeginInteraction?.();
     const cleanBadges = normalizeStationBadges(stationInfoModal.badges);
+    const cleanSubName = normalizeStationSubName(stationInfoModal.subName);
+    const cleanStatus = normalizeBuildStatus(stationInfoModal.status);
     const updatedStation: Station = {
       ...stationInfoModal.station,
       note: stationInfoModal.note,
-      badges: cleanBadges.length > 0 ? cleanBadges : undefined
+      badges: cleanBadges.length > 0 ? cleanBadges : undefined,
+      subName: cleanSubName,
+      status: cleanStatus
     };
     onUpdateStation(updatedStation);
-    setStationInfoModal({ visible: false, station: null, note: '', badges: [] });
+    setStationInfoModal({
+      visible: false,
+      station: null,
+      note: '',
+      badges: [],
+      subName: '',
+      status: 'operating'
+    });
     message.success?.(isEn ? 'Station info updated' : '站点信息已更新');
   };
+
+  const handleTranslateStationSubName = async () => {
+    const st = stationInfoModal.station;
+    if (!st) return;
+    if (isGuest) {
+      onRequireAuth?.();
+      return;
+    }
+    const raw = st.name.trim();
+    if (!raw) return;
+    setTranslatingSubName(true);
+    try {
+      const { english } = await api.translateStation(raw);
+      setStationInfoModal((prev) =>
+        prev.station?.id === st.id ? { ...prev, subName: english } : prev
+      );
+    } catch (err: any) {
+      message.error?.(err?.message || (isEn ? 'Translation failed' : '翻译失败，请稍后再试'));
+    } finally {
+      setTranslatingSubName(false);
+    }
+  };
+
+  const handleUpdateSectionStatus = useCallback(
+    (sectionId: string, nextStatus: BuildStatus) => {
+      if (!onUpdateSection) return;
+      onBeginInteraction?.();
+      onUpdateSection(sectionId, { status: nextStatus === 'operating' ? undefined : nextStatus });
+      const label =
+        nextStatus === 'under-construction'
+          ? isEn
+            ? 'Under Construction'
+            : '在建中'
+          : nextStatus === 'planned'
+            ? isEn
+              ? 'Planned'
+              : '规划中'
+            : isEn
+              ? 'Operating'
+              : '运营中';
+      message.success?.(isEn ? `Section set to ${label}` : `已将该区间设为「${label}」`);
+    },
+    [onBeginInteraction, onUpdateSection, isEn]
+  );
 
   const handleTranslateInlineRename = async () => {
     if (!inlineRename) return;
@@ -4920,7 +4988,8 @@ const Canvas: React.FC<CanvasProps> = ({
       scaledStationLabelMinWidth,
       scaledStationLabelMinHeight,
       scaledStationCollisionRadius,
-      scaledLineCollisionDistance
+      scaledLineCollisionDistance,
+      showStationSubNames: mapSettings.showStationSubNames !== false
     });
 
     labelPlacementsCacheRef.current = computed;
@@ -4951,6 +5020,7 @@ const Canvas: React.FC<CanvasProps> = ({
     stationLineCounts,
     allowTier1OverlapCull,
     labelDensity,
+    mapSettings.showStationSubNames,
     amapRef
   ]);
 
@@ -5137,6 +5207,18 @@ const Canvas: React.FC<CanvasProps> = ({
     [stations, sections, stationDisplayPoints]
   );
 
+  const pendingStationStatusMap = useMemo(
+    () => computePendingStationStatusMap(stations, sections, lines),
+    [stations, sections, lines]
+  );
+
+  const showStationSubNames = mapSettings.showStationSubNames !== false;
+  const readableSubLabelText = isMutedAmapStyle
+    ? '#cbd5e1'
+    : usesDarkLabelSurface
+      ? '#94a3b8'
+      : '#475569';
+
   const fastNetworkScene = useMemo<FastNetworkScene | null>(() => {
     if (!canvasSceneReady || isAmapMode || terrainEditMode || referenceBgCalibrating || !useFastInteractionProxy) {
       return null;
@@ -5150,7 +5232,7 @@ const Canvas: React.FC<CanvasProps> = ({
       fastSegments.push({
         flatPoints: seg.renderFlat,
         color: seg.line.color,
-        lineStyle: seg.line.lineStyle,
+        lineStyle: resolveSectionTrackStyle(seg.line.lineStyle, seg.section.status),
         isSelected: selectedSectionId === seg.section.id,
         bounds
       });
@@ -5216,6 +5298,7 @@ const Canvas: React.FC<CanvasProps> = ({
       const fastLabelMetrics = labelRect
         ? computeStationLabelMetrics({
             name: station.name,
+            subName: showStationSubNames ? station.subName : undefined,
             badges: station.badges,
             fontSize: scaledFontSize,
             labelScale,
@@ -5231,6 +5314,7 @@ const Canvas: React.FC<CanvasProps> = ({
         ny: dotNudge ? dotNudge.dy : 0,
         kind: isJunction ? 'junction' : isInterchangeStation ? 'interchange' : 'normal',
         color: stationColor,
+        pendingStatus: isJunction ? undefined : pendingStationStatusMap.get(station.id),
         tangentDeg: stationTangentAngles.get(station.id) || 0,
         showJunctionHandle,
         interchangePlan,
@@ -5262,6 +5346,14 @@ const Canvas: React.FC<CanvasProps> = ({
                     badgesY: fastLabelMetrics.badgesY,
                     badgeSize: fastLabelMetrics.badgeSize,
                     badgeGap: fastLabelMetrics.badgeGap
+                  }
+                : {}),
+              ...(fastLabelMetrics?.hasSubName
+                ? {
+                    subText: fastLabelMetrics.subName,
+                    subFontSize: fastLabelMetrics.subFontSize,
+                    primaryCenterY: fastLabelMetrics.primaryCenterY,
+                    subCenterY: fastLabelMetrics.subCenterY
                   }
                 : {})
             }
@@ -5319,6 +5411,7 @@ const Canvas: React.FC<CanvasProps> = ({
         fontSize: scaledFontSize,
         fontWeight: mapSettings.dotLabelStyle.fontWeight,
         labelFill: readableLabelText,
+        subLabelFill: readableSubLabelText,
         labelStroke: isLargeGraph ? canvasPalette.labelShadow : undefined,
         labelStrokeWidth: isLargeGraph ? Math.max(2, 2.5 * effectiveScale) : 0,
         lineBadgeStyle: stylePreset.lineBadgeStyle,
@@ -5352,6 +5445,9 @@ const Canvas: React.FC<CanvasProps> = ({
     mapSettings.hideWaypoints,
     mapSettings.transferLinks,
     mapSettings.dotLabelStyle.fontWeight,
+    showStationSubNames,
+    readableSubLabelText,
+    pendingStationStatusMap,
     stationToLines,
     stationLineCounts,
     stationTrackNudges,
@@ -5647,7 +5743,7 @@ const Canvas: React.FC<CanvasProps> = ({
 
       const strokePasses = getTrackStrokePasses({
         color: seg.line.color,
-        lineStyle: seg.line.lineStyle || 'solid',
+        lineStyle: resolveSectionTrackStyle(seg.line.lineStyle, seg.section.status),
         baseWidth: isSelectedSec ? scaledLineWidth * 1.18 : scaledLineWidth,
         isDark: isDarkCanvas,
         surfaceColor: effectiveCanvasBg,
@@ -5936,7 +6032,28 @@ const Canvas: React.FC<CanvasProps> = ({
             />
           )}
 
-          {isInterchangeStation ? (
+          {(() => {
+            const pendingStatus = pendingStationStatusMap.get(station.id);
+            if (pendingStatus) {
+              const pr = isInterchangeStation ? scaledInterchangeRadius : scaledNormalStationRadius * 1.05;
+              const psw = isInterchangeStation
+                ? scaledInterchangeStrokeWidth
+                : Math.max(1.4 * dotScale, scaledNormalStationStrokeWidth);
+              return (
+                <Circle
+                  x={isInterchangeStation ? 0 : nx}
+                  y={isInterchangeStation ? 0 : ny}
+                  radius={pr}
+                  fill={canvasPalette.stationStroke}
+                  stroke={isInterchangeStation ? darkOutline : stationColor}
+                  strokeWidth={psw}
+                  dash={[Math.max(2.2, 2.6 * dotScale), Math.max(1.7, 2.0 * dotScale)]}
+                  opacity={pendingStatus === 'planned' ? 0.8 : 0.92}
+                  perfectDrawEnabled={false}
+                />
+              );
+            }
+            return isInterchangeStation ? (
             (() => {
               const linesHere = passing || [];
               const plan = planInterchange(
@@ -6211,12 +6328,14 @@ const Canvas: React.FC<CanvasProps> = ({
                 perfectDrawEnabled={false}
               />
             );
+          })();
           })()}
 
           {labelRect
             ? (() => {
                 const labelMetrics = computeStationLabelMetrics({
                   name: station.name,
+                  subName: showStationSubNames ? station.subName : undefined,
                   badges: station.badges,
                   fontSize: scaledFontSize,
                   labelScale,
@@ -6224,6 +6343,14 @@ const Canvas: React.FC<CanvasProps> = ({
                   minHeight: scaledStationLabelMinHeight
                 });
                 const badgeHaloColor = isAmapMode ? readableLabelShadow : canvasPalette.labelShadow;
+                const primaryBoxH = labelMetrics.hasSubName
+                  ? Math.ceil(Math.max(scaledFontSize, labelMetrics.badgeSize) * 1.2)
+                  : labelRect.height;
+                const primaryBoxY = labelMetrics.hasSubName
+                  ? labelMetrics.primaryCenterY - primaryBoxH / 2
+                  : 0;
+                const subBoxH = labelMetrics.hasSubName ? Math.ceil(labelMetrics.subFontSize * 1.35) : 0;
+                const subBoxY = labelMetrics.hasSubName ? labelMetrics.subCenterY - subBoxH / 2 : 0;
                 return (
                   <Group
                     name="zoom-sized-label-rel"
@@ -6234,8 +6361,9 @@ const Canvas: React.FC<CanvasProps> = ({
                     <Text
                       text={station.name}
                       x={labelMetrics.hasBadges ? Math.max(0, labelMetrics.textEndX - labelMetrics.textWidth - 4) : 0}
+                      y={primaryBoxY}
                       width={labelMetrics.hasBadges ? labelMetrics.textWidth + 4 : labelRect.width}
-                      height={labelRect.height}
+                      height={primaryBoxH}
                       fontSize={scaledFontSize}
                       fontStyle={`${mapSettings.dotLabelStyle.fontWeight}`}
                       fill={readableLabelText}
@@ -6258,6 +6386,36 @@ const Canvas: React.FC<CanvasProps> = ({
                       shadowOpacity={suppressShadows || isLargeGraph ? 0 : 1}
                       perfectDrawEnabled={false}
                     />
+                    {labelMetrics.hasSubName ? (
+                      <Text
+                        text={labelMetrics.subName}
+                        x={0}
+                        y={subBoxY}
+                        width={labelRect.width}
+                        height={subBoxH}
+                        fontSize={labelMetrics.subFontSize}
+                        fontStyle="500"
+                        fill={readableSubLabelText}
+                        align="center"
+                        verticalAlign="middle"
+                        wrap="none"
+                        stroke={isLargeGraph ? (isAmapMode ? readableLabelShadow : canvasPalette.labelShadow) : undefined}
+                        strokeWidth={isLargeGraph ? Math.max(1.5, 2 * effectiveScale) : 0}
+                        fillAfterStrokeEnabled={isLargeGraph}
+                        shadowEnabled={!suppressShadows && !isLargeGraph}
+                        shadowForStrokeEnabled={false}
+                        shadowColor={
+                          isLargeGraph || suppressShadows
+                            ? undefined
+                            : isAmapMode
+                              ? readableLabelShadow
+                              : canvasPalette.labelShadow
+                        }
+                        shadowBlur={suppressShadows || isLargeGraph ? 0 : isAmapMode ? 4 : isDarkCanvas ? 4 : 1.5}
+                        shadowOpacity={suppressShadows || isLargeGraph ? 0 : 0.9}
+                        perfectDrawEnabled={false}
+                      />
+                    ) : null}
                     {labelMetrics.hasBadges ? (
                       <Shape
                         listening={false}
@@ -6307,6 +6465,9 @@ const Canvas: React.FC<CanvasProps> = ({
     scaledNormalStationStrokeWidth,
     stationTrackNudges,
     stationTangentAngles,
+    pendingStationStatusMap,
+    showStationSubNames,
+    readableSubLabelText,
     isCompact,
     isAmapMode,
     scale,
@@ -7138,6 +7299,7 @@ const Canvas: React.FC<CanvasProps> = ({
       <MapLegendCard
         lines={lines}
         stations={stations}
+        sections={sections}
         mapSettings={mapSettings}
         mapName={mapName}
         currentLineId={currentLineId}
@@ -8503,6 +8665,7 @@ const Canvas: React.FC<CanvasProps> = ({
         onDeleteStation={onDeleteStation}
         onRemoveStationFromLine={onRemoveStationFromLine}
         onDeleteSection={onDeleteSection}
+        onUpdateSectionStatus={onUpdateSection ? handleUpdateSectionStatus : undefined}
         onSetSelectedStationIds={setSelectedStationIds}
         onSetSelectedSectionId={setSelectedSectionId}
         onSetActiveTool={setActiveTool}
@@ -8521,6 +8684,8 @@ const Canvas: React.FC<CanvasProps> = ({
         onImportImage={handleImportImage}
         onSetStationInfoModal={setStationInfoModal}
         onSaveStationNote={handleSaveStationNote}
+        translatingSubName={translatingSubName}
+        onTranslateStationSubName={handleTranslateStationSubName}
         onSetRouteOrigin={handleSetRouteOrigin}
         onSetRouteDestination={handleSetRouteDestination}
       />
@@ -8565,6 +8730,7 @@ const Canvas: React.FC<CanvasProps> = ({
         onDeleteStation={onDeleteStation}
         onRemoveStationFromLine={onRemoveStationFromLine}
         onDeleteSection={onDeleteSection}
+        onUpdateSectionStatus={onUpdateSection ? handleUpdateSectionStatus : undefined}
         onSetActiveTool={setActiveTool}
         onSetDrawAnchorStationId={setDrawAnchorStationId}
         onSetDrawPendingWaypoints={setDrawPendingWaypoints}

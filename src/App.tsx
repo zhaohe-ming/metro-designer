@@ -3657,6 +3657,7 @@ const App: React.FC = () => {
       const legendModel = computeMapLegendModel({
         lines: linesRef.current,
         stations: stationsRef.current,
+        sections: sectionsRef.current,
         mapSettings: cfg,
         mapName: currentMap?.name || localProject?.name || mapName || mapDisplayName,
         language
@@ -5399,6 +5400,42 @@ const App: React.FC = () => {
                           />
                         </div>
                       )}
+                    </section>
+
+                    <section className="metro-settings-section">
+                      <div className="metro-settings-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span>{language === 'en-US' ? 'Bilingual Station Sub-names' : '双语副站名标注'}</span>
+                        {(() => {
+                          const subCount = stations.filter((s) => !isJunctionStation(s) && Boolean(s.subName)).length;
+                          return subCount > 0 ? (
+                            <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--color-text-muted, #64748b)' }}>
+                              {language === 'en-US' ? `${subCount} annotated` : `已标注 ${subCount} 站`}
+                            </span>
+                          ) : null;
+                        })()}
+                      </div>
+                      <ElasticCapsuleTabs<'show' | 'hide'>
+                        ariaLabel={language === 'en-US' ? 'Bilingual station sub-names' : '双语副站名标注'}
+                        value={mapSettings.showStationSubNames === false ? 'hide' : 'show'}
+                        onChange={(next) => {
+                          pushHistory();
+                          setMapSettings((prev) =>
+                            normalizeMapSettings({
+                              ...prev,
+                              showStationSubNames: next === 'show'
+                            })
+                          );
+                        }}
+                        options={[
+                          { value: 'show', label: language === 'en-US' ? 'Show' : '显示副站名' },
+                          { value: 'hide', label: language === 'en-US' ? 'Hide' : '仅显主站名' }
+                        ]}
+                      />
+                      <div style={{ marginTop: 6, fontSize: 12, color: 'var(--color-text-muted, #64748b)', lineHeight: 1.5 }}>
+                        {language === 'en-US'
+                          ? 'Right-click any station → Station Info to enter English/Japanese sub-names or generate via AI.'
+                          : '右键任意站点 →「站点详情 · 双语与标识」可填写英文/拼音/日文假名，或点击 AI 一键翻译；右键任意区间可单段切换「在建中 / 规划中」虚线。'}
+                      </div>
                     </section>
 
                     <section className="metro-settings-section">

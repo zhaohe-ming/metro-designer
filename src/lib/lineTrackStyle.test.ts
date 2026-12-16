@@ -1,8 +1,10 @@
 import {
   buildTrackStyleSvgPaths,
+  computePendingStationStatusMap,
   computeStationTangentAngles,
   getTrackStrokePasses,
-  LINE_STROKE_STYLE_LIST
+  LINE_STROKE_STYLE_LIST,
+  resolveSectionTrackStyle
 } from './lineTrackStyle';
 import {
   CITY_STYLE_ORDER,
@@ -172,5 +174,60 @@ describe('lineTrackStyle & 6-style visual system', () => {
       kind: 'ops',
       ops: [{ type: 'configure_map', cityStyle: 'london' }]
     });
+  });
+
+  it('resolves section-level under-construction/planned styles, derives pending station rings, and round-trips .metro fields', () => {
+    expect(resolveSectionTrackStyle('solid', undefined)).toBe('solid');
+    expect(resolveSectionTrackStyle('solid', 'under-construction')).toBe('under-construction');
+    expect(resolveSectionTrackStyle('rail-checkered', 'planned')).toBe('planned-dashed');
+
+    const ucPasses = getTrackStrokePasses({
+      color: '#e11d48',
+      lineStyle: 'under-construction',
+      baseWidth: 6,
+      isDark: false,
+      surfaceColor: '#ffffff'
+    });
+    expect(ucPasses).toHaveLength(2);
+    expect(ucPasses[0].dash).toHaveLength(2);
+    expect(ucPasses[1].stroke).toBe('#ffffff');
+    expect(ucPasses[1].dash).toEqual(ucPasses[0].dash);
+
+    const lines = [
+      { id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['s1', 's2', 's3', 's4'], sectionIds: ['e1', 'e2', 'e3'] }
+    ];
+    const stations = [
+      { id: 's1', name: '既有站', subName: 'Existing', x: 0, y: 0 },
+      { id: 's2', name: '延伸枢纽', subName: 'Hub', x: 120, y: 0 },
+      { id: 's3', name: '在建站', subName: 'Under Const.', x: 240, y: 0 },
+      { id: 's4', name: '远期终点', subName: 'Future Term.', x: 360, y: 0 },
+      { id: 's5', name: '暂缓开通站', status: 'under-construction' as const, x: 60, y: 0 }
+    ];
+    const sections = [
+      { id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2' },
+      { id: 'e2', lineId: 'l1', startStationId: 's2', endStationId: 's3', status: 'under-construction' as const },
+      { id: 'e3', lineId: 'l1', startStationId: 's3', endStationId: 's4', status: 'planned' as const }
+    ];
+
+    const pending = computePendingStationStatusMap(stations, sections, lines);
+    expect(pending.has('s1')).toBe(false);
+    expect(pending.has('s2')).toBe(false); // Connected to operating section e1 -> stays solid
+    expect(pending.get('s3')).toBe('under-construction');
+    expect(pending.get('s4')).toBe('planned');
+    expect(pending.get('s5')).toBe('under-construction'); // Explicitly marked
+
+    const raw = serializeMetroProject({
+      name: '在建双语测试',
+      lines,
+      stations,
+      sections,
+      mapSettings: { ...DEFAULT_MAP_SETTINGS, showStationSubNames: false }
+    });
+    const parsed = parseMetroProjectJson(raw);
+    expect(parsed.stations[0].subName).toBe('Existing');
+    expect(parsed.stations[4].status).toBe('under-construction');
+    expect(parsed.sections[1].status).toBe('under-construction');
+    expect(parsed.sections[2].status).toBe('planned');
+    expect(parsed.mapSettings.showStationSubNames).toBe(false);
   });
 });

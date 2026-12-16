@@ -10,7 +10,12 @@ import {
   computeHubCapsuleLayout,
   planInterchange
 } from './interchange';
-import { buildTrackStyleSvgPaths, computeStationTangentAngles } from './lineTrackStyle';
+import {
+  buildTrackStyleSvgPaths,
+  computePendingStationStatusMap,
+  computeStationTangentAngles,
+  resolveSectionTrackStyle
+} from './lineTrackStyle';
 import { buildSectionRenderGeometry, computeNetworkParallelLayout } from './offsetPath';
 import { deriveLineTopology } from './graphOps';
 import { getLightCityPalette } from './lightCityCanvas';
@@ -229,7 +234,7 @@ export function buildMetroSvg(params: {
     lineSvgElements.push(
       ...buildTrackStyleSvgPaths(d, {
         color: line.color,
-        lineStyle: line.lineStyle || 'solid',
+        lineStyle: resolveSectionTrackStyle(line.lineStyle, sec.status),
         baseWidth: stylePreset.lineWidth,
         isDark,
         surfaceColor: bg,
@@ -240,6 +245,9 @@ export function buildMetroSvg(params: {
 
   // 站名排版与站点符号渲染（无站名道岔分岔点只保留线路连通拓扑，不绘站圆与站名）
   const stationTangentAngles = computeStationTangentAngles(stations, validSections, (st) => ({ x: st.x, y: st.y }));
+  const pendingStationMap = computePendingStationStatusMap(stations, validSections, lines);
+  const showStationSubNames = mapSettings.showStationSubNames !== false;
+  const subLabelColor = isDark ? '#94a3b8' : '#475569';
   const occupiedBoxes: Box[] = stations
     .filter((st) => !isJunctionStation(st))
     .map((st) => ({
@@ -259,8 +267,20 @@ export function buildMetroSvg(params: {
     const passing = stationToLines.get(station.id) || [];
     const isInterchange = passing.length > 1;
     const primaryColor = passing[0]?.color || '#64748b';
+    const pendingStatus = pendingStationMap.get(station.id);
 
-    if (isInterchange) {
+    if (pendingStatus) {
+      const nudge = !isInterchange ? parallelLayout.stationTrackNudges.get(station.id) : undefined;
+      const cx = nudge ? station.x + nudge.dx : station.x;
+      const cy = nudge ? station.y + nudge.dy : station.y;
+      const r = isInterchange ? stylePreset.interchangeRadius : stylePreset.normalStationRadius * 1.05;
+      const sw = isInterchange ? stylePreset.interchangeStrokeWidth : Math.max(1.4, stylePreset.normalStationStrokeWidth);
+      const stroke = isInterchange ? darkOutline : primaryColor;
+      const op = pendingStatus === 'planned' ? '0.8' : '0.92';
+      stationSvgElements.push(
+        `  <circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="${escapeXml(stationStrokeBg)}" stroke="${escapeXml(stroke)}" stroke-width="${fmt(sw)}" stroke-dasharray="2.6 2" opacity="${op}" />`
+      );
+    } else if (isInterchange) {
       const r = stylePreset.interchangeRadius;
       const plan = planInterchange(
         stylePreset.interchangeShape,
@@ -362,6 +382,7 @@ export function buildMetroSvg(params: {
 
     const labelMetrics = computeStationLabelMetrics({
       name: station.name,
+      subName: showStationSubNames ? station.subName : undefined,
       badges: station.badges,
       fontSize,
       labelScale: 1,
@@ -392,7 +413,10 @@ export function buildMetroSvg(params: {
     }
     if (chosen) {
       occupiedBoxes.push({ x: chosen.x, y: chosen.y, width: w, height: h });
-      const ty = chosen.y + h / 2 + fontSize * 0.34;
+      const ty = chosen.y + labelMetrics.primaryCenterY + fontSize * 0.34;
+      const subMarkup = labelMetrics.hasSubName
+        ? `<text x="${fmt(chosen.x + w / 2)}" y="${fmt(chosen.y + labelMetrics.subCenterY + labelMetrics.subFontSize * 0.34)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(labelMetrics.subFontSize)}" font-weight="500" fill="${escapeXml(subLabelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="2.4" paint-order="stroke fill">${escapeXml(labelMetrics.subName)}</text>`
+        : '';
       if (labelMetrics.hasBadges) {
         const tx = chosen.x + labelMetrics.textEndX;
         const badgesMarkup = buildStationBadgesSvg(
@@ -404,7 +428,12 @@ export function buildMetroSvg(params: {
           { isDark, haloColor: labelHalo }
         );
         labelSvgElements.push(
-          `  <g><text x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(fontSize)}" font-weight="${fontWeight}" fill="${escapeXml(labelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="3" paint-order="stroke fill">${escapeXml(station.name)}</text>${badgesMarkup}</g>`
+          `  <g><text x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(fontSize)}" font-weight="${fontWeight}" fill="${escapeXml(labelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="3" paint-order="stroke fill">${escapeXml(station.name)}</text>${badgesMarkup}${subMarkup}</g>`
+        );
+      } else if (subMarkup) {
+        const tx = chosen.x + w / 2;
+        labelSvgElements.push(
+          `  <g><text x="${fmt(tx)}" y="${fmt(ty)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="${fmt(fontSize)}" font-weight="${fontWeight}" fill="${escapeXml(labelColor)}" stroke="${escapeXml(labelHalo)}" stroke-width="3" paint-order="stroke fill">${escapeXml(station.name)}</text>${subMarkup}</g>`
         );
       } else {
         const tx = chosen.x + w / 2;
@@ -506,6 +535,7 @@ export function buildMetroSvg(params: {
           computeMapLegendModel({
             lines,
             stations,
+            sections: validSections,
             mapSettings,
             mapName: params.mapName,
             language: params.language

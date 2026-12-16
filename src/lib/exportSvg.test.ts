@@ -164,4 +164,41 @@ describe('buildMetroSvg', () => {
     });
     expect(svgWithoutLegend).not.toContain('id="transitcanvas-legend"');
   });
+
+  it('exports section-level under-construction/planned dashed tracks, pending station rings, and bilingual station sub-names', () => {
+    const baseInput = {
+      lines: [
+        { id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['a', 'b', 'c'], sectionIds: ['s1', 's2'] }
+      ],
+      stations: [
+        { id: 'a', name: '天府广场', subName: 'Tianfu Square', x: 0, y: 0 },
+        { id: 'b', name: '东站延伸', subName: 'East Extension', x: 160, y: 0 },
+        { id: 'c', name: '未来新城', subName: 'Future City', x: 320, y: 0 }
+      ],
+      sections: [
+        { id: 's1', lineId: 'l1', startStationId: 'a', endStationId: 'b', status: 'under-construction' as const },
+        { id: 's2', lineId: 'l1', startStationId: 'b', endStationId: 'c', status: 'planned' as const }
+      ]
+    };
+
+    const svgShown = buildMetroSvg({
+      ...baseInput,
+      mapSettings: {
+        ...DEFAULT_MAP_SETTINGS,
+        legend: { visible: true, position: 'top-right', showStats: true, showSymbols: true, layout: 'auto', includeInExport: true }
+      }
+    });
+    expect(svgShown).toContain('Tianfu Square');
+    expect(svgShown).toContain('Future City');
+    expect(svgShown).toContain('stroke-dasharray="2.6 2"'); // pending hollow station ring
+    expect(svgShown).toContain('在建中');
+    expect(svgShown).toContain('规划中');
+
+    const svgHiddenSub = buildMetroSvg({
+      ...baseInput,
+      mapSettings: { ...DEFAULT_MAP_SETTINGS, showStationSubNames: false }
+    });
+    expect(svgHiddenSub).toContain('天府广场');
+    expect(svgHiddenSub).not.toContain('Tianfu Square');
+  });
 });

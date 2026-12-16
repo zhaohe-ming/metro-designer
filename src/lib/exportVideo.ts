@@ -31,7 +31,9 @@ import {
 import {
   computeStationTangentAngles,
   getTrackStrokePasses,
-  strokeTrackPassesCanvas2d
+  resolveSectionTrackStyle,
+  strokeTrackPassesCanvas2d,
+  TrackRenderStyle
 } from './lineTrackStyle';
 import { drawLightCityToCanvas2D, getLightCityPalette } from './lightCityCanvas';
 import { computeNetworkParallelLayout } from './offsetPath';
@@ -834,8 +836,17 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       if (pt.y > bMaxY) bMaxY = pt.y;
     });
 
+    const allUnderConst = item.edges.length > 0 && item.edges.every((e) => e.section.status === 'under-construction');
+    const allPlanned = item.edges.length > 0 && item.edges.every((e) => e.section.status === 'planned');
+    const effectiveLineStyle: TrackRenderStyle = allUnderConst
+      ? 'under-construction'
+      : allPlanned
+        ? 'planned-dashed'
+        : resolveSectionTrackStyle(item.line.lineStyle, undefined);
+
     return {
       ...item,
+      effectiveLineStyle,
       stepIndex: idx,
       points: worldPoints,
       stationDistances,
@@ -2132,16 +2143,16 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       // 当有新线正在生长时，既有老线微退至 0.84 沉稳亮度突出当期焦点；片尾总览全部恢复 1.0
       const settledAlpha = growingPlans.length > 0 ? 0.84 : lerp(0.9, 1.0, outroProgress);
 
-      // 2. 已开通线路（带桥式底衬描边防交叉糊色 + 完整支持国铁/高铁/城际/轻轨/规划线型）
+      // 2. 已开通线路（带桥式底衬描边防交叉糊色 + 完整支持国铁/高铁/城际/轻轨/在建/规划线型）
       completedPlans.forEach((plan) => {
-        const lineStyle = plan.line.lineStyle || 'solid';
+        const lineStyle = plan.effectiveLineStyle || plan.line.lineStyle || 'solid';
         const effectiveCasingW =
           lineStyle === 'hsr-double'
             ? casingLw * 1.24
             : lineStyle === 'rail-checkered' || lineStyle === 'suburban-casing'
               ? casingLw * 1.12
               : casingLw;
-        if (lineStyle !== 'planned-dashed' && lineStyle !== 'tram-fine') {
+        if (lineStyle !== 'planned-dashed' && lineStyle !== 'under-construction' && lineStyle !== 'tram-fine') {
           drawPolylinePoints(plan.points, surfaceCasingColor, effectiveCasingW, settledAlpha * 0.9);
         }
         strokeTrackPassesCanvas2d(
@@ -2171,7 +2182,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
       // 3. 当前正在破土延伸的新线（外层柔光晕 + 桥式底衬 + 100% 饱满主线/轨道纹）
       growingPlans.forEach(({ plan, dist }) => {
         if (dist <= 0.2) return;
-        const lineStyle = plan.line.lineStyle || 'solid';
+        const lineStyle = plan.effectiveLineStyle || plan.line.lineStyle || 'solid';
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -2181,7 +2192,7 @@ export function createVideoSceneRenderer(opts: VideoSceneOptions): VideoSceneRen
         strokePathSlice(ctx, plan.metrics, 0, dist);
         ctx.restore();
 
-        if (lineStyle !== 'planned-dashed' && lineStyle !== 'tram-fine') {
+        if (lineStyle !== 'planned-dashed' && lineStyle !== 'under-construction' && lineStyle !== 'tram-fine') {
           ctx.save();
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';

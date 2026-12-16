@@ -1,4 +1,4 @@
-import { LabelDensity, LineStrokeStyle, StationBadgeKind } from '../types';
+import { LabelDensity, StationBadgeKind } from '../types';
 import { getSolidBadgeTextColor, LineBadgeStyle } from '../stylePresets';
 import { liveElementScaleRatio, plainCanvasChannelScale } from './canvasZoom';
 import { drawStationBadgesCanvas2d } from './stationBadges';
@@ -9,7 +9,7 @@ import {
   fillCurvedArrowCanvas2d,
   InterchangePlan
 } from './interchange';
-import { getTrackStrokePasses } from './lineTrackStyle';
+import { getTrackStrokePasses, TrackRenderStyle } from './lineTrackStyle';
 import {
   boundsIntersect,
   computeVisibleWorldBounds,
@@ -20,7 +20,7 @@ import {
 export interface FastNetworkSegment {
   flatPoints: readonly number[];
   color: string;
-  lineStyle?: LineStrokeStyle;
+  lineStyle?: TrackRenderStyle;
   isSelected: boolean;
   bounds: WorldBounds;
 }
@@ -56,6 +56,10 @@ export interface FastStationLabel {
   badgesY?: number;
   badgeSize?: number;
   badgeGap?: number;
+  subText?: string;
+  subFontSize?: number;
+  primaryCenterY?: number;
+  subCenterY?: number;
 }
 
 export interface FastNetworkStation {
@@ -65,6 +69,7 @@ export interface FastNetworkStation {
   ny: number;
   kind: 'normal' | 'interchange' | 'junction';
   color: string;
+  pendingStatus?: 'under-construction' | 'planned';
   tangentDeg?: number;
   showJunctionHandle?: boolean;
   interchangePlan?: InterchangePlan;
@@ -98,6 +103,7 @@ export interface FastNetworkStyle {
   fontSize: number;
   fontWeight: string | number;
   labelFill: string;
+  subLabelFill?: string;
   labelStroke?: string;
   labelStrokeWidth: number;
   lineBadgeStyle?: LineBadgeStyle;
@@ -248,7 +254,7 @@ export function drawFastNetworkToCanvas2D(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  let batchStyle: LineStrokeStyle = 'solid';
+  let batchStyle: TrackRenderStyle = 'solid';
   let batchColor = '';
   let batchSelected = false;
   let batchSegments: Array<readonly number[]> = [];
@@ -323,7 +329,7 @@ export function drawFastNetworkToCanvas2D(
     if (seg.flatPoints.length < 4) continue;
     if (!boundsIntersect(seg.bounds, visibleBounds, segmentPad)) continue;
 
-    const segLineStyle: LineStrokeStyle = seg.lineStyle || 'solid';
+    const segLineStyle: TrackRenderStyle = seg.lineStyle || 'solid';
     if (
       batchSegments.length > 0 &&
       (segLineStyle !== batchStyle || seg.color !== batchColor || seg.isSelected !== batchSelected)
@@ -486,6 +492,21 @@ export function drawFastNetworkToCanvas2D(
     }
 
     if (st.kind === 'interchange') {
+      if (st.pendingStatus) {
+        ctx.save();
+        ctx.globalAlpha = st.pendingStatus === 'planned' ? 0.8 : 0.92;
+        ctx.fillStyle = style.stationStroke;
+        ctx.strokeStyle = style.darkOutline;
+        ctx.lineWidth = icStrokeW;
+        ctx.setLineDash([Math.max(2.4, 2.8 * dotRatio), Math.max(1.8, 2.1 * dotRatio)]);
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, icR, 0, twoPi);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        stats.drawnStations += 1;
+        continue;
+      }
       const plan = st.interchangePlan;
       if (plan && plan.shape === 'curvedArrows') {
         const innerR = icR * 0.42;
@@ -582,9 +603,24 @@ export function drawFastNetworkToCanvas2D(
       continue;
     }
 
-    // Normal station (dot / ring / pill / squarePill / tick)
+    // Normal station (dot / ring / pill / squarePill / tick, or hollow dashed ring when planned/under-construction)
     const cx = st.x + st.nx * dotRatio;
     const cy = st.y + st.ny * dotRatio;
+    if (st.pendingStatus) {
+      ctx.save();
+      ctx.globalAlpha = st.pendingStatus === 'planned' ? 0.78 : 0.92;
+      ctx.fillStyle = style.stationStroke;
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = Math.max(1.4 * dotRatio, normalStrokeW);
+      ctx.setLineDash([Math.max(2.2, 2.6 * dotRatio), Math.max(1.7, 2.0 * dotRatio)]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, normalR * 1.05, 0, twoPi);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      stats.drawnStations += 1;
+      continue;
+    }
     if (style.stationShape === 'pill') {
       const pw = normalR * 1.15;
       const ph = normalR * 2.1;
@@ -676,7 +712,7 @@ export function drawFastNetworkToCanvas2D(
         continue;
       }
 
-      const cy = ly + lh / 2;
+      const cy = ly + (lbl.primaryCenterY !== undefined ? lbl.primaryCenterY * labelRatio : lh / 2);
       if (lbl.badges && lbl.badges.length > 0 && lbl.badgeSize && lbl.badgeSize > 0) {
         const textRightX = lx + (lbl.textEndX ?? lbl.width / 2) * labelRatio;
         ctx.textAlign = 'right';
@@ -708,6 +744,28 @@ export function drawFastNetworkToCanvas2D(
           ctx.strokeText(lbl.text, cx, cy);
         }
         ctx.fillText(lbl.text, cx, cy);
+      }
+      if (lbl.subText && lbl.subFontSize && lbl.subCenterY !== undefined) {
+        const subFontPx = lbl.subFontSize * labelRatio;
+        if (subFontPx >= 5.2) {
+          const subCx = lx + lw / 2;
+          const subCy = ly + lbl.subCenterY * labelRatio;
+          ctx.font = `500 ${subFontPx}px Arial`;
+          ctx.textAlign = 'center';
+          ctx.fillStyle = style.subLabelFill || (isDark ? '#94a3b8' : '#475569');
+          if (drawHalo) {
+            ctx.strokeStyle = style.labelStroke!;
+            ctx.lineWidth = Math.max(1.5, style.labelStrokeWidth * 0.78 * labelRatio);
+            ctx.strokeText(lbl.subText, subCx, subCy);
+          }
+          ctx.fillText(lbl.subText, subCx, subCy);
+          ctx.font = `${style.fontWeight} ${effectiveFontSize}px Arial`;
+          ctx.fillStyle = style.labelFill;
+          if (drawHalo) {
+            ctx.strokeStyle = style.labelStroke!;
+            ctx.lineWidth = style.labelStrokeWidth * labelRatio;
+          }
+        }
       }
       stats.drawnLabels += 1;
     }

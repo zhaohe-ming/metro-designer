@@ -49,6 +49,21 @@ describe('stationBadges', () => {
     expect(withTwo.hasBadges).toBe(true);
     expect(withTwo.width).toBeGreaterThan(plain.width + 24);
     expect(withTwo.badgesStartX).toBeGreaterThan(withTwo.textEndX);
+
+    const bilingual = computeStationLabelMetrics({
+      name: '新宿',
+      subName: 'Shinjuku / しんじゅく',
+      badges: ['rail'],
+      fontSize: 13,
+      labelScale: 1,
+      minWidth: 36,
+      minHeight: 20
+    });
+    expect(bilingual.hasSubName).toBe(true);
+    expect(bilingual.subName).toBe('Shinjuku / しんじゅく');
+    expect(bilingual.height).toBeGreaterThan(plain.height + 6);
+    expect(bilingual.subCenterY).toBeGreaterThan(bilingual.primaryCenterY);
+    expect(bilingual.width).toBeGreaterThan(bilingual.textWidth);
   });
 
   test('buildStationBadgesSvg emits crisp vector SVG paths for light and dark themes', () => {

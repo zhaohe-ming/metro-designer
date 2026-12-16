@@ -109,5 +109,20 @@ describe('mapLegend engine', () => {
     expect(svg).toContain('站外换乘');
     expect(svg).toContain('机场');
     expect(svg).toContain('火车 / 高铁');
+
+    const statusModel = computeMapLegendModel({
+      lines: [{ id: 'l1', name: '1号线', color: '#e11d48', stationIds: ['s1', 's2', 's3'], sectionIds: ['e1', 'e2'] }],
+      stations: sampleStations.slice(0, 3),
+      sections: [
+        { id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2', status: 'under-construction' },
+        { id: 'e2', lineId: 'l1', startStationId: 's2', endStationId: 's3', status: 'planned' }
+      ],
+      mapSettings
+    });
+    expect(statusModel.symbols.map((s) => s.kind)).toContain('under-construction');
+    expect(statusModel.symbols.map((s) => s.kind)).toContain('planned');
+    const statusSvg = buildMapLegendSvg(statusModel, mapSettings, viewport);
+    expect(statusSvg).toContain('在建中');
+    expect(statusSvg).toContain('规划中');
   });
 });
