@@ -52,6 +52,43 @@ const INVITE_KIND_LABELS: Record<string, string> = {
   single: '单次兑换码'
 };
 
+const SOURCE_CHANNEL_META: Record<string, { label: string; color: string }> = {
+  bilibili: { label: 'B站', color: '#fb7299' },
+  xiaohongshu: { label: '小红书', color: '#ff2442' },
+  douyin: { label: '抖音', color: '#111827' },
+  zhihu: { label: '知乎', color: '#0066ff' },
+  wechat: { label: '微信', color: '#07c160' },
+  weibo: { label: '微博', color: '#e6162d' },
+  qq: { label: 'QQ / 贴吧', color: '#0ea5e9' },
+  search: { label: '搜索引擎', color: '#0284c7' },
+  github: { label: 'GitHub', color: '#334155' },
+  x_social: { label: '海外社媒', color: '#6366f1' },
+  desktop_app: { label: 'Windows 客户端', color: '#2563eb' },
+  android_app: { label: 'Android 客户端', color: '#16a34a' },
+  referral: { label: '其他外链', color: '#8b5cf6' },
+  direct: { label: '直接访问', color: '#475569' },
+  legacy: { label: '历史存量（上线前）', color: '#94a3b8' }
+};
+
+const LANDING_LABELS: Record<string, string> = {
+  '/': '工作台首页',
+  '/gallery': '作品广场',
+  '/works': '广场作品详情',
+  '/other': '其他页面'
+};
+
+const PLATFORM_LABELS: Record<string, string> = {
+  web_desktop: '桌面 Web',
+  web_mobile: '手机 Web',
+  windows: 'Windows',
+  android: 'Android'
+};
+
+function getChannelMeta(channel?: string): { label: string; color: string } {
+  const key = String(channel || 'legacy');
+  return SOURCE_CHANNEL_META[key] || { label: key, color: '#64748b' };
+}
+
 function fmtNum(n: number): string {
   return Number(n || 0).toLocaleString('zh-CN');
 }
@@ -89,6 +126,7 @@ function buildTrendsCsv(data: AdminStatsOverview): string {
     'date',
     'newUsers',
     'activeUsers',
+    'returningUsers',
     'newMaps',
     'exportVideo',
     'exportPng',
@@ -102,6 +140,7 @@ function buildTrendsCsv(data: AdminStatsOverview): string {
       t.date,
       t.newUsers,
       t.activeUsers === null ? '暂无历史数据' : t.activeUsers,
+      t.returningUsers === null || t.returningUsers === undefined ? '暂无历史数据' : t.returningUsers,
       t.newMaps,
       t.exportVideo,
       t.exportPng,
@@ -337,6 +376,7 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
   onOpenFeedbackAdmin
 }) => {
   const [rangeDays, setRangeDays] = useState<AdminStatsRangeDays>(30);
+  const [acqScope, setAcqScope] = useState<'range' | 'all'>('range');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [data, setData] = useState<AdminStatsOverview | null>(null);
@@ -647,6 +687,224 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
               />
             </div>
 
+            {/* 2.5 注册来源统计 & 用户回访留存 */}
+            {data.acquisition || data.retention ? (
+              <div className="metro-as-growth-grid">
+                {/* 注册来源统计 */}
+                {data.acquisition ? (() => {
+                  const acqBucket = acqScope === 'range' ? data.acquisition.range : data.acquisition.all;
+                  const topCount = Math.max(1, acqBucket.channels[0]?.users || 1);
+                  const landingEntries = Object.entries(acqBucket.landings).filter(([, v]) => v > 0);
+                  const platformEntries = Object.entries(acqBucket.platforms).filter(([, v]) => v > 0);
+                  return (
+                    <div className="metro-as-card">
+                      <div className="metro-as-card__head">
+                        <h4 className="metro-as-card__title">注册来源统计</h4>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <span className="metro-as-card__hint">
+                            {acqScope === 'range' ? `近 ${data.rangeDays} 天` : '全量'} {fmtNum(acqBucket.totalUsers)} 人
+                          </span>
+                          <div className="metro-as-seg-mini" role="group" aria-label="来源统计口径">
+                            <button
+                              type="button"
+                              className={acqScope === 'range' ? 'is-active' : ''}
+                              onClick={() => setAcqScope('range')}
+                            >
+                              近{data.rangeDays}天
+                            </button>
+                            <button
+                              type="button"
+                              className={acqScope === 'all' ? 'is-active' : ''}
+                              onClick={() => setAcqScope('all')}
+                            >
+                              全量
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {acqBucket.channels.length === 0 ? (
+                        <div className="metro-as-empty">
+                          {acqScope === 'range' ? `近 ${data.rangeDays} 天暂无新增注册` : '暂无注册用户'}
+                        </div>
+                      ) : (
+                        <div className="metro-as-bars">
+                          {acqBucket.channels.slice(0, 7).map((row) => {
+                            const meta = getChannelMeta(row.channel);
+                            const pct = Math.min(100, Math.round((row.users / topCount) * 100));
+                            return (
+                              <div key={row.channel} className="metro-as-bar-row">
+                                <div className="metro-as-bar-row__meta">
+                                  <span className="metro-as-bar-row__name metro-as-source-name">
+                                    <i className="metro-as-source-dot" style={{ background: meta.color }} />
+                                    <span>{meta.label}</span>
+                                    {row.channel !== 'legacy' ? (
+                                      <span className="metro-as-source-sub">
+                                        建图 {row.withMaps} · 回访 {row.returned}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  <span className="metro-as-bar-row__val">
+                                    {fmtNum(row.users)}（{fmtPct(row.users, acqBucket.totalUsers)}）
+                                  </span>
+                                </div>
+                                <div className="metro-as-bar-track">
+                                  <div
+                                    className="metro-as-bar-fill"
+                                    style={{ width: `${pct}%`, background: meta.color }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="metro-as-sub-divider" />
+                      <div className="metro-as-sub-title">
+                        细分活动 / 引荐来源（UTM / 域名）
+                      </div>
+                      {acqBucket.topDetails.length === 0 ? (
+                        <div className="metro-as-tip">
+                          暂无细分参数。发宣传片/帖子时可在链接后加{' '}
+                          <code>?utm_source=bilibili&amp;utm_campaign=ep01</code> 自动追踪转化。
+                        </div>
+                      ) : (
+                        <div className="metro-as-pill-row">
+                          {acqBucket.topDetails.map((d) => {
+                            const meta = getChannelMeta(d.channel);
+                            return (
+                              <span key={`${d.channel}-${d.detail}`} className="metro-as-mini-pill">
+                                <i className="metro-as-source-dot" style={{ background: meta.color }} />
+                                <span>{d.detail}</span>
+                                <strong>{fmtNum(d.users)}</strong>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {landingEntries.length > 0 || platformEntries.length > 0 ? (
+                        <>
+                          <div className="metro-as-sub-divider" />
+                          <div className="metro-as-sub-title">着陆入口与注册端</div>
+                          <div className="metro-as-pill-row">
+                            {landingEntries.map(([k, v]) => (
+                              <span key={`land-${k}`} className="metro-as-mini-pill">
+                                {LANDING_LABELS[k] || k} <strong>{fmtNum(v)}</strong>
+                              </span>
+                            ))}
+                            {platformEntries.map(([k, v]) => (
+                              <span key={`plat-${k}`} className="metro-as-mini-pill">
+                                {PLATFORM_LABELS[k] || k} <strong>{fmtNum(v)}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        </>
+                      ) : null}
+
+                      <div className="metro-as-card__hint" style={{ marginTop: 2 }}>
+                        {data.acquisition.sourceHistoryStartDate
+                          ? `自动归因自 ${data.acquisition.sourceHistoryStartDate} 起记录（含 30 天首次来源记忆），此前账号归为“历史存量”`
+                          : '自动归因已就绪：新注册用户将自动记录 UTM、外链域名、客户端与着陆页'}
+                      </div>
+                    </div>
+                  );
+                })() : null}
+
+                {/* 用户回访与留存 */}
+                {data.retention ? (() => {
+                  const ret = data.retention;
+                  const freq = ret.frequencyBuckets;
+                  const freqItems = [
+                    { key: 'days1', label: '1 天单访', val: freq.days1 },
+                    { key: 'days2', label: '2 天回访', val: freq.days2 },
+                    { key: 'days3to5', label: '3–5 天周常', val: freq.days3to5 },
+                    { key: 'days6Plus', label: '6+ 天高频', val: freq.days6Plus }
+                  ];
+                  return (
+                    <div className="metro-as-card">
+                      <div className="metro-as-card__head">
+                        <h4 className="metro-as-card__title">用户回访与留存</h4>
+                        <span className="metro-as-card__hint">
+                          粘性 DAU/MAU {ret.stickinessRate}% · WAU/MAU {ret.wauMauRate}%
+                        </span>
+                      </div>
+
+                      <div className="metro-as-ret-tiles">
+                        <div className="metro-as-ret-tile">
+                          <span className="metro-as-ret-tile__label">累计回访用户</span>
+                          <span className="metro-as-ret-tile__val">{fmtNum(ret.returningUsersTotal)}</span>
+                          <span className="metro-as-ret-tile__sub">
+                            老客回访率 {ret.returningRate}%
+                          </span>
+                        </div>
+                        <div className="metro-as-ret-tile">
+                          <span className="metro-as-ret-tile__label">今日老客回访</span>
+                          <span className="metro-as-ret-tile__val">{fmtNum(ret.todayReturningUsers)}</span>
+                          <span className="metro-as-ret-tile__sub">
+                            今日新注册活跃 {fmtNum(ret.todayNewActiveUsers)}
+                          </span>
+                        </div>
+                        <div className="metro-as-ret-tile">
+                          <span className="metro-as-ret-tile__label">近 7 日老客回访</span>
+                          <span className="metro-as-ret-tile__val">{fmtNum(ret.returning7d)}</span>
+                          <span className="metro-as-ret-tile__sub">
+                            近 30 日 {fmtNum(ret.returning30d)} 人
+                          </span>
+                        </div>
+                        <div className="metro-as-ret-tile">
+                          <span className="metro-as-ret-tile__label">人均活跃天数</span>
+                          <span className="metro-as-ret-tile__val">{ret.avgActiveDaysRange} 天</span>
+                          <span className="metro-as-ret-tile__sub">
+                            近 {data.rangeDays} 天活跃 {fmtNum(ret.activeUsersRange)} 人
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="metro-as-sub-divider" />
+                      <div className="metro-as-sub-title">
+                        新用户回访留存率（仅统计成熟队列，排除未满周期新客）
+                      </div>
+                      <div className="metro-as-bars">
+                        {ret.cohorts.map((c) => (
+                          <div key={c.key} className="metro-as-bar-row">
+                            <div className="metro-as-bar-row__meta">
+                              <span className="metro-as-bar-row__name">{c.label}</span>
+                              <span className="metro-as-bar-row__val">
+                                {c.rate === null
+                                  ? '样本积累中'
+                                  : `${c.rate}%（${fmtNum(c.returned)}/${fmtNum(c.eligible)}）`}
+                              </span>
+                            </div>
+                            <div className="metro-as-bar-track">
+                              <div
+                                className="metro-as-bar-fill is-emerald"
+                                style={{ width: `${c.rate === null ? 0 : Math.min(100, Math.round(c.rate))}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="metro-as-sub-divider" />
+                      <div className="metro-as-sub-title">近 {data.rangeDays} 天活跃天数频次分布</div>
+                      <div className="metro-as-pill-row">
+                        {freqItems.map((item) => (
+                          <span key={item.key} className="metro-as-mini-pill">
+                            {item.label} <strong>{fmtNum(item.val)}</strong>
+                            {ret.activeUsersRange > 0 ? (
+                              <span style={{ color: '#94a3b8' }}>({fmtPct(item.val, ret.activeUsersRange)})</span>
+                            ) : null}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })() : null}
+              </div>
+            ) : null}
+
             {/* 3. 各功能累计使用人数、分布与转化拆解 */}
             <div className="metro-as-breakdown-grid">
               {/* 各功能累计使用人数 */}
@@ -835,31 +1093,51 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
                       <tr>
                         <th>昵称</th>
                         <th>邮箱</th>
+                        <th>注册来源</th>
                         <th>验证</th>
                         <th>会员档位</th>
                         <th>云端地图</th>
+                        <th>活跃 / 回访</th>
                         <th>注册时间</th>
                         <th>最后活跃</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {data.recentUsers.map((u) => (
-                        <tr key={u.id}>
-                          <td style={{ fontWeight: 600 }}>{u.username || '—'}</td>
-                          <td>{u.maskedEmail || '—'}</td>
-                          <td>
-                            {u.emailVerified ? (
-                              <Tag color="green">已验证</Tag>
-                            ) : (
-                              <Tag color="default">未验证</Tag>
-                            )}
-                          </td>
-                          <td>{renderTierTag(u.tier, u.foundingNumber)}</td>
-                          <td>{u.mapCount}</td>
-                          <td>{fmtShortTime(u.createdAt)}</td>
-                          <td>{fmtShortTime(u.lastActiveAt)}</td>
-                        </tr>
-                      ))}
+                      {data.recentUsers.map((u) => {
+                        const srcMeta = getChannelMeta(u.registerSource);
+                        return (
+                          <tr key={u.id}>
+                            <td style={{ fontWeight: 600 }}>{u.username || '—'}</td>
+                            <td>{u.maskedEmail || '—'}</td>
+                            <td title={u.registerSourceDetail || srcMeta.label}>
+                              <span className="metro-as-source-pill">
+                                <i className="metro-as-source-dot" style={{ background: srcMeta.color }} />
+                                <span>{srcMeta.label}</span>
+                                {u.registerSourceDetail ? (
+                                  <span className="metro-as-source-pill__detail">{u.registerSourceDetail}</span>
+                                ) : null}
+                              </span>
+                            </td>
+                            <td>
+                              {u.emailVerified ? (
+                                <Tag color="green">已验证</Tag>
+                              ) : (
+                                <Tag color="default">未验证</Tag>
+                              )}
+                            </td>
+                            <td>{renderTierTag(u.tier, u.foundingNumber)}</td>
+                            <td>{u.mapCount}</td>
+                            <td>
+                              <span className="metro-as-return-cell">
+                                <span>{u.activeDays || 1} 天</span>
+                                {u.returned ? <Tag color="cyan" style={{ marginInlineEnd: 0 }}>回访</Tag> : null}
+                              </span>
+                            </td>
+                            <td>{fmtShortTime(u.createdAt)}</td>
+                            <td>{fmtShortTime(u.lastActiveAt)}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

@@ -12,6 +12,7 @@ import AuthBrandPanel from './AuthBrandPanel';
 import AndroidDownloadLink from './AndroidDownloadLink';
 import ElasticCapsuleTabs from './ElasticCapsuleTabs';
 import { api, InviteRedemptionOutcome, LoginResult, UserDto } from '../api';
+import { getStoredAcquisition } from '../lib/acquisition';
 import {
   fetchRegistrationPolicy,
   InvitePreviewResult,
@@ -206,11 +207,18 @@ const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthenticated, onPreview, embed
     setLoading(true);
     setErrorBanner('');
     try {
+      const acq = getStoredAcquisition();
       const result = await api.register({
         email: values.email,
         password: values.password,
         username: values.username,
-        inviteCode: values.inviteCode
+        inviteCode: values.inviteCode,
+        acquisition: {
+          channel: acq.channel,
+          detail: acq.detail,
+          landingPath: acq.landingPath,
+          platform: acq.platform
+        }
       });
       setPendingEmail(result.email);
       setPollKey(result.pollKey);

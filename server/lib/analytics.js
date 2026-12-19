@@ -58,6 +58,21 @@ function dateKeyFromTimestamp(ts) {
   return currentUtc8DateKey(ms);
 }
 
+function dayKeyToEpochDay(dayKey) {
+  if (!dayKey || typeof dayKey !== 'string') return null;
+  const m = dayKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+}
+
+function epochDayToDateKey(epochDay) {
+  const d = new Date(epochDay * 86400000);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function buildDateRangeKeys(days, nowMs = Date.now()) {
   const clamped = Math.max(1, Math.min(90, Number(days) || 30));
   const todayUtc8Ms = Math.floor((nowMs + UTC8_OFFSET_MS) / 86400000) * 86400000;
@@ -437,11 +452,13 @@ function createAnalyticsService({
     let galleryOriginsCount = 0;
     let aiRows = [];
     let eventRows = [];
-    let dailyActiveRows = []; // [{ activityDate, userId }]
+    let dailyActiveRows = []; // [{ activityDate, userId }]（覆盖至少近 120 天，支撑留存与回访分析）
+    let allTimeActiveSummaryByUser = new Map(); // userId -> { activeDays, firstDay, lastDay }
     let activeHistoryStartDate = null;
     let activeBans = 0;
     let violations24h = 0;
     let feedbackCounts = { total: 0, open: 0, inProgress: 0, pending: 0 };
+    const retentionWindowStartKey = buildDateRangeKeys(Math.max(rangeDays, 90), nowMs)[0];
 
     if (pgPool) {
       await ensureSchema();
@@ -463,11 +480,17 @@ function createAnalyticsService({
         aiRes,
         eventsRes,
         dailyActiveRes,
+        allTimeActiveRes,
         earliestActiveRes,
         bansRes,
         violRes
       ] = await Promise.all([
-        pgPool.query('SELECT id, username, email, email_verified, created_at, last_active_at FROM users ORDER BY created_at DESC'),
+        pgPool.query(`
+          SELECT id, username, email, email_verified, created_at, last_active_at,
+                 register_source, register_source_detail, register_landing, register_platform
+          FROM users
+          ORDER BY created_at DESC
+        `),
         pgPool.query('SELECT user_id, tier, source, founding_number, expires_at FROM user_entitlements'),
         pgPool.query('SELECT code, kind, batch_tag, max_uses, used_count, disabled FROM invite_codes'),
         pgPool.query('SELECT user_id, code_kind, granted_tier, redeemed_at FROM invite_redemptions'),
@@ -504,7 +527,12 @@ function createAnalyticsService({
           GROUP BY usage_date, kind
         `),
         pgPool.query('SELECT event_date, event_key, dimension, event_count FROM analytics_daily_events'),
-        pgPool.query('SELECT activity_date, user_id FROM analytics_daily_active_users WHERE activity_date >= $1', [dateKeys[0]]),
+        pgPool.query('SELECT activity_date, user_id FROM analytics_daily_active_users WHERE activity_date >= $1', [retentionWindowStartKey]),
+        pgPool.query(`
+          SELECT user_id, COUNT(*)::int AS active_days, MIN(activity_date) AS first_day, MAX(activity_date) AS last_day
+          FROM analytics_daily_active_users
+          GROUP BY user_id
+        `),
         pgPool.query('SELECT MIN(activity_date) AS earliest FROM analytics_daily_active_users'),
         pgPool.query('SELECT COUNT(*)::int AS cnt FROM bans WHERE unban_at > NOW()'),
         pgPool.query("SELECT COUNT(*)::int AS cnt FROM rate_violations WHERE occurred_at >= NOW() - INTERVAL '24 hours'")
@@ -516,7 +544,11 @@ function createAnalyticsService({
         email: r.email || '',
         emailVerified: Boolean(r.email_verified),
         createdAt: r.created_at ? new Date(r.created_at).toISOString() : null,
-        lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : null
+        lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : null,
+        registerSource: String(r.register_source || '').trim(),
+        registerSourceDetail: String(r.register_source_detail || '').trim(),
+        registerLanding: String(r.register_landing || '').trim(),
+        registerPlatform: String(r.register_platform || '').trim()
       }));
       entitlementsByUserId = new Map(
         entRes.rows.map((r) => [
@@ -562,6 +594,16 @@ function createAnalyticsService({
         activityDate: String(r.activity_date),
         userId: String(r.user_id)
       }));
+      allTimeActiveSummaryByUser = new Map(
+        allTimeActiveRes.rows.map((r) => [
+          String(r.user_id),
+          {
+            activeDays: Number(r.active_days || 0),
+            firstDay: r.first_day ? String(r.first_day) : null,
+            lastDay: r.last_day ? String(r.last_day) : null
+          }
+        ])
+      );
       activeHistoryStartDate = earliestActiveRes.rows[0]?.earliest ? String(earliestActiveRes.rows[0].earliest) : null;
       activeBans = Number(bansRes.rows[0]?.cnt || 0);
       violations24h = Number(violRes.rows[0]?.cnt || 0);
@@ -587,7 +629,11 @@ function createAnalyticsService({
           email: u.email || '',
           emailVerified: Boolean(u.emailVerified),
           createdAt: u.createdAt || null,
-          lastActiveAt: u.lastActiveAt || null
+          lastActiveAt: u.lastActiveAt || null,
+          registerSource: String(u.registerSource || u.register_source || '').trim(),
+          registerSourceDetail: String(u.registerSourceDetail || u.register_source_detail || '').trim(),
+          registerLanding: String(u.registerLanding || u.register_landing || '').trim(),
+          registerPlatform: String(u.registerPlatform || u.register_platform || '').trim()
         }))
         .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
 
@@ -665,7 +711,16 @@ function createAnalyticsService({
       activeHistoryStartDate = recordedDates.length > 0 ? recordedDates[0] : null;
       for (const d of recordedDates) {
         for (const uid of dauBucket[d]) {
-          dailyActiveRows.push({ activityDate: d, userId: String(uid) });
+          const idStr = String(uid);
+          dailyActiveRows.push({ activityDate: d, userId: idStr });
+          const cur = allTimeActiveSummaryByUser.get(idStr);
+          if (!cur) {
+            allTimeActiveSummaryByUser.set(idStr, { activeDays: 1, firstDay: d, lastDay: d });
+          } else {
+            cur.activeDays += 1;
+            if (d < cur.firstDay) cur.firstDay = d;
+            if (d > cur.lastDay) cur.lastDay = d;
+          }
         }
       }
 
@@ -717,16 +772,18 @@ function createAnalyticsService({
       if (cDay) newMapsByDay.set(cDay, (newMapsByDay.get(cDay) || 0) + 1);
     }
 
-    // 2. 用户统计、DAU/WAU/MAU 与每日新增/历史按日去重活跃趋势
+    // 2. 用户统计、DAU/WAU/MAU、回访与留存、注册来源归因
     let verified = 0;
     let newToday = 0;
     let new7d = 0;
     let new30d = 0;
     const newUsersByDay = new Map();
     const dailyActiveSets = new Map(); // date -> Set<userId>（来自 analytics_daily_active_users，永不被后续登录覆盖）
+    const activeDatesByUser = new Map(); // userId -> Set<date>
     const dauSet = new Set();
     const wauSet = new Set();
     const mauSet = new Set();
+    const rangeDateSet = new Set(dateKeys);
 
     for (const row of dailyActiveRows) {
       if (!row.activityDate || !row.userId) continue;
@@ -736,19 +793,100 @@ function createAnalyticsService({
         dailyActiveSets.set(row.activityDate, set);
       }
       set.add(row.userId);
+      let userDays = activeDatesByUser.get(row.userId);
+      if (!userDays) {
+        userDays = new Set();
+        activeDatesByUser.set(row.userId, userDays);
+      }
+      userDays.add(row.activityDate);
       if (row.activityDate === todayKey) dauSet.add(row.userId);
       if (last7Keys.has(row.activityDate)) wauSet.add(row.userId);
       if (last30Keys.has(row.activityDate)) mauSet.add(row.userId);
     }
 
+    const regDayByUser = new Map();
+    const returnedByUser = new Map();
+    const activeDaysCountByUser = new Map();
+    let returningUsersTotal = 0;
+    let matureUsersTotal = 0;
+    let returningMatureUsers = 0;
+    const returning7dSet = new Set();
+    const returning30dSet = new Set();
+    const rangeActiveDaysBuckets = { days1: 0, days2: 0, days3to5: 0, days6Plus: 0 };
+    let rangeActiveUsersCount = 0;
+    let rangeActiveDaysSum = 0;
+
+    const todayEpoch = dayKeyToEpochDay(todayKey);
+    const cohortDefs = [
+      { key: 'd1', label: '次日留存 (D1)', horizon: 1, exact: true },
+      { key: 'd3', label: '3 日内回访', horizon: 3, exact: false },
+      { key: 'd7', label: '7 日内回访', horizon: 7, exact: false },
+      { key: 'd30', label: '30 日内回访', horizon: 30, exact: false }
+    ];
+    const cohortStats = cohortDefs.map((def) => ({
+      key: def.key,
+      label: def.label,
+      horizon: def.horizon,
+      eligible: 0,
+      returned: 0
+    }));
+
+    // 注册来源聚合辅助（同时维护全量与所选时间窗口，方便对比近期推广效果与全站大盘）
+    let sourceHistoryStartDate = null;
+    const makeAcqAgg = () => ({
+      totalUsers: 0,
+      trackedUsers: 0,
+      channelsMap: new Map(), // channel -> { channel, users, verified, withMaps, returned }
+      detailsMap: new Map(), // `${channel}::${detail}` -> { channel, detail, users }
+      landings: { '/': 0, '/gallery': 0, '/works': 0, '/other': 0 },
+      platforms: { web_desktop: 0, web_mobile: 0, windows: 0, android: 0 }
+    });
+    const acqAll = makeAcqAgg();
+    const acqRange = makeAcqAgg();
+
+    const recordAcqUser = (bucket, u, hasMaps, hasReturned) => {
+      bucket.totalUsers += 1;
+      const ch = u.registerSource || 'legacy';
+      if (u.registerSource) bucket.trackedUsers += 1;
+      let rec = bucket.channelsMap.get(ch);
+      if (!rec) {
+        rec = { channel: ch, users: 0, verified: 0, withMaps: 0, returned: 0 };
+        bucket.channelsMap.set(ch, rec);
+      }
+      rec.users += 1;
+      if (u.emailVerified) rec.verified += 1;
+      if (hasMaps) rec.withMaps += 1;
+      if (hasReturned) rec.returned += 1;
+
+      if (u.registerSource && u.registerSourceDetail) {
+        const dk = `${u.registerSource}::${u.registerSourceDetail}`;
+        let dRec = bucket.detailsMap.get(dk);
+        if (!dRec) {
+          dRec = { channel: u.registerSource, detail: u.registerSourceDetail, users: 0 };
+          bucket.detailsMap.set(dk, dRec);
+        }
+        dRec.users += 1;
+      }
+      if (u.registerLanding && Object.prototype.hasOwnProperty.call(bucket.landings, u.registerLanding)) {
+        bucket.landings[u.registerLanding] += 1;
+      }
+      if (u.registerPlatform && Object.prototype.hasOwnProperty.call(bucket.platforms, u.registerPlatform)) {
+        bucket.platforms[u.registerPlatform] += 1;
+      }
+    };
+
     for (const u of users) {
       if (u.emailVerified) verified += 1;
       const cDay = dateKeyFromTimestamp(u.createdAt);
       if (cDay) {
+        regDayByUser.set(u.id, cDay);
         newUsersByDay.set(cDay, (newUsersByDay.get(cDay) || 0) + 1);
         if (cDay === todayKey) newToday += 1;
         if (last7Keys.has(cDay)) new7d += 1;
         if (last30Keys.has(cDay)) new30d += 1;
+        if (u.registerSource && (!sourceHistoryStartDate || cDay < sourceHistoryStartDate)) {
+          sourceHistoryStartDate = cDay;
+        }
       }
 
       // 顶部 DAU/WAU/MAU 快照结合历史表与最近活跃时间（兼容刚上线按日活跃表前的老用户）
@@ -757,18 +895,179 @@ function createAnalyticsService({
         latestMapUpdateByUser.get(u.id) || 0,
         Date.parse(u.createdAt || 0) || 0
       );
-      if (activeMs > 0) {
-        const aDay = dateKeyFromTimestamp(activeMs);
-        if (aDay) {
-          if (aDay === todayKey) dauSet.add(u.id);
-          if (last7Keys.has(aDay)) wauSet.add(u.id);
-          if (last30Keys.has(aDay)) mauSet.add(u.id);
+      const fallbackActiveDay = activeMs > 0 ? dateKeyFromTimestamp(activeMs) : null;
+      if (fallbackActiveDay) {
+        if (fallbackActiveDay === todayKey) dauSet.add(u.id);
+        if (last7Keys.has(fallbackActiveDay)) wauSet.add(u.id);
+        if (last30Keys.has(fallbackActiveDay)) mauSet.add(u.id);
+      }
+
+      // 回访判定：任一已记录活跃日严格晚于注册日，或兼容老用户的 lastActiveAt/地图更新日严格晚于注册日
+      const userDays = activeDatesByUser.get(u.id);
+      const allTimeSummary = allTimeActiveSummaryByUser.get(u.id);
+      let hasReturned = false;
+      if (cDay) {
+        if (allTimeSummary?.lastDay && allTimeSummary.lastDay > cDay) hasReturned = true;
+        if (!hasReturned && userDays) {
+          for (const d of userDays) {
+            if (d > cDay) {
+              hasReturned = true;
+              break;
+            }
+          }
+        }
+        if (!hasReturned && fallbackActiveDay && fallbackActiveDay > cDay) {
+          hasReturned = true;
         }
       }
+      returnedByUser.set(u.id, hasReturned);
+      if (hasReturned) returningUsersTotal += 1;
+      if (cDay && cDay < todayKey) {
+        matureUsersTotal += 1;
+        if (hasReturned) returningMatureUsers += 1;
+      }
+
+      // 累计活跃天数（结合按日活跃表与老用户兜底）
+      let totalActiveDays = allTimeSummary?.activeDays || 0;
+      if (totalActiveDays === 0) {
+        totalActiveDays = cDay ? (hasReturned ? 2 : 1) : (fallbackActiveDay ? 1 : 0);
+      } else if (cDay && allTimeSummary.firstDay > cDay) {
+        totalActiveDays += 1;
+      }
+      activeDaysCountByUser.set(u.id, totalActiveDays);
+
+      // 近 7 日 / 近 30 日老客回访
+      if (cDay) {
+        if (userDays) {
+          for (const d of userDays) {
+            if (d > cDay) {
+              if (last7Keys.has(d)) returning7dSet.add(u.id);
+              if (last30Keys.has(d)) returning30dSet.add(u.id);
+            }
+          }
+        }
+        if (fallbackActiveDay && fallbackActiveDay > cDay) {
+          if (last7Keys.has(fallbackActiveDay)) returning7dSet.add(u.id);
+          if (last30Keys.has(fallbackActiveDay)) returning30dSet.add(u.id);
+        }
+      }
+
+      // 所选时间窗口内的活跃天数分布（回访频次）
+      let daysInRange = 0;
+      if (userDays) {
+        for (const d of userDays) {
+          if (rangeDateSet.has(d)) daysInRange += 1;
+        }
+      }
+      if (daysInRange === 0 && fallbackActiveDay && rangeDateSet.has(fallbackActiveDay)) {
+        daysInRange = 1;
+      }
+      if (daysInRange > 0) {
+        rangeActiveUsersCount += 1;
+        rangeActiveDaysSum += daysInRange;
+        if (daysInRange === 1) rangeActiveDaysBuckets.days1 += 1;
+        else if (daysInRange === 2) rangeActiveDaysBuckets.days2 += 1;
+        else if (daysInRange <= 5) rangeActiveDaysBuckets.days3to5 += 1;
+        else rangeActiveDaysBuckets.days6Plus += 1;
+      }
+
+      // 新用户留存 / 回访率队列（仅统计 activeHistoryStartDate 之后且已成熟的新注册用户，绝不把缺失历史误算为 0% 流失）
+      if (cDay && activeHistoryStartDate && cDay >= activeHistoryStartDate && todayEpoch !== null) {
+        const regEpoch = dayKeyToEpochDay(cDay);
+        if (regEpoch !== null) {
+          const ageDays = todayEpoch - regEpoch;
+          for (let ci = 0; ci < cohortDefs.length; ci += 1) {
+            const def = cohortDefs[ci];
+            if (ageDays < def.horizon) continue;
+            cohortStats[ci].eligible += 1;
+            let hit = false;
+            if (userDays && userDays.size > 0) {
+              if (def.exact) {
+                hit = userDays.has(epochDayToDateKey(regEpoch + def.horizon));
+              } else {
+                for (let offset = 1; offset <= def.horizon; offset += 1) {
+                  if (userDays.has(epochDayToDateKey(regEpoch + offset))) {
+                    hit = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (hit) cohortStats[ci].returned += 1;
+          }
+        }
+      }
+
+      // 归入注册来源统计（全量 + 所选窗口）
+      const hasMaps = (mapCountByUser.get(u.id) || 0) > 0;
+      recordAcqUser(acqAll, u, hasMaps, hasReturned);
+      if (cDay && rangeDateSet.has(cDay)) {
+        recordAcqUser(acqRange, u, hasMaps, hasReturned);
+      }
     }
+
     const dau = dauSet.size;
     const wau = wauSet.size;
     const mau = mauSet.size;
+
+    let todayReturningUsers = 0;
+    let todayNewActiveUsers = 0;
+    for (const uid of dauSet) {
+      const cDay = regDayByUser.get(uid);
+      if (cDay && cDay < todayKey) todayReturningUsers += 1;
+      else todayNewActiveUsers += 1;
+    }
+
+    const finalizeAcq = (bucket) => ({
+      totalUsers: bucket.totalUsers,
+      trackedUsers: bucket.trackedUsers,
+      channels: [...bucket.channelsMap.values()].sort((a, b) => {
+        if (a.channel === 'legacy' && b.channel !== 'legacy') return 1;
+        if (b.channel === 'legacy' && a.channel !== 'legacy') return -1;
+        return b.users - a.users || a.channel.localeCompare(b.channel);
+      }),
+      topDetails: [...bucket.detailsMap.values()]
+        .sort((a, b) => b.users - a.users || a.detail.localeCompare(b.detail))
+        .slice(0, 8),
+      landings: bucket.landings,
+      platforms: bucket.platforms
+    });
+
+    const acquisition = {
+      sourceHistoryStartDate,
+      all: finalizeAcq(acqAll),
+      range: finalizeAcq(acqRange)
+    };
+
+    const retention = {
+      historyStartDate: activeHistoryStartDate,
+      returningUsersTotal,
+      matureUsersTotal,
+      returningRate:
+        matureUsersTotal > 0
+          ? Math.round((returningMatureUsers / matureUsersTotal) * 1000) / 10
+          : users.length > 0
+            ? Math.round((returningUsersTotal / users.length) * 1000) / 10
+            : 0,
+      todayReturningUsers,
+      todayNewActiveUsers,
+      returning7d: returning7dSet.size,
+      returning30d: returning30dSet.size,
+      stickinessRate: mau > 0 ? Math.round((dau / mau) * 1000) / 10 : 0,
+      wauMauRate: mau > 0 ? Math.round((wau / mau) * 1000) / 10 : 0,
+      avgActiveDaysRange:
+        rangeActiveUsersCount > 0 ? Math.round((rangeActiveDaysSum / rangeActiveUsersCount) * 10) / 10 : 0,
+      activeUsersRange: rangeActiveUsersCount,
+      frequencyBuckets: rangeActiveDaysBuckets,
+      cohorts: cohortStats.map((c) => ({
+        key: c.key,
+        label: c.label,
+        horizon: c.horizon,
+        eligible: c.eligible,
+        returned: c.returned,
+        rate: c.eligible > 0 ? Math.round((c.returned / c.eligible) * 1000) / 10 : null
+      }))
+    };
 
     // 3. 会员与邀请码
     const membershipBuckets = computeMembershipBuckets(users, entitlementsByUserId, nowMs);
@@ -840,15 +1139,28 @@ function createAnalyticsService({
       }
     }
 
-    // 7. 趋势数组（历史按日活跃与官方 AI 用量均在早于开始记录日时返回 null 表示暂无历史数据，避免误读为 0）
+    // 7. 趋势数组（历史按日活跃、每日老客回访与官方 AI 用量均在早于开始记录日时返回 null 表示暂无历史数据，避免误读为 0）
     const trends = dateKeys.map((date) => {
       const dEv = evAgg.perDay.get(date) || { exportVideo: 0, exportPng: 0, exportSvg: 0, aiByok: 0, paywallHits: 0 };
       const hasActiveHistory = Boolean(activeHistoryStartDate && date >= activeHistoryStartDate);
       const hasAiHistory = Boolean(aiHistoryStartDate && date >= aiHistoryStartDate);
+      let dayReturning = null;
+      if (hasActiveHistory) {
+        const activeSet = dailyActiveSets.get(date);
+        let retCnt = 0;
+        if (activeSet) {
+          for (const uid of activeSet) {
+            const cDay = regDayByUser.get(uid);
+            if (cDay && cDay < date) retCnt += 1;
+          }
+        }
+        dayReturning = retCnt;
+      }
       return {
         date,
         newUsers: newUsersByDay.get(date) || 0,
         activeUsers: hasActiveHistory ? (dailyActiveSets.get(date)?.size || 0) : null,
+        returningUsers: dayReturning,
         newMaps: newMapsByDay.get(date) || 0,
         exportVideo: dEv.exportVideo,
         exportPng: dEv.exportPng,
@@ -889,6 +1201,10 @@ function createAnalyticsService({
         tier: effectiveTier,
         foundingNumber: ent?.foundingNumber ?? null,
         mapCount: mapCountByUser.get(u.id) || 0,
+        registerSource: u.registerSource || 'legacy',
+        registerSourceDetail: u.registerSourceDetail || '',
+        activeDays: activeDaysCountByUser.get(u.id) || 1,
+        returned: Boolean(returnedByUser.get(u.id)),
         createdAt: u.createdAt,
         lastActiveAt: lastActiveMs > 0 ? new Date(lastActiveMs).toISOString() : u.createdAt
       };
@@ -972,6 +1288,8 @@ function createAnalyticsService({
       },
       exports: evAgg.exports,
       engagement: evAgg.engagement,
+      acquisition,
+      retention,
       funnel,
       trends,
       recentUsers

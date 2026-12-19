@@ -574,7 +574,8 @@ registerAuthRoutes(app, {
   EMAIL_TOKEN_TTL_MS,
   MAX_AVATAR_LENGTH,
   emailSendGuard,
-  membership
+  membership,
+  recordDailyActiveUser: (userId) => analytics?.recordDailyActiveUser?.(userId)
 });
 
 const galleryService = require('./lib/galleryRoutes')(app, {

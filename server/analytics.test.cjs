@@ -315,3 +315,197 @@ test('historical daily active users are never overwritten by later logins, dates
   assert.equal(byDateAfter.get('2026-11-16').aiOfficial, 0);
   assert.equal(afterDec5.aiAndSecurity.last30dEdit, 5);
 });
+
+test('sanitizeRegistrationAcquisition classifies UTM, referrers, in-app UAs, and desktop clients safely', () => {
+  const { sanitizeRegistrationAcquisition } = require('./lib/acquisition');
+
+  assert.deepEqual(
+    sanitizeRegistrationAcquisition(
+      { channel: '', utmSource: 'bilibili', utmCampaign: 'EP01_Launch', landingPath: '/gallery?tab=real', platform: 'web_desktop' },
+      { headers: {} }
+    ),
+    {
+      registerSource: 'bilibili',
+      registerSourceDetail: 'bilibili/ep01_launch',
+      registerLanding: '/gallery',
+      registerPlatform: 'web_desktop'
+    }
+  );
+
+  assert.deepEqual(
+    sanitizeRegistrationAcquisition(
+      { referrer: 'https://www.google.com/search?q=transitcanvas', landingPath: '/works/example-chongqing-full', platform: 'web_mobile' },
+      { headers: {} }
+    ),
+    {
+      registerSource: 'search',
+      registerSourceDetail: 'google.com',
+      registerLanding: '/works',
+      registerPlatform: 'web_mobile'
+    }
+  );
+
+  // Self-referrer must fall back to direct (never count own domain as external referral)
+  assert.deepEqual(
+    sanitizeRegistrationAcquisition(
+      { referrer: 'https://transitcanvas.com/gallery', landingPath: '/', platform: 'web_desktop' },
+      { headers: { referer: 'https://transitcanvas.com/' } }
+    ),
+    {
+      registerSource: 'direct',
+      registerSourceDetail: '',
+      registerLanding: '/',
+      registerPlatform: 'web_desktop'
+    }
+  );
+
+  // Fallback to WeChat in-app UA when client omits acquisition
+  assert.deepEqual(
+    sanitizeRegistrationAcquisition(null, {
+      headers: { 'user-agent': 'Mozilla/5.0 MicroMessenger/8.0.40' }
+    }),
+    {
+      registerSource: 'wechat',
+      registerSourceDetail: 'weixin-inapp',
+      registerLanding: '',
+      registerPlatform: ''
+    }
+  );
+
+  // Desktop Electron app defaults to desktop_app
+  assert.deepEqual(
+    sanitizeRegistrationAcquisition({ platform: 'windows', landingPath: '/' }, { headers: {} }),
+    {
+      registerSource: 'desktop_app',
+      registerSourceDetail: '',
+      registerLanding: '/',
+      registerPlatform: 'windows'
+    }
+  );
+});
+
+test('analytics aggregates registration sources, channel quality, return visits, and matured cohort retention accurately', async () => {
+  const nowMs = Date.parse('2026-12-15T04:00:00.000Z'); // 2026-12-15 12:00 UTC+8
+  const dayIso = (d) => `${d}T04:00:00.000Z`;
+
+  let db = {
+    users: [
+      // Legacy pre-tracking user (registered Nov 1, returned Nov 20 via lastActiveAt)
+      {
+        id: 'u_legacy',
+        username: 'OldUser',
+        email: 'old@example.com',
+        emailVerified: true,
+        createdAt: dayIso('2026-11-01'),
+        lastActiveAt: dayIso('2026-11-20')
+      },
+      // Bilibili user registered Dec 5, active on Dec 5, Dec 6 (D+1), Dec 9 (D+4), Dec 15 (today!)
+      {
+        id: 'u_bili',
+        username: 'BiliCreator',
+        email: 'bili@example.com',
+        emailVerified: true,
+        registerSource: 'bilibili',
+        registerSourceDetail: 'bilibili/ep01',
+        registerLanding: '/gallery',
+        registerPlatform: 'web_desktop',
+        createdAt: dayIso('2026-12-05'),
+        lastActiveAt: dayIso('2026-12-15')
+      },
+      // Xiaohongshu user registered Dec 5, active ONLY on Dec 5 (never returned)
+      {
+        id: 'u_xhs',
+        username: 'XhsVisitor',
+        email: 'xhs@example.com',
+        emailVerified: true,
+        registerSource: 'xiaohongshu',
+        registerSourceDetail: 'xhs/post2',
+        registerLanding: '/works',
+        registerPlatform: 'web_mobile',
+        createdAt: dayIso('2026-12-05'),
+        lastActiveAt: dayIso('2026-12-05')
+      },
+      // Brand new user registered TODAY (Dec 15) from Google search -> not mature for D1 yet
+      {
+        id: 'u_today',
+        username: 'GoogleNew',
+        email: 'goog@example.com',
+        emailVerified: false,
+        registerSource: 'search',
+        registerSourceDetail: 'google.com',
+        registerLanding: '/',
+        registerPlatform: 'web_desktop',
+        createdAt: dayIso('2026-12-15'),
+        lastActiveAt: dayIso('2026-12-15')
+      }
+    ],
+    maps: [
+      { id: 'm1', userId: 'u_bili', createdAt: dayIso('2026-12-06'), updatedAt: dayIso('2026-12-15'), lines: [], stations: [], sections: [] }
+    ],
+    gallery: { works: [], reactions: [], reports: [], origins: [] },
+    analytics_daily_active_users: {
+      '2026-12-05': ['u_bili', 'u_xhs'],
+      '2026-12-06': ['u_bili'],
+      '2026-12-09': ['u_bili'],
+      '2026-12-15': ['u_bili', 'u_today']
+    }
+  };
+
+  const analytics = createAnalyticsService({
+    readJsonDb: () => db,
+    writeJsonDb: (next) => { db = next; }
+  });
+
+  const ov = await analytics.getAdminOverview({ days: 30, nowMs });
+
+  // Acquisition verification
+  assert.equal(ov.acquisition.sourceHistoryStartDate, '2026-12-05');
+  assert.equal(ov.acquisition.all.totalUsers, 4);
+  assert.equal(ov.acquisition.all.trackedUsers, 3);
+  assert.equal(ov.acquisition.range.totalUsers, 3); // Dec 5 + Dec 15 users (excludes Nov 1 legacy)
+  const biliRow = ov.acquisition.range.channels.find((c) => c.channel === 'bilibili');
+  assert.deepEqual(biliRow, { channel: 'bilibili', users: 1, verified: 1, withMaps: 1, returned: 1 });
+  const xhsRow = ov.acquisition.range.channels.find((c) => c.channel === 'xiaohongshu');
+  assert.deepEqual(xhsRow, { channel: 'xiaohongshu', users: 1, verified: 1, withMaps: 0, returned: 0 });
+  assert.equal(ov.acquisition.range.landings['/gallery'], 1);
+  assert.equal(ov.acquisition.range.landings['/works'], 1);
+  assert.equal(ov.acquisition.range.landings['/'], 1);
+  assert.equal(ov.acquisition.range.topDetails.some((d) => d.detail === 'bilibili/ep01' && d.users === 1), true);
+
+  // Return visits & retention verification
+  assert.equal(ov.retention.returningUsersTotal, 2); // u_legacy + u_bili
+  assert.equal(ov.retention.matureUsersTotal, 3); // excludes u_today
+  assert.equal(ov.retention.returningRate, 66.7); // 2 / 3
+  assert.equal(ov.retention.todayReturningUsers, 1); // u_bili
+  assert.equal(ov.retention.todayNewActiveUsers, 1); // u_today
+  assert.equal(ov.retention.returning7d, 1); // u_bili active on Dec 9 & Dec 15
+  assert.equal(ov.retention.returning30d, 2); // u_legacy (Nov 20) + u_bili
+
+  // Cohort retention (Dec 5 cohort has 2 matured users: u_bili & u_xhs; u_today is excluded; u_legacy predates history start)
+  const cohortByKey = new Map(ov.retention.cohorts.map((c) => [c.key, c]));
+  assert.equal(cohortByKey.get('d1').eligible, 2);
+  assert.equal(cohortByKey.get('d1').returned, 1);
+  assert.equal(cohortByKey.get('d1').rate, 50);
+  assert.equal(cohortByKey.get('d7').eligible, 2);
+  assert.equal(cohortByKey.get('d7').returned, 1);
+  assert.equal(cohortByKey.get('d7').rate, 50);
+  assert.equal(cohortByKey.get('d30').eligible, 0);
+  assert.equal(cohortByKey.get('d30').rate, null);
+
+  // Frequency distribution in 30d window: u_bili (4d -> days3to5), u_xhs (1d), u_today (1d), u_legacy (Nov 20 -> 1d)
+  assert.equal(ov.retention.frequencyBuckets.days3to5, 1);
+  assert.equal(ov.retention.frequencyBuckets.days1, 3);
+
+  // Trends include daily returningUsers
+  const trendByDate = new Map(ov.trends.map((t) => [t.date, t]));
+  assert.equal(trendByDate.get('2026-12-05').returningUsers, 0);
+  assert.equal(trendByDate.get('2026-12-06').returningUsers, 1);
+  assert.equal(trendByDate.get('2026-12-15').returningUsers, 1);
+
+  // Recent users carry source + return badge info
+  const recentBili = ov.recentUsers.find((u) => u.id === 'u_bili');
+  assert.equal(recentBili.registerSource, 'bilibili');
+  assert.equal(recentBili.registerSourceDetail, 'bilibili/ep01');
+  assert.equal(recentBili.activeDays, 4);
+  assert.equal(recentBili.returned, true);
+});

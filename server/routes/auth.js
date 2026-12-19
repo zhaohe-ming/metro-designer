@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const { sendVerificationEmail, sendPasswordResetEmail } = require('../lib/email');
 const { isDisposableEmail } = require('../lib/abuseGuard');
+const { sanitizeRegistrationAcquisition } = require('../lib/acquisition');
 
 module.exports = function registerAuthRoutes(app, ctx) {
   const {
@@ -29,7 +30,8 @@ module.exports = function registerAuthRoutes(app, ctx) {
     EMAIL_TOKEN_TTL_MS,
     MAX_AVATAR_LENGTH,
     emailSendGuard,
-    membership
+    membership,
+    recordDailyActiveUser
   } = ctx;
 
   // 注册：新用户走纯邮箱路径。注册成功后并不直接 issue JWT —— 必须先点验证邮件链接。
@@ -83,11 +85,16 @@ module.exports = function registerAuthRoutes(app, ctx) {
       }
     }
     const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
+    const acq = sanitizeRegistrationAcquisition(req.body?.acquisition, req);
     const user = await storage.createUser({
       email: emailCheck.value,
       username: usernameCheck.value,
       passwordHash,
-      emailVerified: false
+      emailVerified: false,
+      registerSource: acq.registerSource,
+      registerSourceDetail: acq.registerSourceDetail,
+      registerLanding: acq.registerLanding,
+      registerPlatform: acq.registerPlatform
     });
     if (validatedInviteCode && membership) {
       await membership.setPendingInviteCode(user.id, validatedInviteCode);
@@ -164,7 +171,9 @@ module.exports = function registerAuthRoutes(app, ctx) {
         pollKey
       });
     }
-    // 正常登录
+    // 正常登录：同步刷新活跃时间与按日活跃表，确保回访行为实时计入统计
+    storage.touchUserLastActive?.(user.id)?.catch?.(() => {});
+    Promise.resolve(recordDailyActiveUser?.(user.id)).catch(() => {});
     res.json({ status: 'ok', token: signLoginToken(user.id, user.tokenVersion), user: sanitizeUser(user) });
   }));
 
@@ -216,6 +225,8 @@ module.exports = function registerAuthRoutes(app, ctx) {
     const user = await storage.findUserById(consumed.userId);
     if (!user) return res.status(404).json({ message: '用户不存在' });
     await storage.updateUser(user.id, { emailVerified: true });
+    storage.touchUserLastActive?.(user.id)?.catch?.(() => {});
+    Promise.resolve(recordDailyActiveUser?.(user.id)).catch(() => {});
     let inviteRedemption = { status: 'none' };
     if (membership) {
       inviteRedemption = (await membership.consumePendingInviteOnVerify(user.id)) || { status: 'none' };

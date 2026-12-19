@@ -266,14 +266,26 @@ export const api = {
       })
     }),
 
-  register: (payload: { email: string; password: string; username: string; inviteCode?: string }) =>
+  register: (payload: {
+    email: string;
+    password: string;
+    username: string;
+    inviteCode?: string;
+    acquisition?: {
+      channel?: string;
+      detail?: string;
+      landingPath?: string;
+      platform?: string;
+    };
+  }) =>
     request<RegisterResult>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         email: payload.email.trim().toLowerCase(),
         password: payload.password,
         username: payload.username.trim(),
-        ...(payload.inviteCode?.trim() ? { inviteCode: payload.inviteCode.trim().toUpperCase() } : {})
+        ...(payload.inviteCode?.trim() ? { inviteCode: payload.inviteCode.trim().toUpperCase() } : {}),
+        ...(payload.acquisition ? { acquisition: payload.acquisition } : {})
       })
     }),
 

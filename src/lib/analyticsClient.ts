@@ -41,6 +41,7 @@ export interface AdminStatsTrendPoint {
   date: string;
   newUsers: number;
   activeUsers: number | null;
+  returningUsers?: number | null;
   newMaps: number;
   exportVideo: number;
   exportPng: number;
@@ -58,8 +59,76 @@ export interface AdminStatsRecentUser {
   tier: 'free' | 'pro' | 'pro_expired' | 'founding';
   foundingNumber: number | null;
   mapCount: number;
+  registerSource?: string;
+  registerSourceDetail?: string;
+  activeDays?: number;
+  returned?: boolean;
   createdAt: string | null;
   lastActiveAt: string | null;
+}
+
+export interface AdminStatsAcquisitionChannelRow {
+  channel: string;
+  users: number;
+  verified: number;
+  withMaps: number;
+  returned: number;
+}
+
+export interface AdminStatsAcquisitionDetailRow {
+  channel: string;
+  detail: string;
+  users: number;
+}
+
+export interface AdminStatsAcquisitionBucket {
+  totalUsers: number;
+  trackedUsers: number;
+  channels: AdminStatsAcquisitionChannelRow[];
+  topDetails: AdminStatsAcquisitionDetailRow[];
+  landings: {
+    '/': number;
+    '/gallery': number;
+    '/works': number;
+    '/other': number;
+  };
+  platforms: {
+    web_desktop: number;
+    web_mobile: number;
+    windows: number;
+    android: number;
+  };
+}
+
+export interface AdminStatsRetentionCohortRow {
+  key: string;
+  label: string;
+  horizon: number;
+  eligible: number;
+  returned: number;
+  rate: number | null;
+}
+
+export interface AdminStatsRetention {
+  historyStartDate: string | null;
+  returningUsersTotal: number;
+  matureUsersTotal: number;
+  returningRate: number;
+  todayReturningUsers: number;
+  todayNewActiveUsers: number;
+  returning7d: number;
+  returning30d: number;
+  stickinessRate: number;
+  wauMauRate: number;
+  avgActiveDaysRange: number;
+  activeUsersRange: number;
+  frequencyBuckets: {
+    days1: number;
+    days2: number;
+    days3to5: number;
+    days6Plus: number;
+  };
+  cohorts: AdminStatsRetentionCohortRow[];
 }
 
 export interface AdminStatsOverview {
@@ -201,6 +270,12 @@ export interface AdminStatsOverview {
     proOpsOpensRange: number;
     paywallHits: Array<{ reason: string; count: number }>;
   };
+  acquisition?: {
+    sourceHistoryStartDate: string | null;
+    all: AdminStatsAcquisitionBucket;
+    range: AdminStatsAcquisitionBucket;
+  };
+  retention?: AdminStatsRetention;
   funnel: Array<{ key: string; label: string; count: number }>;
   trends: AdminStatsTrendPoint[];
   recentUsers: AdminStatsRecentUser[];
