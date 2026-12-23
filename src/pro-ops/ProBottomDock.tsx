@@ -336,7 +336,11 @@ const ProBottomDock: React.FC<ProBottomDockProps> = ({
       </div>
 
       {!dockCollapsed && (
-        <div className="pro-strip-dock__scroll">
+        <div
+          className={`pro-strip-dock__scroll${
+            bottomView !== 'marey' && diagramModel.columns.length > 0 ? ' is-matrix' : ''
+          }`}
+        >
           {bottomView === 'marey' ? (
             <MareyChartView
               model={mareyModel}
