@@ -1,6 +1,11 @@
 import { DEFAULT_MAP_SETTINGS, Line, Section, Station } from '../types';
 import { DEFAULT_PRO_SCALE_CONFIG, ProOpsDocument } from '../pro-ops/types';
-import { formatRouteDistance, formatRouteDuration, planTransitRoutes } from './routePlanner';
+import {
+  formatRouteDistance,
+  formatRouteDuration,
+  inspectNetworkTrackBuildStates,
+  planTransitRoutes
+} from './routePlanner';
 
 function makeStation(id: string, name: string, x: number, y: number, extra?: Partial<Station>): Station {
   return { id, name, x, y, ...extra };
@@ -226,5 +231,72 @@ describe('routePlanner 起点到终点乘车路径规划引擎', () => {
       label: '出站步行 4 分钟'
     });
     expect(opt.transferLinkIdSet?.has('tl_sh')).toBe(true);
+  });
+
+  test('respects section-level under-construction / planned status and flags blockedByPlannedOnly', () => {
+    const stations: Station[] = [
+      { id: 's1', name: '既有枢纽', x: 0, y: 0 },
+      { id: 's2', name: '既有中心', x: 160, y: 0 },
+      { id: 's3', name: '在建东延', x: 320, y: 0 },
+      { id: 's4', name: '远期新城', x: 480, y: 0 }
+    ];
+    const lines: Line[] = [
+      { id: 'l1', name: '1号线', color: '#2563eb', stationIds: ['s1', 's2', 's3', 's4'], sectionIds: ['e1', 'e2', 'e3'] },
+      // 规划虚线捷径 s1 -> s2
+      { id: 'l2', name: '规划快线', color: '#9333ea', lineStyle: 'planned-dashed', stationIds: ['s1', 's2'], sectionIds: ['ep1'] }
+    ];
+    const sections: Section[] = [
+      { id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2' },
+      { id: 'e2', lineId: 'l1', startStationId: 's2', endStationId: 's3', status: 'under-construction' },
+      { id: 'e3', lineId: 'l1', startStationId: 's3', endStationId: 's4', status: 'planned' },
+      { id: 'ep1', lineId: 'l2', startStationId: 's1', endStationId: 's2' }
+    ];
+
+    expect(inspectNetworkTrackBuildStates(lines, sections)).toEqual({
+      hasOperating: true,
+      hasUnderConstruction: true,
+      hasPlanned: true
+    });
+
+    // 1) 仅查已运营：s1 -> s4 不可达，但提示 blockedByPlannedOnly=true
+    const operatingOnly = planTransitRoutes({
+      lines,
+      stations,
+      sections,
+      fromStationId: 's1',
+      toStationId: 's4',
+      includePlanned: false
+    });
+    expect(operatingOnly.status).toBe('unreachable');
+    expect(operatingOnly.blockedByPlannedOnly).toBe(true);
+
+    // 2) 含在建/规划：s1 -> s4 可达，且正确标记 hasUnderConstruction & hasPlanned
+    const withPlanned = planTransitRoutes({
+      lines,
+      stations,
+      sections,
+      fromStationId: 's1',
+      toStationId: 's4',
+      includePlanned: true
+    });
+    expect(withPlanned.status).toBe('ok');
+    const opt = withPlanned.options[0];
+    expect(opt.hasUnderConstruction).toBe(true);
+    expect(opt.hasPlanned).toBe(true);
+    expect(opt.legs[0].hasUnderConstruction).toBe(true);
+    expect(opt.legs[0].hasPlanned).toBe(true);
+
+    // 3) s1 -> s2 并行存在已运营 1 号线与规划虚线快线：即使 includePlanned=true 也优先走已运营线路
+    const preferOp = planTransitRoutes({
+      lines,
+      stations,
+      sections,
+      fromStationId: 's1',
+      toStationId: 's2',
+      includePlanned: true
+    });
+    expect(preferOp.status).toBe('ok');
+    expect(preferOp.options[0].legs[0].lineId).toBe('l1');
+    expect(preferOp.options[0].hasPlanned).toBeFalsy();
   });
 });

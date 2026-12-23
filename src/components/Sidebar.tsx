@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ColorPicker, Dropdown, Input, Modal, Space, Tooltip, Typography, message } from 'antd';
 import type { InputRef } from 'antd';
-import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
+import { CloseOutlined, DeleteOutlined, DownOutlined, DragOutlined, EnvironmentOutlined, MoreOutlined, PictureOutlined, PlusOutlined, SearchOutlined, SwapOutlined, TranslationOutlined } from '@ant-design/icons';
 import {
   LINE_COLORS,
   Line,
@@ -82,6 +82,8 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   onFocusStation?: (stationId: string) => void;
   onOpenLineSignage?: (lineId: string) => void;
+  onBatchTranslateLine?: (lineId: string) => void;
+  batchTranslating?: boolean;
   onOpenRoutePlanner?: () => void;
 }
 
@@ -101,6 +103,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   onFocusStation,
   onOpenLineSignage,
+  onBatchTranslateLine,
+  batchTranslating = false,
   onOpenRoutePlanner
 }) => {
   const text = language === 'en-US'
@@ -124,6 +128,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         collapse: 'Collapse stations',
         lineSignage: 'Strip map',
         openLineSignageMenu: 'Line strip map / Export',
+        batchTranslateMenu: 'AI translate bilingual sub-names',
         clickToLocate: 'Click to locate',
         noStations: 'No stations',
         allStations: 'All stations',
@@ -154,7 +159,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         closeSearch: 'Close search',
         noMatchingLines: 'No matching lines',
         searchStations: 'Search stations',
-        searchStationsPlaceholder: 'Filter stations (Enter to locate)',
+        searchStationsPlaceholder: 'Filter name / sub-name (Enter)',
         routePlanner: 'Route planner (A → B)',
         noMatchingStations: 'No matching stations',
         clearSearch: 'Clear'
@@ -179,6 +184,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         collapse: '收起站点',
         lineSignage: '站台导视图',
         openLineSignageMenu: '站台导视图 / 导出单线图',
+        batchTranslateMenu: 'AI 一键翻译双语副站名',
         clickToLocate: '点击站名定位',
         noStations: '暂无站点',
         allStations: '全部站点',
@@ -209,7 +215,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         closeSearch: '收起搜索',
         noMatchingLines: '未找到匹配线路',
         searchStations: '搜索站点',
-        searchStationsPlaceholder: '搜索站名（回车定位）',
+        searchStationsPlaceholder: '搜索站名或副站名（回车定位）',
         routePlanner: '路线规划（起点 → 终点）',
         noMatchingStations: '未找到匹配站点',
         clearSearch: '清空'
@@ -400,7 +406,11 @@ const Sidebar: React.FC<SidebarProps> = ({
   const filteredStations = useMemo(
     () =>
       isStationFiltering
-        ? visibleStations.filter((station) => matchesSidebarSearch(station.name, stationSearchQuery))
+        ? visibleStations.filter(
+            (station) =>
+              matchesSidebarSearch(station.name, stationSearchQuery) ||
+              (Boolean(station.subName) && matchesSidebarSearch(station.subName || '', stationSearchQuery))
+          )
         : visibleStations,
     [isStationFiltering, visibleStations, stationSearchQuery]
   );
@@ -707,6 +717,20 @@ const Sidebar: React.FC<SidebarProps> = ({
             label: text.openLineSignageMenu,
             onClick: () => {
               onOpenLineSignage(line.id);
+              if (isMobileDrawer) onCloseMobile?.();
+            }
+          }
+        ]
+      : []),
+    ...(onBatchTranslateLine
+      ? [
+          {
+            key: 'batch-translate-subnames',
+            icon: <TranslationOutlined />,
+            label: text.batchTranslateMenu,
+            disabled: batchTranslating,
+            onClick: () => {
+              onBatchTranslateLine(line.id);
               if (isMobileDrawer) onCloseMobile?.();
             }
           }
@@ -1249,12 +1273,22 @@ const Sidebar: React.FC<SidebarProps> = ({
                     if (isMobileDrawer) onCloseMobile?.();
                   }}
                 >
-                  <div className="metro-station-item__name" title={station.name}>
+                  <div
+                    className="metro-station-item__name"
+                    title={station.subName ? `${station.name} (${station.subName})` : station.name}
+                  >
                     <span className="metro-station-item__name-text">
                       {isStationFiltering
                         ? renderHighlightedText(station.name, stationSearchQuery)
                         : station.name}
                     </span>
+                    {station.subName ? (
+                      <span className="metro-station-item__sub-text">
+                        {isStationFiltering
+                          ? renderHighlightedText(station.subName, stationSearchQuery)
+                          : station.subName}
+                      </span>
+                    ) : null}
                     {badges.length > 0 ? (
                       <span className="metro-station-item__badges">
                         {badges.map((kind) => {
@@ -1304,12 +1338,22 @@ const Sidebar: React.FC<SidebarProps> = ({
                         if (isMobileDrawer) onCloseMobile?.();
                       }}
                     >
-                      <div className="metro-station-item__name" title={station.name}>
+                      <div
+                        className="metro-station-item__name"
+                        title={station.subName ? `${station.name} (${station.subName})` : station.name}
+                      >
                         <span className="metro-station-item__name-text">
                           {isStationFiltering
                             ? renderHighlightedText(station.name, stationSearchQuery)
                             : station.name}
                         </span>
+                        {station.subName ? (
+                          <span className="metro-station-item__sub-text">
+                            {isStationFiltering
+                              ? renderHighlightedText(station.subName, stationSearchQuery)
+                              : station.subName}
+                          </span>
+                        ) : null}
                         {(() => {
                           const badges = normalizeStationBadges(station.badges);
                           if (!badges.length) return null;

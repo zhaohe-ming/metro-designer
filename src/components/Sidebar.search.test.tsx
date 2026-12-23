@@ -4,9 +4,9 @@ import Sidebar, { matchesSidebarSearch, normalizeSidebarSearchText } from './Sid
 import { Line, Station } from '../types';
 
 const SAMPLE_STATIONS: Station[] = [
-  { id: 's1', name: '新宿', x: 0, y: 0 },
-  { id: 's2', name: '高轮Gateway', x: 100, y: 0 },
-  { id: 's3', name: '银座', x: 200, y: 0 },
+  { id: 's1', name: '新宿', subName: 'Shinjuku', x: 0, y: 0 },
+  { id: 's2', name: '高轮Gateway', subName: 'Takanawa Gateway', x: 100, y: 0 },
+  { id: 's3', name: '银座', subName: 'Ginza', x: 200, y: 0 },
   { id: 's4', name: '中野坂上', x: 300, y: 0 }
 ];
 
@@ -137,8 +137,23 @@ describe('Sidebar on-demand search', () => {
 
     act(() => {
       stationInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      stationInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
     });
     expect(onFocusStation).toHaveBeenCalledWith('s2');
+
+    // Bilingual subName match (case-insensitive)
+    act(() => {
+      setInputValue(stationInput, 'shinjuku');
+    });
+    const subMatched = host.querySelectorAll('.metro-station-item');
+    expect(subMatched).toHaveLength(1);
+    expect(subMatched[0].textContent).toContain('新宿');
+    expect(subMatched[0].querySelector('.metro-station-item__sub-text mark')?.textContent).toBe('Shinjuku');
+    act(() => {
+      stationInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      stationInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+    });
+    expect(onFocusStation).toHaveBeenCalledWith('s1');
 
     // Zero-match state + clear button
     act(() => {

@@ -20,7 +20,8 @@ import {
   PlaySquareOutlined,
   CrownOutlined,
   BarChartOutlined,
-  MessageOutlined
+  MessageOutlined,
+  TranslationOutlined
 } from '@ant-design/icons';
 import {
   api,
@@ -77,7 +78,8 @@ import {
   isJunctionStation,
   normalizeLineStrokeStyle,
   normalizeMapSettings,
-  normalizeSections
+  normalizeSections,
+  normalizeStationSubName
 } from './types';
 import {
   computeMapLegendModel,
@@ -763,6 +765,13 @@ const App: React.FC = () => {
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [feedbackModalTab, setFeedbackModalTab] = useState<FeedbackModalTab>('submit');
   const feedbackModalMounted = useLazyMount(feedbackModalOpen);
+  const [batchTranslateState, setBatchTranslateState] = useState<{
+    active: boolean;
+    label: string;
+    done: number;
+    total: number;
+  } | null>(null);
+  const batchTranslateAbortRef = useRef(false);
 
   const openFeedbackModal = useCallback((tab: FeedbackModalTab = 'submit') => {
     setFeedbackModalTab(tab);
@@ -3865,6 +3874,197 @@ const App: React.FC = () => {
   const displayInitial = (userProfile?.username || userProfile?.email || userProfile?.phone || 'M').charAt(0).toUpperCase();
   const mapDisplayName = currentMap?.name || localProject?.name || (guestDraftId ? mapName : '') || text.unnamedMap;
 
+  const handleCancelBatchTranslate = useCallback(() => {
+    batchTranslateAbortRef.current = true;
+  }, []);
+
+  const handleBatchTranslateSubNames = useCallback(
+    async (scope: { type: 'line'; lineId: string } | { type: 'all' }) => {
+      if (batchTranslateState?.active) {
+        message.info(language === 'en-US' ? 'Batch translation is already running.' : '正在进行批量翻译，请稍候完成或点击停止');
+        return;
+      }
+      if (!isSignedInView && !hasActiveCustomAiKey()) {
+        requestGuestAuth('ai');
+        return;
+      }
+
+      const lineObj = scope.type === 'line' ? lines.find((l) => l.id === scope.lineId) : null;
+      if (scope.type === 'line' && !lineObj) return;
+      const scopeLabel =
+        scope.type === 'line'
+          ? lineObj!.name
+          : language === 'en-US'
+            ? 'entire network'
+            : '全网';
+
+      const candidateStations =
+        scope.type === 'line'
+          ? (() => {
+              const idSet = new Set(lineObj!.stationIds);
+              sections.forEach((sec) => {
+                if (sec.lineId === lineObj!.id) {
+                  idSet.add(sec.startStationId);
+                  idSet.add(sec.endStationId);
+                }
+              });
+              return stations.filter((st) => idSet.has(st.id) && !isJunctionStation(st));
+            })()
+          : stations.filter((st) => !isJunctionStation(st));
+
+      const pendingStations = candidateStations.filter(
+        (st) => Boolean(st.name?.trim()) && !normalizeStationSubName(st.subName)
+      );
+
+      if (candidateStations.length === 0) {
+        message.info(language === 'en-US' ? 'No stations to translate yet.' : '当前暂无可翻译的车站');
+        return;
+      }
+      if (pendingStations.length === 0) {
+        message.info(
+          language === 'en-US'
+            ? `All stations in ${scopeLabel} already have bilingual sub-names.`
+            : `「${scopeLabel}」所有站点均已有副站名，如需单独调整可右键站点编辑`
+        );
+        return;
+      }
+
+      const uniqueNames: string[] = [];
+      const seenNames = new Set<string>();
+      pendingStations.forEach((st) => {
+        const clean = st.name.trim();
+        if (clean && !seenNames.has(clean)) {
+          seenNames.add(clean);
+          uniqueNames.push(clean);
+        }
+      });
+
+      const CHUNK_SIZE = 25;
+      batchTranslateAbortRef.current = false;
+      setBatchTranslateState({
+        active: true,
+        label: scopeLabel,
+        done: 0,
+        total: uniqueNames.length
+      });
+
+      const collected = new Map<string, string>();
+      let hitError: string | null = null;
+      let processed = 0;
+
+      try {
+        for (let offset = 0; offset < uniqueNames.length; offset += CHUNK_SIZE) {
+          if (batchTranslateAbortRef.current) break;
+          const chunk = uniqueNames.slice(offset, offset + CHUNK_SIZE);
+          try {
+            const resp = await api.translateStationsBatch(chunk);
+            const map = resp?.translations || {};
+            Object.entries(map).forEach(([orig, eng]) => {
+              const clean = normalizeStationSubName(eng);
+              if (clean) collected.set(orig, clean);
+            });
+            processed += chunk.length;
+            setBatchTranslateState({
+              active: true,
+              label: scopeLabel,
+              done: processed,
+              total: uniqueNames.length
+            });
+          } catch (err: any) {
+            const msg = String(err?.message || '');
+            // 兼容旧版后端尚无批量接口时优雅回退至逐站翻译
+            if (err?.status === 404 || msg.includes('404')) {
+              for (const name of chunk) {
+                if (batchTranslateAbortRef.current) break;
+                try {
+                  const single = await api.translateStation(name);
+                  const clean = normalizeStationSubName(single?.english);
+                  if (clean) collected.set(name, clean);
+                } catch (singleErr: any) {
+                  hitError = singleErr?.message || (language === 'en-US' ? 'Translation failed' : '翻译失败');
+                  break;
+                }
+                processed += 1;
+                setBatchTranslateState({
+                  active: true,
+                  label: scopeLabel,
+                  done: processed,
+                  total: uniqueNames.length
+                });
+              }
+              if (hitError) break;
+            } else {
+              hitError = msg || (language === 'en-US' ? 'Batch translation failed' : '批量翻译失败，请稍后重试');
+              break;
+            }
+          }
+        }
+
+        const pendingIdSet = new Set(pendingStations.map((st) => st.id));
+        let appliedCount = 0;
+        if (collected.size > 0) {
+          pushHistory();
+          setStations((prev) =>
+            prev.map((st) => {
+              if (!pendingIdSet.has(st.id)) return st;
+              if (normalizeStationSubName(st.subName)) return st;
+              const translated = collected.get(st.name.trim());
+              if (!translated) return st;
+              appliedCount += 1;
+              return { ...st, subName: translated };
+            })
+          );
+          if (mapSettings.showStationSubNames === false) {
+            setMapSettings((prev) => normalizeMapSettings({ ...prev, showStationSubNames: true }));
+          }
+        }
+
+        if (batchTranslateAbortRef.current) {
+          message.info(
+            appliedCount > 0
+              ? language === 'en-US'
+                ? `Stopped. Applied ${appliedCount} translated sub-names.`
+                : `已停止批量翻译，已写入前 ${appliedCount} 个站点副站名`
+              : language === 'en-US'
+                ? 'Batch translation cancelled.'
+                : '已取消批量翻译'
+          );
+        } else if (hitError) {
+          if (appliedCount > 0) {
+            message.warning(
+              language === 'en-US'
+                ? `Translated ${appliedCount} stations before error: ${hitError}`
+                : `已写入 ${appliedCount} 个站点副站名，其余因错误中断：${hitError}`
+            );
+          } else {
+            message.error(hitError);
+          }
+        } else if (appliedCount > 0) {
+          message.success(
+            language === 'en-US'
+              ? `Generated bilingual sub-names for ${appliedCount} stations (${scopeLabel}).`
+              : `已为「${scopeLabel}」生成 ${appliedCount} 个双语副站名`
+          );
+        } else {
+          message.warning(language === 'en-US' ? 'No translations were returned.' : '未获取到有效翻译结果，请稍后重试');
+        }
+      } finally {
+        setBatchTranslateState(null);
+      }
+    },
+    [
+      batchTranslateState?.active,
+      isSignedInView,
+      language,
+      lines,
+      mapSettings.showStationSubNames,
+      pushHistory,
+      requestGuestAuth,
+      sections,
+      stations
+    ]
+  );
+
   const desktopDispatchRef = useRef({
     newMap: handleNewMap,
     openLocal: handleOpenLocalProject,
@@ -4592,6 +4792,11 @@ const App: React.FC = () => {
                   setIsMobileSidebarOpen(false);
                   setSignageLineId(lineId);
                 }}
+                onBatchTranslateLine={(lineId) => {
+                  setIsMobileSidebarOpen(false);
+                  void handleBatchTranslateSubNames({ type: 'line', lineId });
+                }}
+                batchTranslating={Boolean(batchTranslateState?.active)}
                 onOpenRoutePlanner={() => {
                   setIsMobileSidebarOpen(false);
                   setViewCmd({ seq: Date.now() + Math.random(), action: { type: 'open_route_planner' } });
@@ -4602,6 +4807,20 @@ const App: React.FC = () => {
 
           <Content className={`metro-content${workspaceMode === 'pro' ? ' is-pro-mode' : ''}`}>
             <div className="metro-canvas-stage">
+              {batchTranslateState?.active ? (
+                <div className="metro-batch-translate-banner" role="status" aria-live="polite">
+                  <TranslationOutlined />
+                  <span>
+                    {language === 'en-US'
+                      ? `AI translating "${batchTranslateState.label}" (${batchTranslateState.done}/${batchTranslateState.total})…`
+                      : `正在 AI 批量翻译「${batchTranslateState.label}」副站名（${batchTranslateState.done}/${batchTranslateState.total}）…`}
+                  </span>
+                  <Button size="small" onClick={handleCancelBatchTranslate}>
+                    {language === 'en-US' ? 'Stop' : '停止'}
+                  </Button>
+                </div>
+              ) : null}
+
               {remoteUpdateNotice && currentMap && remoteUpdateNotice.id === currentMap.id ? (
                 <div
                   className={`metro-remote-sync-banner${dirty ? ' is-dirty' : ''}`}
@@ -4802,6 +5021,7 @@ const App: React.FC = () => {
               sections={sections}
               mapName={mapDisplayName}
               defaultTheme={mapSettings.canvasTheme}
+              defaultShowSubNames={mapSettings.showStationSubNames !== false}
               language={language}
               allowSvgExport={!membership.enforced || membership.limits.allowSignageSvg}
               exportWatermark={membership.enforced && membership.limits.exportWatermark}
@@ -5431,10 +5651,46 @@ const App: React.FC = () => {
                           { value: 'hide', label: language === 'en-US' ? 'Hide' : '仅显主站名' }
                         ]}
                       />
+                      <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        {(() => {
+                          const realTotal = stations.filter((s) => !isJunctionStation(s) && Boolean(s.name?.trim())).length;
+                          const missingCount = stations.filter(
+                            (s) => !isJunctionStation(s) && Boolean(s.name?.trim()) && !normalizeStationSubName(s.subName)
+                          ).length;
+                          return (
+                            <>
+                              <Button
+                                size="small"
+                                icon={<TranslationOutlined />}
+                                loading={Boolean(batchTranslateState?.active)}
+                                disabled={realTotal === 0 || missingCount === 0}
+                                onClick={() => void handleBatchTranslateSubNames({ type: 'all' })}
+                              >
+                                {batchTranslateState?.active
+                                  ? language === 'en-US'
+                                    ? `Translating (${batchTranslateState.done}/${batchTranslateState.total})…`
+                                    : `正在翻译（${batchTranslateState.done}/${batchTranslateState.total}）…`
+                                  : missingCount > 0
+                                    ? language === 'en-US'
+                                      ? `AI translate ${missingCount} missing`
+                                      : `全网 AI 一键补全未译（${missingCount} 站）`
+                                    : language === 'en-US'
+                                      ? 'All stations translated'
+                                      : '全网站点均已标注副站名'}
+                              </Button>
+                              {batchTranslateState?.active ? (
+                                <Button size="small" onClick={handleCancelBatchTranslate}>
+                                  {language === 'en-US' ? 'Stop' : '停止'}
+                                </Button>
+                              ) : null}
+                            </>
+                          );
+                        })()}
+                      </div>
                       <div style={{ marginTop: 6, fontSize: 12, color: 'var(--color-text-muted, #64748b)', lineHeight: 1.5 }}>
                         {language === 'en-US'
-                          ? 'Right-click any station → Station Info to enter English/Japanese sub-names or generate via AI.'
-                          : '右键任意站点 →「站点详情 · 双语与标识」可填写英文/拼音/日文假名，或点击 AI 一键翻译；右键任意区间可单段切换「在建中 / 规划中」虚线。'}
+                          ? 'You can also click the ⋮ menu on any line in the sidebar to batch-translate a single line, or right-click a station to edit manually.'
+                          : '也可在左侧线路卡片「⋮」菜单按单条线路一键 AI 翻译；右键任意站点可手动修改双语，右键任意区间可单段切换「在建中 / 规划中」虚线。'}
                       </div>
                     </section>
 

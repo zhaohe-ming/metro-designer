@@ -25,6 +25,7 @@ interface LineSignageModalProps {
   sections: Section[];
   mapName?: string;
   defaultTheme?: SignageTheme;
+  defaultShowSubNames?: boolean;
   language?: 'zh-CN' | 'en-US';
   allowSvgExport?: boolean;
   exportWatermark?: boolean;
@@ -41,6 +42,7 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
   sections,
   mapName,
   defaultTheme = 'light',
+  defaultShowSubNames = true,
   language = 'zh-CN',
   allowSvgExport = true,
   exportWatermark = false,
@@ -51,6 +53,7 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
   const isEn = language === 'en-US';
   const [layout, setLayout] = useState<SignageLayoutMode>('strip');
   const [theme, setTheme] = useState<SignageTheme>(defaultTheme);
+  const [showSubNames, setShowSubNames] = useState<boolean>(defaultShowSubNames);
   const [exporting, setExporting] = useState<'png' | 'svg' | null>(null);
 
   const activeLine = useMemo(
@@ -61,8 +64,9 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
   useEffect(() => {
     if (open) {
       setTheme(defaultTheme);
+      setShowSubNames(defaultShowSubNames);
     }
-  }, [open, defaultTheme]);
+  }, [open, defaultTheme, defaultShowSubNames]);
 
   // Auto-suggest poster layout for very long lines (>24 stops) when switching line
   const model = useMemo(() => {
@@ -70,15 +74,18 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
     return buildLineSignageModel({ line: activeLine, lines, stations, sections });
   }, [activeLine, lines, stations, sections]);
 
+  const hasSubNamesOnLine = Boolean(model && (model.subNameCount || 0) > 0);
+
   const svgContent = useMemo(() => {
     if (!model) return '';
     return buildLineSignageSvg(model, {
       layout,
       theme,
       mapName,
-      language
+      language,
+      showSubNames
     });
-  }, [model, layout, theme, mapName, language]);
+  }, [model, layout, theme, mapName, language, showSubNames]);
 
   const [previewUrl, setPreviewUrl] = useState<string>('');
   useEffect(() => {
@@ -218,6 +225,18 @@ const LineSignageModal: React.FC<LineSignageModalProps> = ({
               { value: 'dark', label: isEn ? 'Dark screen' : '暗色车厢' }
             ]}
           />
+
+          {hasSubNamesOnLine ? (
+            <ElasticCapsuleTabs<'bilingual' | 'primary'>
+              ariaLabel={isEn ? 'Station sub-names' : '双语副站名'}
+              value={showSubNames ? 'bilingual' : 'primary'}
+              onChange={(next) => setShowSubNames(next === 'bilingual')}
+              options={[
+                { value: 'bilingual', label: isEn ? 'Bilingual' : '双语站名' },
+                { value: 'primary', label: isEn ? 'Primary' : '仅主名' }
+              ]}
+            />
+          ) : null}
         </div>
       </div>
 

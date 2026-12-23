@@ -326,4 +326,49 @@ describe('lineSignage', () => {
     expect(subSvg).toContain('城际 / 市域双轨');
     expect(subSvg).toContain('stroke="#ffffff"');
   });
+
+  test('renders bilingual subNames (respecting showSubNames) and mixed under-construction / planned spans', () => {
+    const stations: Station[] = [
+      { id: 'a', name: '天府广场', subName: 'Tianfu Square', x: 0, y: 0 },
+      { id: 'b', name: '金融城', subName: 'Financial City', x: 120, y: 0 },
+      { id: 'c', name: '科学城南', subName: 'Science City South', x: 240, y: 0 },
+      { id: 'd', name: '未来机场', subName: 'Future Airport', x: 360, y: 0 }
+    ];
+    const line: Line = {
+      id: 'l1',
+      name: '1号线',
+      color: '#1D4ED8',
+      stationIds: ['a', 'b', 'c', 'd'],
+      sectionIds: ['s1', 's2', 's3']
+    };
+    const sections: Section[] = [
+      { id: 's1', lineId: 'l1', startStationId: 'a', endStationId: 'b' },
+      { id: 's2', lineId: 'l1', startStationId: 'b', endStationId: 'c', status: 'under-construction' },
+      { id: 's3', lineId: 'l1', startStationId: 'c', endStationId: 'd', status: 'planned' }
+    ];
+
+    const model = buildLineSignageModel({ line, lines: [line], stations, sections });
+    expect(model.subNameCount).toBe(4);
+    expect(model.hasUnderConstruction).toBe(true);
+    expect(model.hasPlanned).toBe(true);
+    expect(model.trunkEdgeStatuses).toEqual(['solid', 'under-construction', 'planned-dashed']);
+    expect(model.trunk[2].buildStatus).toBe('under-construction');
+    expect(model.trunk[3].buildStatus).toBe('planned');
+
+    const stripWithSub = buildLineSignageSvg(model, { layout: 'strip', theme: 'light', showSubNames: true });
+    expect(stripWithSub).toContain('Tianfu Square');
+    expect(stripWithSub).toContain('Future Airport');
+    expect(stripWithSub).toContain('含在建段');
+    expect(stripWithSub).toContain('含规划段');
+    expect(stripWithSub).toContain('stroke-dasharray="4.6 2.4"');
+    expect(stripWithSub).toContain('stroke-dasharray="3.4 2.6"');
+
+    const stripWithoutSub = buildLineSignageSvg(model, { layout: 'strip', theme: 'dark', showSubNames: false });
+    expect(stripWithoutSub).toContain('天府广场');
+    expect(stripWithoutSub).not.toContain('Tianfu Square');
+
+    const posterSvg = buildLineSignageSvg(model, { layout: 'poster', theme: 'light', showSubNames: true });
+    expect(posterSvg).toContain('Science City South');
+    expect(posterSvg).toContain('含在建段');
+  });
 });

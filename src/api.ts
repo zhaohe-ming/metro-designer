@@ -355,6 +355,13 @@ export const api = {
       body: JSON.stringify({ name: name.trim() })
     }, 'login'),
 
+  translateStationsBatch: (names: string[]) =>
+    request<{ translations: Record<string, string>; translatedCount: number }>('/api/ai/translate-stations', {
+      method: 'POST',
+      headers: getActiveCustomAiHeaders(),
+      body: JSON.stringify({ names })
+    }, 'login'),
+
   // 自然语言编辑（多轮，非流式）：保留给 fallback / 测试。
   aiEdit: (payload: {
     messages: { role: 'user' | 'assistant'; content: string }[];

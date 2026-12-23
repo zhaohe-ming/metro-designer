@@ -118,3 +118,90 @@ test('server normalizeMapSettings preserves light-city features and hideWaypoint
   assert.equal(norm.baseMap.lightCity.features.length, 2);
   assert.equal(norm.baseMap.lightCity.features[0].points[0].x, 10.1);
 });
+
+test('POST /api/ai/translate-stations translates batch JSON cleanly and enforces 40-station cap', async () => {
+  const registerAiRoutes = require('./routes/ai');
+  const handlers = {};
+  const fakeApp = {
+    get: () => {},
+    post: (routePath, ...fns) => {
+      handlers[routePath] = fns[fns.length - 1];
+    }
+  };
+  let consumedCount = 0;
+  const usageMap = new Map();
+  registerAiRoutes(fakeApp, {
+    asyncHandler: (fn) => fn,
+    aiLimiter: (_req, _res, next) => next(),
+    clientKey: () => '127.0.0.1',
+    JWT_SECRET: 'test-secret',
+    ai: {
+      hasKey: () => true,
+      chatCompletion: async () => ({
+        ok: true,
+        data: {
+          choices: [
+            {
+              message: {
+                content: '```json\n{"天府广场": "Tianfu Square", "成都东客站": "Chengdu East Railway Station"}\n```'
+              }
+            }
+          ]
+        }
+      }),
+      chatCompletionStream: async () => ({ ok: false })
+    },
+    aiUsageStore: {
+      getUsed: async (kind, subject) => usageMap.get(`${kind}:${subject}`) || 0,
+      increment: async (kind, subject) => {
+        const key = `${kind}:${subject}`;
+        const next = (usageMap.get(key) || 0) + 1;
+        usageMap.set(key, next);
+        if (subject === 'u1') consumedCount += 1;
+        return next;
+      }
+    }
+  });
+
+  const handler = handlers['/api/ai/translate-stations'];
+  assert.equal(typeof handler, 'function');
+
+  const callRoute = async (body) => {
+    const out = { status: 200, headers: {}, json: null };
+    const req = { userId: 'u1', headers: {}, body };
+    const res = {
+      setHeader: (k, v) => {
+        out.headers[k] = v;
+      },
+      status: (code) => {
+        out.status = code;
+        return res;
+      },
+      json: (payload) => {
+        out.json = payload;
+        return res;
+      }
+    };
+    await handler(req, res);
+    return out;
+  };
+
+  // Rejects empty list
+  const emptyRes = await callRoute({ names: ['   '] });
+  assert.equal(emptyRes.status, 400);
+
+  // Rejects >40 unique names
+  const tooMany = Array.from({ length: 41 }, (_, i) => `站${i + 1}`);
+  const capRes = await callRoute({ names: tooMany });
+  assert.equal(capRes.status, 400);
+
+  // Valid batch strips markdown fences, deduplicates, and consumes 1 quota
+  const okRes = await callRoute({ names: ['天府广场', '成都东客站', '天府广场'] });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.json.translatedCount, 2);
+  assert.deepEqual(okRes.json.translations, {
+    天府广场: 'Tianfu Square',
+    成都东客站: 'Chengdu East Railway Station'
+  });
+  assert.equal(consumedCount, 1);
+});

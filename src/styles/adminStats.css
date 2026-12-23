@@ -195,6 +195,14 @@
   flex-shrink: 0;
 }
 
+.metro-as-legend__swatch.is-dashed {
+  width: 13px;
+  height: 0;
+  border-top: 2px dashed #10b981;
+  border-radius: 0;
+  background: transparent;
+}
+
 .metro-as-chart-wrap {
   width: 100%;
   overflow: hidden;
@@ -204,6 +212,22 @@
   display: block;
   width: 100%;
   height: 152px;
+}
+
+.metro-as-chart-grid {
+  stroke: #e2e8f0;
+}
+
+.metro-as-chart-axis {
+  fill: #94a3b8;
+}
+
+.metro-as-chart-hover-col {
+  fill: rgba(37, 99, 235, 0.06);
+}
+
+.metro-as-chart-dot {
+  fill: #ffffff;
 }
 
 .metro-as-breakdown-grid {
@@ -522,4 +546,197 @@
   .metro-as-kpi__value {
     font-size: 22px;
   }
+}
+
+/* ==================== Dark Interface Theme ==================== */
+:root[data-interface-theme="dark"] .metro-admin-stats-modal .ant-modal-content,
+body[data-interface-theme="dark"] .metro-admin-stats-modal .ant-modal-content {
+  background: #0f172a;
+  border: 1px solid rgba(71, 85, 105, 0.45);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-interface-theme="dark"] .metro-admin-stats-modal .ant-modal-header,
+body[data-interface-theme="dark"] .metro-admin-stats-modal .ant-modal-header {
+  background: transparent;
+}
+
+:root[data-interface-theme="dark"] .metro-as-root,
+body[data-interface-theme="dark"] .metro-as-root {
+  color: #e2e8f0;
+}
+
+:root[data-interface-theme="dark"] .metro-as-toolbar,
+body[data-interface-theme="dark"] .metro-as-toolbar {
+  background: rgba(30, 41, 59, 0.72);
+  border-color: rgba(71, 85, 105, 0.5);
+}
+
+:root[data-interface-theme="dark"] .metro-as-toolbar__meta,
+body[data-interface-theme="dark"] .metro-as-toolbar__meta {
+  color: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-as-alert,
+body[data-interface-theme="dark"] .metro-as-alert {
+  background: rgba(120, 53, 15, 0.28);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi,
+body[data-interface-theme="dark"] .metro-as-kpi,
+:root[data-interface-theme="dark"] .metro-as-card,
+body[data-interface-theme="dark"] .metro-as-card {
+  background: #131f33;
+  border-color: rgba(71, 85, 105, 0.45);
+  box-shadow: 0 4px 16px rgba(2, 6, 23, 0.32);
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi__label,
+body[data-interface-theme="dark"] .metro-as-kpi__label,
+:root[data-interface-theme="dark"] .metro-as-legend,
+body[data-interface-theme="dark"] .metro-as-legend,
+:root[data-interface-theme="dark"] .metro-as-bar-row__meta,
+body[data-interface-theme="dark"] .metro-as-bar-row__meta,
+:root[data-interface-theme="dark"] .metro-as-source-pill,
+body[data-interface-theme="dark"] .metro-as-source-pill {
+  color: #cbd5e1;
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi__value,
+body[data-interface-theme="dark"] .metro-as-kpi__value,
+:root[data-interface-theme="dark"] .metro-as-card__title,
+body[data-interface-theme="dark"] .metro-as-card__title,
+:root[data-interface-theme="dark"] .metro-as-ret-tile__val,
+body[data-interface-theme="dark"] .metro-as-ret-tile__val,
+:root[data-interface-theme="dark"] .metro-as-bar-row__val,
+body[data-interface-theme="dark"] .metro-as-bar-row__val,
+:root[data-interface-theme="dark"] .metro-as-mini-pill strong,
+body[data-interface-theme="dark"] .metro-as-mini-pill strong {
+  color: #f8fafc;
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi__sub,
+body[data-interface-theme="dark"] .metro-as-kpi__sub,
+:root[data-interface-theme="dark"] .metro-as-card__hint,
+body[data-interface-theme="dark"] .metro-as-card__hint,
+:root[data-interface-theme="dark"] .metro-as-ret-tile__label,
+body[data-interface-theme="dark"] .metro-as-ret-tile__label,
+:root[data-interface-theme="dark"] .metro-as-ret-tile__sub,
+body[data-interface-theme="dark"] .metro-as-ret-tile__sub,
+:root[data-interface-theme="dark"] .metro-as-sub-title,
+body[data-interface-theme="dark"] .metro-as-sub-title,
+:root[data-interface-theme="dark"] .metro-as-foot,
+body[data-interface-theme="dark"] .metro-as-foot,
+:root[data-interface-theme="dark"] .metro-as-loading,
+body[data-interface-theme="dark"] .metro-as-loading,
+:root[data-interface-theme="dark"] .metro-as-empty,
+body[data-interface-theme="dark"] .metro-as-empty {
+  color: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi__badge,
+body[data-interface-theme="dark"] .metro-as-kpi__badge {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi__badge.is-green,
+body[data-interface-theme="dark"] .metro-as-kpi__badge.is-green {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+:root[data-interface-theme="dark"] .metro-as-kpi__badge.is-amber,
+body[data-interface-theme="dark"] .metro-as-kpi__badge.is-amber {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+:root[data-interface-theme="dark"] .metro-as-seg-mini,
+body[data-interface-theme="dark"] .metro-as-seg-mini {
+  background: rgba(15, 23, 42, 0.85);
+  border-color: rgba(71, 85, 105, 0.55);
+}
+
+:root[data-interface-theme="dark"] .metro-as-seg-mini button,
+body[data-interface-theme="dark"] .metro-as-seg-mini button {
+  color: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-as-seg-mini button.is-active,
+body[data-interface-theme="dark"] .metro-as-seg-mini button.is-active {
+  background: #1e293b;
+  color: #93c5fd;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-interface-theme="dark"] .metro-as-ret-tile,
+body[data-interface-theme="dark"] .metro-as-ret-tile,
+:root[data-interface-theme="dark"] .metro-as-mini-pill,
+body[data-interface-theme="dark"] .metro-as-mini-pill {
+  background: rgba(30, 41, 59, 0.7);
+  border-color: rgba(71, 85, 105, 0.45);
+  color: #cbd5e1;
+}
+
+:root[data-interface-theme="dark"] .metro-as-tip,
+body[data-interface-theme="dark"] .metro-as-tip {
+  background: rgba(30, 41, 59, 0.55);
+  border-color: rgba(100, 116, 139, 0.45);
+  color: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-as-tip code,
+body[data-interface-theme="dark"] .metro-as-tip code {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+:root[data-interface-theme="dark"] .metro-as-bar-track,
+body[data-interface-theme="dark"] .metro-as-bar-track {
+  background: rgba(51, 65, 85, 0.55);
+}
+
+:root[data-interface-theme="dark"] .metro-as-sub-divider,
+body[data-interface-theme="dark"] .metro-as-sub-divider {
+  background: rgba(51, 65, 85, 0.6);
+}
+
+:root[data-interface-theme="dark"] .metro-as-source-dot,
+body[data-interface-theme="dark"] .metro-as-source-dot {
+  box-shadow: 0 0 0 1px rgba(248, 250, 252, 0.25);
+}
+
+:root[data-interface-theme="dark"] .metro-as-table th,
+body[data-interface-theme="dark"] .metro-as-table th {
+  color: #94a3b8;
+  border-bottom-color: rgba(71, 85, 105, 0.5);
+}
+
+:root[data-interface-theme="dark"] .metro-as-table td,
+body[data-interface-theme="dark"] .metro-as-table td {
+  color: #e2e8f0;
+  border-bottom-color: rgba(51, 65, 85, 0.45);
+}
+
+:root[data-interface-theme="dark"] .metro-as-chart-grid,
+body[data-interface-theme="dark"] .metro-as-chart-grid {
+  stroke: rgba(71, 85, 105, 0.45);
+}
+
+:root[data-interface-theme="dark"] .metro-as-chart-axis,
+body[data-interface-theme="dark"] .metro-as-chart-axis {
+  fill: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-as-chart-hover-col,
+body[data-interface-theme="dark"] .metro-as-chart-hover-col {
+  fill: rgba(96, 165, 250, 0.12);
+}
+
+:root[data-interface-theme="dark"] .metro-as-chart-dot,
+body[data-interface-theme="dark"] .metro-as-chart-dot {
+  fill: #131f33;
 }

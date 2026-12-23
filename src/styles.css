@@ -1209,6 +1209,20 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.metro-station-item__sub-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--metro-text-soft, #64748b);
+  opacity: 0.86;
 }
 
 .metro-station-item__coords {
@@ -8487,6 +8501,34 @@ body[data-interface-theme="dark"] .metro-elastic-tabs__badge,
   color: #1d4ed8;
 }
 
+.metro-canvas-search__label {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.metro-canvas-search__name {
+  flex-shrink: 0;
+}
+
+.metro-canvas-search__sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 450;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-canvas-search__sub,
+.metro-app-shell[data-interface-theme="dark"] .metro-canvas-search__sub {
+  color: #94a3b8;
+}
+
 .metro-canvas-search__meta {
   font-size: 11px;
   color: #64748b;
@@ -11616,6 +11658,120 @@ body[data-interface-theme="dark"] .metro-remote-sync-banner.is-dirty {
   color: #1d4ed8;
 }
 
+.metro-route-planner__badge.is-uc {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.metro-route-planner__badge.is-planned {
+  background: rgba(100, 116, 139, 0.16);
+  color: #475569;
+}
+
+.metro-route-planner__scope {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.metro-route-planner__scope-btn {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.metro-route-planner__scope-btn.is-active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.metro-route-planner__suggestion-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.metro-route-planner__suggestion-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 450;
+}
+
+.metro-route-planner__segment.is-non-operating {
+  border-left-style: dashed;
+}
+
+.metro-route-planner__empty-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.metro-route-planner__cta-btn {
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.metro-route-planner__cta-btn:hover {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(37, 99, 235, 0.55);
+}
+
+.metro-batch-translate-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(10px);
+  color: #1e293b;
+  font-size: 12.5px;
+  font-weight: 600;
+  max-width: calc(100% - 24px);
+}
+
+.metro-app-shell[data-interface-theme="dark"] .metro-batch-translate-banner {
+  background: rgba(15, 23, 42, 0.94);
+  border-color: rgba(96, 165, 250, 0.35);
+  color: #f1f5f9;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
 .metro-route-planner__timeline {
   margin-top: 10px;
   padding-right: 2px;
@@ -11982,6 +12138,55 @@ body[data-interface-theme="dark"] .metro-station-route-btn {
 body[data-interface-theme="dark"] .metro-station-route-btn:hover {
   background: rgba(37, 99, 235, 0.22);
   border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__scope,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__scope,
+body[data-interface-theme="dark"] .metro-route-planner__scope {
+  background: rgba(15, 23, 42, 0.85);
+  border-color: rgba(71, 85, 105, 0.5);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__scope-btn,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__scope-btn,
+body[data-interface-theme="dark"] .metro-route-planner__scope-btn {
+  color: #94a3b8;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__scope-btn.is-active,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__scope-btn.is-active,
+body[data-interface-theme="dark"] .metro-route-planner__scope-btn.is-active {
+  background: #1e293b;
+  color: #93c5fd;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__badge.is-uc,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__badge.is-uc,
+body[data-interface-theme="dark"] .metro-route-planner__badge.is-uc {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__badge.is-planned,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__badge.is-planned,
+body[data-interface-theme="dark"] .metro-route-planner__badge.is-planned {
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__suggestion-sub,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__suggestion-sub,
+body[data-interface-theme="dark"] .metro-route-planner__suggestion-sub {
+  color: #94a3b8;
+}
+
+.metro-canvas-surface.is-canvas-dark .metro-route-planner__cta-btn,
+.metro-app-shell[data-interface-theme="dark"] .metro-route-planner__cta-btn,
+body[data-interface-theme="dark"] .metro-route-planner__cta-btn {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.45);
   color: #93c5fd;
 }
 

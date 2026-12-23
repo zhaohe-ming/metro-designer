@@ -52,6 +52,9 @@ export interface RoutePlannerPanelProps {
   pickTarget: RoutePickTarget;
   planResult: RoutePlanResult | null;
   selectedOptionIndex: number;
+  hasNonOperatingTracks?: boolean;
+  includePlanned?: boolean;
+  onToggleIncludePlanned?: (next: boolean) => void;
   onChangeFromStationId: (id: string | null) => void;
   onChangeToStationId: (id: string | null) => void;
   onSwapStations: () => void;
@@ -89,6 +92,9 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
   pickTarget,
   planResult,
   selectedOptionIndex,
+  hasNonOperatingTracks = false,
+  includePlanned = true,
+  onToggleIncludePlanned,
   onChangeFromStationId,
   onChangeToStationId,
   onSwapStations,
@@ -159,6 +165,7 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
       .filter((st) => {
         const compactName = st.name.toLowerCase().replace(/\s+/g, '');
         if (compactName.includes(query)) return true;
+        if (st.subName && st.subName.toLowerCase().replace(/\s+/g, '').includes(query)) return true;
         const lines = stationToLines.get(st.id) || [];
         return lines.some((l) => l.name.toLowerCase().replace(/\s+/g, '').includes(query));
       })
@@ -350,6 +357,26 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
         </Tooltip>
       </div>
 
+      {/* 在建 / 规划区间过滤切换（仅当线网存在非运营区间时自动显现） */}
+      {hasNonOperatingTracks && onToggleIncludePlanned ? (
+        <div className="metro-route-planner__scope" role="group" aria-label={isEn ? 'Track scope' : '线路范围'}>
+          <button
+            type="button"
+            className={`metro-route-planner__scope-btn${!includePlanned ? ' is-active' : ''}`}
+            onClick={() => onToggleIncludePlanned(false)}
+          >
+            {isEn ? 'Operating only' : '仅查已运营'}
+          </button>
+          <button
+            type="button"
+            className={`metro-route-planner__scope-btn${includePlanned ? ' is-active' : ''}`}
+            onClick={() => onToggleIncludePlanned(true)}
+          >
+            {isEn ? 'Include U/C & planned' : '含在建 / 规划'}
+          </button>
+        </div>
+      ) : null}
+
       {/* 模糊搜站下拉建议列表 */}
       {activeField ? (
         <div className="metro-route-planner__suggestions">
@@ -370,7 +397,12 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
                     commitStation(activeField, st);
                   }}
                 >
-                  <span className="metro-route-planner__suggestion-name">{st.name}</span>
+                  <span className="metro-route-planner__suggestion-label">
+                    <span className="metro-route-planner__suggestion-name">{st.name}</span>
+                    {st.subName ? (
+                      <span className="metro-route-planner__suggestion-sub">{st.subName}</span>
+                    ) : null}
+                  </span>
                   <span className="metro-route-planner__suggestion-dots">
                     {passing.slice(0, 5).map((l) => (
                       <i key={l.id} style={{ backgroundColor: l.color }} title={l.name} />
@@ -417,9 +449,26 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
 
       {!activeField && planResult?.status === 'unreachable' ? (
         <div className="metro-route-planner__empty">
-          {isEn
-            ? 'No connected rail path found between these two stations.'
-            : '两站之间暂未通过线路连通，请检查线路区间或换乘连接'}
+          {planResult.blockedByPlannedOnly && !includePlanned && onToggleIncludePlanned ? (
+            <div className="metro-route-planner__empty-cta">
+              <span>
+                {isEn
+                  ? 'No operating-only path found. A route exists via under-construction or planned sections.'
+                  : '仅已运营线路暂未连通，该起终点需途经在建或规划区间'}
+              </span>
+              <button
+                type="button"
+                className="metro-route-planner__cta-btn"
+                onClick={() => onToggleIncludePlanned(true)}
+              >
+                {isEn ? 'Include U/C & planned tracks' : '包含在建 / 规划重新查询'}
+              </button>
+            </div>
+          ) : isEn ? (
+            'No connected rail path found between these two stations.'
+          ) : (
+            '两站之间暂未通过线路连通，请检查线路区间或换乘连接'
+          )}
         </div>
       ) : null}
 
@@ -463,7 +512,7 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
                     <span>·</span>
                     <span>{formatRouteDistance(opt.totalDistanceMeters, opt.distanceIsApproximate, isEn)}</span>
                   </div>
-                  {opt.usesExpress || opt.usesThroughService ? (
+                  {opt.usesExpress || opt.usesThroughService || opt.hasUnderConstruction || opt.hasPlanned ? (
                     <div className="metro-route-planner__option-badges">
                       {opt.usesExpress ? (
                         <span className="metro-route-planner__badge is-express">
@@ -473,6 +522,16 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
                       {opt.usesThroughService ? (
                         <span className="metro-route-planner__badge is-through">
                           {isEn ? 'Through' : '直通免换乘'}
+                        </span>
+                      ) : null}
+                      {opt.hasUnderConstruction ? (
+                        <span className="metro-route-planner__badge is-uc">
+                          {isEn ? 'Under Const.' : '含在建段'}
+                        </span>
+                      ) : null}
+                      {opt.hasPlanned ? (
+                        <span className="metro-route-planner__badge is-planned">
+                          {isEn ? 'Planned' : '含规划段'}
                         </span>
                       ) : null}
                     </div>
@@ -580,7 +639,12 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
                   </button>
 
                   {/* 乘坐段 */}
-                  <div className="metro-route-planner__segment" style={{ borderLeftColor: leg.lineColor }}>
+                  <div
+                    className={`metro-route-planner__segment${
+                      leg.hasUnderConstruction || leg.hasPlanned ? ' is-non-operating' : ''
+                    }`}
+                    style={{ borderLeftColor: leg.lineColor }}
+                  >
                     <div className="metro-route-planner__segment-head">
                       <span
                         className="metro-route-planner__line-pill"
@@ -601,6 +665,16 @@ const RoutePlannerPanel: React.FC<RoutePlannerPanelProps> = ({
                       {leg.isThroughService ? (
                         <span className="metro-route-planner__badge is-through">
                           {isEn ? 'Through' : '跨线直通'}
+                        </span>
+                      ) : null}
+                      {leg.hasUnderConstruction ? (
+                        <span className="metro-route-planner__badge is-uc">
+                          {isEn ? 'Under Const.' : '在建中'}
+                        </span>
+                      ) : null}
+                      {leg.hasPlanned ? (
+                        <span className="metro-route-planner__badge is-planned">
+                          {isEn ? 'Planned' : '规划中'}
                         </span>
                       ) : null}
                     </div>

@@ -80,7 +80,7 @@ const CanvasHudOverlays: React.FC<CanvasHudOverlaysProps> = ({
             <input
               ref={searchInputRef}
               className="metro-canvas-search__input"
-              placeholder={isEn ? 'Station or line name…' : '输入站名或线路名回车定位…'}
+              placeholder={isEn ? 'Station, sub-name, or line…' : '输入站名 / 副站名 / 线路名回车定位…'}
               value={searchQuery}
               onChange={(e) => onChangeSearchQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -119,8 +119,13 @@ const CanvasHudOverlays: React.FC<CanvasHudOverlaysProps> = ({
                       onSetSearchOpen(false);
                     }}
                   >
-                    <span>{st.name}</span>
-                    <span className="metro-canvas-search__meta">{passingNames || '独立站点'}</span>
+                    <span className="metro-canvas-search__label">
+                      <span className="metro-canvas-search__name">{st.name}</span>
+                      {st.subName ? (
+                        <span className="metro-canvas-search__sub">{st.subName}</span>
+                      ) : null}
+                    </span>
+                    <span className="metro-canvas-search__meta">{passingNames || (isEn ? 'Standalone' : '独立站点')}</span>
                   </button>
                 );
               })

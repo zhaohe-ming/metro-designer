@@ -55,13 +55,13 @@ const INVITE_KIND_LABELS: Record<string, string> = {
 const SOURCE_CHANNEL_META: Record<string, { label: string; color: string }> = {
   bilibili: { label: 'B站', color: '#fb7299' },
   xiaohongshu: { label: '小红书', color: '#ff2442' },
-  douyin: { label: '抖音', color: '#111827' },
+  douyin: { label: '抖音', color: '#0891b2' },
   zhihu: { label: '知乎', color: '#0066ff' },
   wechat: { label: '微信', color: '#07c160' },
   weibo: { label: '微博', color: '#e6162d' },
   qq: { label: 'QQ / 贴吧', color: '#0ea5e9' },
   search: { label: '搜索引擎', color: '#0284c7' },
-  github: { label: 'GitHub', color: '#334155' },
+  github: { label: 'GitHub', color: '#64748b' },
   x_social: { label: '海外社媒', color: '#6366f1' },
   desktop_app: { label: 'Windows 客户端', color: '#2563eb' },
   android_app: { label: 'Android 客户端', color: '#16a34a' },
@@ -163,6 +163,9 @@ interface TrendChartProps {
   lineKey: 'activeUsers' | 'aiOfficial';
   lineLabel: string;
   lineColor: string;
+  secondaryLineKey?: 'returningUsers';
+  secondaryLineLabel?: string;
+  secondaryLineColor?: string;
   extraBarKey?: 'exportPng';
   extraBarLabel?: string;
   extraBarColor?: string;
@@ -178,6 +181,9 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
   lineKey,
   lineLabel,
   lineColor,
+  secondaryLineKey,
+  secondaryLineLabel,
+  secondaryLineColor,
   extraBarKey,
   extraBarLabel,
   extraBarColor
@@ -199,36 +205,48 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
       const b2 = extraBarKey ? Number(pt[extraBarKey] || 0) : 0;
       const rawLn = pt[lineKey];
       const ln = rawLn === null ? 0 : Number(rawLn || 0);
-      m = Math.max(m, b1 + b2, ln);
+      const rawLn2 = secondaryLineKey ? pt[secondaryLineKey] : null;
+      const ln2 = rawLn2 === null || rawLn2 === undefined ? 0 : Number(rawLn2 || 0);
+      m = Math.max(m, b1 + b2, ln, ln2);
     }
     return m;
-  }, [trends, barKey, extraBarKey, lineKey]);
+  }, [trends, barKey, extraBarKey, lineKey, secondaryLineKey]);
 
   const count = Math.max(1, trends.length);
   const step = innerW / count;
   const barW = Math.max(3, Math.min(14, step * 0.56));
   const yOf = (v: number) => padT + innerH - (v / maxVal) * innerH;
 
-  const linePath = useMemo(() => {
-    if (trends.length === 0) return '';
-    const segments: string[] = [];
-    let drawing = false;
-    trends.forEach((pt, i) => {
-      const raw = pt[lineKey];
-      if (raw === null || raw === undefined) {
-        drawing = false;
-        return;
-      }
-      const x = padL + (i + 0.5) * step;
-      const y = yOf(Number(raw || 0));
-      segments.push(`${drawing ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`);
-      drawing = true;
-    });
-    return segments.join(' ');
-  }, [trends, step, lineKey, maxVal]);
+  const buildPath = useCallback(
+    (key: 'activeUsers' | 'aiOfficial' | 'returningUsers') => {
+      if (trends.length === 0) return '';
+      const segments: string[] = [];
+      let drawing = false;
+      trends.forEach((pt, i) => {
+        const raw = pt[key];
+        if (raw === null || raw === undefined) {
+          drawing = false;
+          return;
+        }
+        const x = padL + (i + 0.5) * step;
+        const y = yOf(Number(raw || 0));
+        segments.push(`${drawing ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`);
+        drawing = true;
+      });
+      return segments.join(' ');
+    },
+    [trends, step, maxVal]
+  );
+
+  const linePath = useMemo(() => buildPath(lineKey), [buildPath, lineKey]);
+  const secondaryLinePath = useMemo(
+    () => (secondaryLineKey ? buildPath(secondaryLineKey) : ''),
+    [buildPath, secondaryLineKey]
+  );
 
   const activePt = hoverIdx !== null && trends[hoverIdx] ? trends[hoverIdx] : trends[trends.length - 1];
   const activeLineVal = activePt ? activePt[lineKey] : null;
+  const activeSecondaryVal = activePt && secondaryLineKey ? activePt[secondaryLineKey] : undefined;
   const labelIndices =
     trends.length <= 7
       ? trends.map((_, i) => i)
@@ -244,6 +262,11 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
             {extraBarKey && extraBarLabel ? ` · ${extraBarLabel} ${activePt[extraBarKey]}` : ''}
             {' · '}
             {lineLabel} {activeLineVal === null ? '暂无历史数据' : activeLineVal}
+            {secondaryLineKey && secondaryLineLabel && activeLineVal !== null
+              ? `（${secondaryLineLabel} ${
+                  activeSecondaryVal === null || activeSecondaryVal === undefined ? '—' : activeSecondaryVal
+                }）`
+              : ''}
           </span>
         ) : null}
       </div>
@@ -263,6 +286,15 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
           <i className="metro-as-legend__swatch" style={{ background: lineColor, borderRadius: 999 }} />
           {lineLabel}
         </span>
+        {secondaryLineKey && secondaryLineLabel && secondaryLineColor ? (
+          <span className="metro-as-legend__item">
+            <i
+              className="metro-as-legend__swatch is-dashed"
+              style={{ borderColor: secondaryLineColor }}
+            />
+            {secondaryLineLabel}
+          </span>
+        ) : null}
       </div>
 
       <div className="metro-as-chart-wrap" onMouseLeave={() => setHoverIdx(null)}>
@@ -273,15 +305,15 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
             return (
               <g key={ratio}>
                 <line
+                  className="metro-as-chart-grid"
                   x1={padL}
                   x2={width - padR}
                   y1={y}
                   y2={y}
-                  stroke="#e2e8f0"
                   strokeDasharray={ratio === 0 ? undefined : '3 3'}
                   strokeWidth={1}
                 />
-                <text x={padL - 5} y={y + 3.5} textAnchor="end" fontSize="9.5" fill="#94a3b8">
+                <text className="metro-as-chart-axis" x={padL - 5} y={y + 3.5} textAnchor="end" fontSize="9.5">
                   {val}
                 </text>
               </g>
@@ -305,11 +337,12 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
                 style={{ cursor: 'pointer' }}
               >
                 <rect
+                  className={isHover ? 'metro-as-chart-hover-col' : undefined}
                   x={padL + i * step}
                   y={padT}
                   width={step}
                   height={innerH}
-                  fill={isHover ? 'rgba(37, 99, 235, 0.06)' : 'transparent'}
+                  fill={isHover ? undefined : 'transparent'}
                 />
                 {h2 > 0 && extraBarColor ? (
                   <rect
@@ -337,16 +370,44 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
             );
           })}
 
+          {secondaryLinePath && secondaryLineColor ? (
+            <path
+              d={secondaryLinePath}
+              fill="none"
+              stroke={secondaryLineColor}
+              strokeWidth={1.8}
+              strokeDasharray="4 2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ) : null}
+
           {linePath ? (
             <path d={linePath} fill="none" stroke={lineColor} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
           ) : null}
 
+          {hoverIdx !== null &&
+          secondaryLineKey &&
+          secondaryLineColor &&
+          trends[hoverIdx] &&
+          trends[hoverIdx][secondaryLineKey] !== null &&
+          trends[hoverIdx][secondaryLineKey] !== undefined ? (
+            <circle
+              className="metro-as-chart-dot"
+              cx={padL + (hoverIdx + 0.5) * step}
+              cy={yOf(Number(trends[hoverIdx][secondaryLineKey] || 0))}
+              r={3}
+              stroke={secondaryLineColor}
+              strokeWidth={1.8}
+            />
+          ) : null}
+
           {hoverIdx !== null && trends[hoverIdx] && trends[hoverIdx][lineKey] !== null ? (
             <circle
+              className="metro-as-chart-dot"
               cx={padL + (hoverIdx + 0.5) * step}
               cy={yOf(Number(trends[hoverIdx][lineKey] || 0))}
               r={3.5}
-              fill="#ffffff"
               stroke={lineColor}
               strokeWidth={2}
             />
@@ -357,7 +418,7 @@ const MiniTrendChart: React.FC<TrendChartProps> = ({
             if (!pt) return null;
             const cx = padL + (idx + 0.5) * step;
             return (
-              <text key={pt.date} x={cx} y={height - 5} textAnchor="middle" fontSize="9.5" fill="#94a3b8">
+              <text className="metro-as-chart-axis" key={pt.date} x={cx} y={height - 5} textAnchor="middle" fontSize="9.5">
                 {pt.date.slice(5)}
               </text>
             );
@@ -666,6 +727,9 @@ const AdminStatsModal: React.FC<AdminStatsModalProps> = ({
                 lineKey="activeUsers"
                 lineLabel="日活人数"
                 lineColor="#f97316"
+                secondaryLineKey="returningUsers"
+                secondaryLineLabel="老客回访"
+                secondaryLineColor="#10b981"
               />
               <MiniTrendChart
                 title={`导出产出与官方 AI 趋势（近 ${data.rangeDays} 天）`}

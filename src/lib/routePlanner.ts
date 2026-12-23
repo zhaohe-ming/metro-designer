@@ -2,6 +2,7 @@
 // 架构原则：只读引用核心三元组（Line / Station / Section）与可选 ProOpsDocument，绝不修改核心数据。
 
 import { isJunctionStation, Line, LineStrokeStyle, MapSettings, Section, Station } from '../types';
+import { resolveSectionTrackStyle } from './lineTrackStyle';
 import { getSectionDistanceTable, measureSectionDistance, MeasuredSectionDistance } from '../pro-ops/distance';
 import {
   DEFAULT_PRO_SCALE_CONFIG,
@@ -39,6 +40,10 @@ export interface RouteLeg {
   isExpress?: boolean;
   isThroughService?: boolean;
   skippedStopCount?: number;
+  /** 本段是否途经在建中区间 */
+  hasUnderConstruction?: boolean;
+  /** 本段是否途经规划中区间或规划虚线线路 */
+  hasPlanned?: boolean;
 }
 
 export interface RouteOutOfStationTransfer {
@@ -68,6 +73,10 @@ export interface RouteOption {
   transferLinkIdSet?: Set<string>;
   usesExpress: boolean;
   usesThroughService: boolean;
+  /** 路线是否途经在建中区间 */
+  hasUnderConstruction?: boolean;
+  /** 路线是否途经规划中区间/线路 */
+  hasPlanned?: boolean;
   /** 里程是否仅基于纯画布像素比例尺估算 */
   distanceIsApproximate: boolean;
 }
@@ -77,6 +86,8 @@ export interface RoutePlanResult {
   fromStationId: string;
   toStationId: string;
   options: RouteOption[];
+  /** 当排除在建/规划区间导致无法连通，但开启含在建/规划后可连通时为 true */
+  blockedByPlannedOnly?: boolean;
 }
 
 export interface RoutePlanInput {
@@ -87,6 +98,41 @@ export interface RoutePlanInput {
   proOps?: ProOpsDocument | null;
   fromStationId: string;
   toStationId: string;
+  /** 是否允许途经「在建中 / 规划中」区间或规划虚线线路（默认 true 保持向后兼容） */
+  includePlanned?: boolean;
+}
+
+export type RouteSectionBuildStatus = 'operating' | 'under-construction' | 'planned';
+
+export function resolveRouteSectionBuildStatus(
+  line: Line | undefined,
+  sec: Section
+): RouteSectionBuildStatus {
+  const effective = resolveSectionTrackStyle(line?.lineStyle, sec.status);
+  if (effective === 'under-construction') return 'under-construction';
+  if (effective === 'planned-dashed') return 'planned';
+  return 'operating';
+}
+
+export function inspectNetworkTrackBuildStates(
+  lines: readonly Line[],
+  sections: readonly Section[]
+): { hasOperating: boolean; hasUnderConstruction: boolean; hasPlanned: boolean } {
+  const lineById = new Map<string, Line>();
+  for (let i = 0; i < lines.length; i += 1) lineById.set(lines[i].id, lines[i]);
+  let hasOperating = false;
+  let hasUnderConstruction = false;
+  let hasPlanned = false;
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    const line = lineById.get(sec.lineId);
+    if (!line) continue;
+    const status = resolveRouteSectionBuildStatus(line, sec);
+    if (status === 'under-construction') hasUnderConstruction = true;
+    else if (status === 'planned') hasPlanned = true;
+    else hasOperating = true;
+  }
+  return { hasOperating, hasUnderConstruction, hasPlanned };
 }
 
 interface LinePerfProfile {
@@ -171,6 +217,8 @@ interface GraphEdge {
   isExpress?: boolean;
   isThroughService?: boolean;
   skippedStopCount?: number;
+  hasUnderConstruction?: boolean;
+  hasPlanned?: boolean;
   /** 站外换乘虚线边载荷 */
   transferLinkId?: string;
   transferLabel?: string;
@@ -334,6 +382,7 @@ function resolveDirectionLabel(
 
 export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
   const { lines, stations, sections, mapSettings, proOps, fromStationId, toStationId } = input;
+  const includePlanned = input.includePlanned !== false;
   const stationById = new Map<string, Station>();
   stations.forEach((s) => stationById.set(s.id, s));
 
@@ -434,6 +483,11 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     const endSt = stationById.get(sec.endStationId);
     if (!line || !startSt || !endSt) return;
 
+    const buildStatus = resolveRouteSectionBuildStatus(line, sec);
+    if (!includePlanned && buildStatus !== 'operating') return;
+    const isUnderConst = buildStatus === 'under-construction';
+    const isPlanned = buildStatus === 'planned';
+
     const measured = distanceTable.get(sec.id) || { meters: 1100, source: 'canvas_scale' as const };
     const perf = linePerf.get(line.id)!;
     // 对纯示意估算区间限制合理范围，避免极端拉伸造成异常耗时
@@ -463,7 +517,9 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       allNodeIds: [sec.startStationId, sec.endStationId],
       fromStationId: sec.startStationId,
       toStationId: sec.endStationId,
-      isJunctionArrival: endIsJunction
+      isJunctionArrival: endIsJunction,
+      ...(isUnderConst ? { hasUnderConstruction: true } : {}),
+      ...(isPlanned ? { hasPlanned: true } : {})
     });
 
     addEdge(bState, {
@@ -478,7 +534,9 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       allNodeIds: [sec.endStationId, sec.startStationId],
       fromStationId: sec.endStationId,
       toStationId: sec.startStationId,
-      isJunctionArrival: startIsJunction
+      isJunctionArrival: startIsJunction,
+      ...(isUnderConst ? { hasUnderConstruction: true } : {}),
+      ...(isPlanned ? { hasPlanned: true } : {})
     });
   });
 
@@ -518,6 +576,8 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     let accMeters = 0;
     let accRunSec = 0;
     let accSkipped = 0;
+    let accHasUnderConst = false;
+    let accHasPlanned = false;
 
     const boundStops = new Set<string>();
     const bindPatternStop = (stationId: string) => {
@@ -562,7 +622,22 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
           currentBoardStop = null;
           continue;
         }
+        const buildStatus = resolveRouteSectionBuildStatus(line, sec);
+        if (!includePlanned && buildStatus !== 'operating') {
+          currentBoardStop = null;
+          accSectionIds = [];
+          accNodeIds = [];
+          accLineIds = [];
+          accMeters = 0;
+          accRunSec = 0;
+          accSkipped = 0;
+          accHasUnderConst = false;
+          accHasPlanned = false;
+          continue;
+        }
         if (currentBoardStop) {
+          if (buildStatus === 'under-construction') accHasUnderConst = true;
+          else if (buildStatus === 'planned') accHasPlanned = true;
           const measured = distanceTable.get(sec.id) || { meters: 1100, source: 'canvas_scale' as const };
           const perf = linePerf.get(line.id)!;
           const effectiveMeters =
@@ -614,7 +689,9 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
             servicePatternCode: pattern.code,
             isExpress: accSkipped > 0 || isFast,
             isThroughService: accLineIds.length > 1 || isThrough,
-            skippedStopCount: accSkipped
+            skippedStopCount: accSkipped,
+            ...(accHasUnderConst ? { hasUnderConstruction: true } : {}),
+            ...(accHasPlanned ? { hasPlanned: true } : {})
           });
         }
         currentBoardStop = step.toStationId;
@@ -624,6 +701,8 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
         accMeters = 0;
         accRunSec = 0;
         accSkipped = 0;
+        accHasUnderConst = false;
+        accHasPlanned = false;
       } else if (endIsReal && currentBoardStop) {
         accSkipped += 1;
       }
@@ -711,10 +790,13 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
           // 站外换乘虚线：在常规换乘之外叠加出站步行代价（若起终点直接步行则轻微加罚避免无意义绕行）
           stepCost = edge.realSec * w.timeWeight + edge.meters * w.distanceWeight + 120;
         } else {
+          // 含在建/规划查询时对未开通路段施加轻微排序偏置（不影响真实耗时），确保同条件下优先走已开通线路
+          const buildBias = edge.hasPlanned ? 65 : edge.hasUnderConstruction ? 35 : 0;
           stepCost =
             edge.realSec * w.timeWeight +
             edge.meters * w.distanceWeight +
-            (edge.isJunctionArrival ? 0 : w.stopPenaltySec);
+            (edge.isJunctionArrival ? 0 : w.stopPenaltySec) +
+            buildBias;
         }
 
         const nextCost = curCost + stepCost;
@@ -834,6 +916,8 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       leg.durationSec += edge.realSec;
       if (edge.isExpress) leg.isExpress = true;
       if (edge.isThroughService) leg.isThroughService = true;
+      if (edge.hasUnderConstruction) leg.hasUnderConstruction = true;
+      if (edge.hasPlanned) leg.hasPlanned = true;
       if (edge.skippedStopCount) {
         leg.skippedStopCount = (leg.skippedStopCount || 0) + edge.skippedStopCount;
       }
@@ -868,6 +952,8 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
     const transferLinkIdSet = new Set<string>();
     let usesExpress = false;
     let usesThroughService = false;
+    let hasUnderConstruction = false;
+    let hasPlanned = false;
 
     legs.forEach((leg, idx) => {
       totalDurationSec += leg.durationSec;
@@ -875,6 +961,8 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       totalStops += leg.stopCount;
       if (leg.isExpress) usesExpress = true;
       if (leg.isThroughService) usesThroughService = true;
+      if (leg.hasUnderConstruction) hasUnderConstruction = true;
+      if (leg.hasPlanned) hasPlanned = true;
       leg.sectionIds.forEach((sid) => sectionIdSet.add(sid));
       leg.allNodeIds.forEach((nid) => stationIdSet.add(nid));
       leg.stopStationIds.forEach((nid) => stationIdSet.add(nid));
@@ -912,13 +1000,62 @@ export function planTransitRoutes(input: RoutePlanInput): RoutePlanResult {
       ...(transferLinkIdSet.size > 0 ? { transferLinkIdSet } : {}),
       usesExpress,
       usesThroughService,
+      ...(hasUnderConstruction ? { hasUnderConstruction: true } : {}),
+      ...(hasPlanned ? { hasPlanned: true } : {}),
       distanceIsApproximate: anyApprox
     };
   };
 
   const rawFastest = runSearch('fastest');
   if (!rawFastest) {
-    return { status: 'unreachable', fromStationId, toStationId, options: [] };
+    let blockedByPlannedOnly = false;
+    if (!includePlanned) {
+      // 检查若包含在建/规划区间是否可连通，以便界面给出“一键切换含在建规划”引导
+      const fullAdj = new Map<string, string[]>();
+      const linkUndirected = (a: string, b: string) => {
+        const la = fullAdj.get(a);
+        if (la) la.push(b);
+        else fullAdj.set(a, [b]);
+        const lb = fullAdj.get(b);
+        if (lb) lb.push(a);
+        else fullAdj.set(b, [a]);
+      };
+      sections.forEach((sec) => {
+        if (!lineById.has(sec.lineId)) return;
+        if (!stationById.has(sec.startStationId) || !stationById.has(sec.endStationId)) return;
+        linkUndirected(sec.startStationId, sec.endStationId);
+      });
+      transferLinks.forEach((link) => {
+        if (stationById.has(link.fromStationId) && stationById.has(link.toStationId)) {
+          linkUndirected(link.fromStationId, link.toStationId);
+        }
+      });
+      const seenReach = new Set<string>([fromStationId]);
+      const queue = [fromStationId];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        if (curr === toStationId) {
+          blockedByPlannedOnly = true;
+          break;
+        }
+        const nbs = fullAdj.get(curr);
+        if (!nbs) continue;
+        for (let i = 0; i < nbs.length; i += 1) {
+          const nxt = nbs[i];
+          if (!seenReach.has(nxt)) {
+            seenReach.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+    }
+    return {
+      status: 'unreachable',
+      fromStationId,
+      toStationId,
+      options: [],
+      ...(blockedByPlannedOnly ? { blockedByPlannedOnly: true } : {})
+    };
   }
 
   const rawFewest = runSearch('fewest_transfers');

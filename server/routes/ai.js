@@ -282,6 +282,141 @@ module.exports = function registerAiRoutes(app, ctx) {
     res.json({ name, english });
   }));
 
+  // 批量站名中 → 英 翻译：单次 JSON chat 调用最多处理 40 个站名，消耗 1 次翻译额度。
+  app.post('/api/ai/translate-stations', authOrCustomKey, aiLimiter, asyncHandler(async (req, res) => {
+    const rawNames = Array.isArray(req.body?.names) ? req.body.names : null;
+    if (!rawNames) return res.status(400).json({ message: '请提供要翻译的站名列表' });
+    const uniqueNames = [];
+    const seen = new Set();
+    for (const item of rawNames) {
+      const cleaned = String(item || '').trim().replace(/\s+/g, ' ');
+      if (!cleaned) continue;
+      if (cleaned.length > 64) {
+        return res.status(400).json({ message: `站名过长：${cleaned.slice(0, 16)}…` });
+      }
+      if (!seen.has(cleaned)) {
+        seen.add(cleaned);
+        uniqueNames.push(cleaned);
+      }
+    }
+    if (uniqueNames.length === 0) {
+      return res.status(400).json({ message: '请至少提供一个有效站名' });
+    }
+    if (uniqueNames.length > 40) {
+      return res.status(400).json({ message: '单次批量翻译最多支持 40 个站点，请分批请求' });
+    }
+
+    const customConfig = readCustomAiHeaders(req);
+    const ipKey = `ip:${clientKey(req)}`;
+    const quotaKey = req.userId || ipKey;
+
+    if (!customConfig) {
+      if (!ai.hasKey()) {
+        return res.status(503).json({
+          code: 'AI_KEY_REQUIRED',
+          message: '平台暂未配置官方 AI 密钥，请在 AI 助手「API 设置」中填入自有 API Key'
+        });
+      }
+      const policy = await resolveUserAiPolicy(req.userId);
+      const q = await getAiQuotaRemaining('translate', quotaKey, policy.translate);
+      res.setHeader('X-AI-Quota-Limit', String(q.limit));
+      res.setHeader('X-AI-Quota-Remaining', String(q.remaining));
+      if (q.remaining <= 0) {
+        return res.status(429).json({
+          code: 'AI_QUOTA_EXCEEDED',
+          message: `今日官方站名翻译额度（${q.limit} 次）已用完。在 AI 助手「API 设置」填写自有 API Key 可继续调用；费用与额度由所选服务商决定，本站请求频率限制仍适用`
+        });
+      }
+      const ipCheck = await checkIpDailyCap('translate', ipKey, policy.isAdmin);
+      if (!ipCheck.ok) {
+        return res.status(429).json({ code: 'AI_IP_QUOTA_EXCEEDED', message: ipCheck.message });
+      }
+    }
+
+    const result = await ai.chatCompletion({
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是一个专业的轨道交通站名翻译。\n' +
+            '任务：将输入 JSON 数组中的每个中文轨道交通站名翻译为标准的英文 / 拼音副站名（用于地铁线路图与导视图）。\n' +
+            '规则：\n' +
+            '1. 地名用拼音首字母大写（如 "天府广场" → "Tianfu Square"，"北京西站" → "Beijing West Railway Station"）。\n' +
+            '2. 含机场、火车站、公园、广场、医院、大学、体育中心等通用词用常见英文意译 + 拼音地名。\n' +
+            '3. 如果输入已经是英文或日文站名，请输出其常用英文拼写/罗马音。\n' +
+            '4. 只输出一个合法 JSON 对象，键必须与输入站名完全一致，值为 60 字符以内的单行字符串；严禁输出 Markdown 代码块或任何额外解释。'
+        },
+        { role: 'user', content: JSON.stringify(uniqueNames) }
+      ],
+      temperature: 0.2,
+      maxTokens: Math.min(2048, Math.max(256, uniqueNames.length * 48)),
+      customConfig
+    });
+
+    if (!result.ok) {
+      const status = result.reason?.startsWith('invalid_') || result.reason?.includes('base_url') ? 400 : 502;
+      return res.status(status).json({ message: result.message || `批量翻译失败（${result.reason}），请稍后重试` });
+    }
+
+    const rawText = String(result.data?.choices?.[0]?.message?.content || '').trim();
+    const cleanedJson = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cleanedJson);
+    } catch {
+      const start = cleanedJson.indexOf('{');
+      const end = cleanedJson.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try {
+          parsed = JSON.parse(cleanedJson.slice(start, end + 1));
+        } catch {
+          parsed = null;
+        }
+      }
+    }
+
+    const sourceObj =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed.translations && typeof parsed.translations === 'object' && !Array.isArray(parsed.translations)
+            ? parsed.translations
+            : parsed)
+        : null;
+
+    if (!sourceObj) {
+      return res.status(502).json({ message: '批量翻译结果解析失败，请重试' });
+    }
+
+    const translations = {};
+    for (const origName of uniqueNames) {
+      const candidate = sourceObj[origName];
+      if (typeof candidate !== 'string') continue;
+      const clean = candidate
+        .split('\n')[0]
+        .replace(/^["'""]+|["'""]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+      if (clean) translations[origName] = clean;
+    }
+
+    const translatedCount = Object.keys(translations).length;
+    if (translatedCount === 0) {
+      return res.status(502).json({ message: '批量翻译未返回有效结果，请重试' });
+    }
+
+    if (!customConfig) {
+      await consumeAiQuota('translate', quotaKey, ipKey);
+    } else if (analytics) {
+      analytics.recordEvent('ai_byok_use', 'translate').catch(() => {});
+    }
+
+    res.json({ translations, translatedCount });
+  }));
+
   // ── AI Phase B: 自然语言编辑 ─────────────────────────────────────────────
   // 思路：用户用中文描述意图 → DeepSeek tool calling 把它拆成一组结构化操作
   // → 后端做必要校验（id 存在、颜色合法、长度限制）→ 前端直接 apply（用现有 mutation 路径，

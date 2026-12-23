@@ -1,6 +1,20 @@
-import { isJunctionStation, Line, normalizeStationBadges, Section, Station, StationBadgeKind } from '../types';
+import {
+  isJunctionStation,
+  Line,
+  normalizeStationBadges,
+  normalizeStationSubName,
+  Section,
+  Station,
+  StationBadgeKind
+} from '../types';
 import { deriveLineTopology } from './graphOps';
-import { buildTrackStyleSvgPaths, LINE_STROKE_STYLE_MAP } from './lineTrackStyle';
+import {
+  buildTrackStyleSvgPaths,
+  computePendingStationStatusMap,
+  LINE_STROKE_STYLE_MAP,
+  resolveSectionTrackStyle,
+  TrackRenderStyle
+} from './lineTrackStyle';
 import { buildStationBadgesSvg } from './stationBadges';
 
 export type SignageLayoutMode = 'strip' | 'poster';
@@ -16,8 +30,10 @@ export interface SignageTransferBadge {
 export interface SignageStop {
   stationId: string;
   name: string;
+  subName?: string;
   seq: number;
   isTerminal: boolean;
+  buildStatus?: 'under-construction' | 'planned';
   transfers: SignageTransferBadge[];
   badges: StationBadgeKind[];
 }
@@ -25,7 +41,9 @@ export interface SignageStop {
 export interface SignageBranch {
   anchorStationId: string;
   anchorStationName: string;
+  anchorSubName?: string;
   stops: SignageStop[];
+  edgeStatuses?: TrackRenderStyle[];
 }
 
 export interface LineSignageModel {
@@ -33,9 +51,13 @@ export interface LineSignageModel {
   isLoop: boolean;
   hasBranch: boolean;
   trunk: SignageStop[];
+  trunkEdgeStatuses?: TrackRenderStyle[];
   branches: SignageBranch[];
   totalStations: number;
   transferStationCount: number;
+  subNameCount?: number;
+  hasUnderConstruction?: boolean;
+  hasPlanned?: boolean;
 }
 
 export interface BuildLineSignageSvgOptions {
@@ -43,6 +65,7 @@ export interface BuildLineSignageSvgOptions {
   theme?: SignageTheme;
   mapName?: string;
   language?: 'zh-CN' | 'en-US';
+  showSubNames?: boolean;
 }
 
 const escapeXml = (value: string): string =>
@@ -128,9 +151,19 @@ export function buildLineSignageModel(params: {
 
   // Derive ordered topology including junctions first, then separate trunk & branches
   const topo = deriveLineTopology(line, lineSections, allStationIds);
+  const pendingStatusMap = computePendingStationStatusMap(stations, sections, lines);
 
   // Build adjacency for branch detection (collapsing invisible junction nodes into direct edges)
   const rawAdj = new Map<string, string[]>();
+  const rawEdgeStyleMap = new Map<string, TrackRenderStyle>();
+  const rawEdgeKey = (a: string, b: string) => (a < b ? `${a}::${b}` : `${b}::${a}`);
+  const mergeTrackStyle = (cur: TrackRenderStyle | undefined, next: TrackRenderStyle): TrackRenderStyle => {
+    if (!cur) return next;
+    // 同一区段跨分岔点拼接时：优先保留规划/在建提示，若某段已是规划态则以规划为准
+    if (cur === 'planned-dashed' || next === 'planned-dashed') return 'planned-dashed';
+    if (cur === 'under-construction' || next === 'under-construction') return 'under-construction';
+    return cur;
+  };
   const addRaw = (u: string, v: string) => {
     let list = rawAdj.get(u);
     if (!list) {
@@ -144,12 +177,39 @@ export function buildLineSignageModel(params: {
     if (!allStationIds.has(sec.startStationId) || !allStationIds.has(sec.endStationId)) return;
     addRaw(sec.startStationId, sec.endStationId);
     addRaw(sec.endStationId, sec.startStationId);
+    const key = rawEdgeKey(sec.startStationId, sec.endStationId);
+    const style = resolveSectionTrackStyle(line.lineStyle, sec.status);
+    rawEdgeStyleMap.set(key, mergeTrackStyle(rawEdgeStyleMap.get(key), style));
   });
 
   // Contract junction nodes so branch walks operate strictly on real stations
   const isReal = (id: string) => {
     const st = stationById.get(id);
     return Boolean(st && !isJunctionStation(st));
+  };
+
+  // Resolve effective track style between two adjacent real stops (bridging any intermediate junction nodes)
+  const defaultLineStyle: TrackRenderStyle = line.lineStyle || 'solid';
+  const resolveRealHopStyle = (u: string, v: string): TrackRenderStyle => {
+    const direct = rawEdgeStyleMap.get(rawEdgeKey(u, v));
+    if (direct) return direct;
+    const visited = new Set<string>([u]);
+    const queue: Array<{ node: string; style?: TrackRenderStyle }> = [{ node: u, style: undefined }];
+    while (queue.length > 0) {
+      const { node, style } = queue.shift()!;
+      const neighbors = rawAdj.get(node) || [];
+      for (let i = 0; i < neighbors.length; i += 1) {
+        const nxt = neighbors[i];
+        const edgeStyle = rawEdgeStyleMap.get(rawEdgeKey(node, nxt)) || defaultLineStyle;
+        const combined = mergeTrackStyle(style, edgeStyle);
+        if (nxt === v) return combined;
+        if (!visited.has(nxt) && !isReal(nxt)) {
+          visited.add(nxt);
+          queue.push({ node: nxt, style: combined });
+        }
+      }
+    }
+    return defaultLineStyle;
   };
 
   const realAdj = new Map<string, string[]>();
@@ -276,11 +336,15 @@ export function buildLineSignageModel(params: {
   const toStop = (sid: string, isTerminal: boolean): SignageStop => {
     seqCounter += 1;
     const st = stationById.get(sid);
+    const cleanSub = normalizeStationSubName(st?.subName);
+    const buildStatus = pendingStatusMap.get(sid);
     return {
       stationId: sid,
       name: st?.name || sid,
+      ...(cleanSub ? { subName: cleanSub } : {}),
       seq: seqCounter,
       isTerminal,
+      ...(buildStatus ? { buildStatus } : {}),
       transfers: transfersByStation.get(sid) || [],
       badges: normalizeStationBadges(st?.badges)
     };
@@ -290,23 +354,62 @@ export function buildLineSignageModel(params: {
     toStop(sid, !topo.isLoop && (idx === 0 || idx === trunkIds.length - 1))
   );
 
-  const branches: SignageBranch[] = rawBranches.map((br) => ({
-    anchorStationId: br.anchorId,
-    anchorStationName: stationById.get(br.anchorId)?.name || br.anchorId,
-    stops: br.stopIds.map((sid, idx) => toStop(sid, idx === br.stopIds.length - 1))
-  }));
+  const trunkEdgeStatuses: TrackRenderStyle[] = [];
+  for (let i = 0; i < trunk.length - 1; i += 1) {
+    trunkEdgeStatuses.push(resolveRealHopStyle(trunk[i].stationId, trunk[i + 1].stationId));
+  }
+  if (topo.isLoop && trunk.length >= 2) {
+    trunkEdgeStatuses.push(
+      resolveRealHopStyle(trunk[trunk.length - 1].stationId, trunk[0].stationId)
+    );
+  }
+
+  const branches: SignageBranch[] = rawBranches.map((br) => {
+    const anchorSt = stationById.get(br.anchorId);
+    const anchorSub = normalizeStationSubName(anchorSt?.subName);
+    const stops = br.stopIds.map((sid, idx) => toStop(sid, idx === br.stopIds.length - 1));
+    const edgeStatuses: TrackRenderStyle[] = [];
+    if (stops.length > 0) {
+      edgeStatuses.push(resolveRealHopStyle(br.anchorId, stops[0].stationId));
+      for (let i = 0; i < stops.length - 1; i += 1) {
+        edgeStatuses.push(resolveRealHopStyle(stops[i].stationId, stops[i + 1].stationId));
+      }
+    }
+    return {
+      anchorStationId: br.anchorId,
+      anchorStationName: anchorSt?.name || br.anchorId,
+      ...(anchorSub ? { anchorSubName: anchorSub } : {}),
+      stops,
+      edgeStatuses
+    };
+  });
 
   const allStops = [...trunk, ...branches.flatMap((b) => b.stops)];
   const transferStationCount = allStops.filter((s) => s.transfers.length > 0).length;
+  const subNameCount = allStops.filter((s) => Boolean(s.subName)).length;
+  const allEdgeStyles = [
+    ...trunkEdgeStatuses,
+    ...branches.flatMap((b) => b.edgeStatuses || [])
+  ];
+  const hasUnderConstruction =
+    allEdgeStyles.includes('under-construction') ||
+    allStops.some((s) => s.buildStatus === 'under-construction');
+  const hasPlanned =
+    allEdgeStyles.includes('planned-dashed') ||
+    allStops.some((s) => s.buildStatus === 'planned');
 
   return {
     line,
     isLoop: topo.isLoop,
     hasBranch: branches.length > 0,
     trunk,
+    trunkEdgeStatuses,
     branches,
     totalStations: allStops.length,
-    transferStationCount
+    transferStationCount,
+    subNameCount,
+    hasUnderConstruction,
+    hasPlanned
   };
 }
 
@@ -643,6 +746,8 @@ function renderStopNodeSvg(params: {
   bg: string;
   ringInk: string;
   textMain: string;
+  textSub?: string;
+  showSubNames?: boolean;
   nameFontSize: number;
   nameAngleDeg: number;
   nameOffsetY: number;
@@ -657,6 +762,8 @@ function renderStopNodeSvg(params: {
     bg,
     ringInk,
     textMain,
+    textSub = '#64748b',
+    showSubNames = true,
     nameFontSize,
     nameAngleDeg,
     nameOffsetY,
@@ -664,6 +771,8 @@ function renderStopNodeSvg(params: {
     isAnchorPreview = false
   } = params;
   const isTransfer = stop.transfers.length > 0;
+  const isPending = stop.buildStatus === 'under-construction' || stop.buildStatus === 'planned';
+  const isPlannedStop = stop.buildStatus === 'planned';
   const parts: string[] = [];
 
   if (isAnchorPreview) {
@@ -671,6 +780,24 @@ function renderStopNodeSvg(params: {
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="9.5" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="2.4" stroke-dasharray="3.5 2.5"/>`,
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="${escapeXml(lineColor)}"/>`
     );
+  } else if (isPending) {
+    const dash = isPlannedStop ? '3.4 2.6' : '4.6 2.4';
+    const op = isPlannedStop ? '0.84' : '0.96';
+    if (stop.isTerminal) {
+      parts.push(
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.2" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="2.6" stroke-dasharray="${dash}" opacity="${op}"/>`,
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="1.8" opacity="${op}"/>`
+      );
+    } else if (isTransfer) {
+      parts.push(
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="9.5" fill="${bg}" stroke="${ringInk}" stroke-width="2.6" stroke-dasharray="${dash}" opacity="${op}"/>`,
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.8" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="2" opacity="${op}"/>`
+      );
+    } else {
+      parts.push(
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6.8" fill="${bg}" stroke="${escapeXml(lineColor)}" stroke-width="2.6" stroke-dasharray="${dash}" opacity="${op}"/>`
+      );
+    }
   } else if (stop.isTerminal) {
     parts.push(
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="${escapeXml(lineColor)}" stroke="${bg}" stroke-width="2.5"/>`,
@@ -692,14 +819,24 @@ function renderStopNodeSvg(params: {
   const isDarkSignage = /^#0|^#1/i.test((bg || '').trim());
   const badgeSize = Math.max(12, Math.round(nameFontSize * 1.06));
   const badgeGap = 3.5;
+  const visibleSubName = showSubNames && stop.subName ? stop.subName : '';
+  const subFontSize = Math.max(9.5, Number((nameFontSize - 3.5).toFixed(1)));
+  const labelOpacityAttr = isPending ? ` opacity="${isPlannedStop ? '0.82' : '0.92'}"` : '';
 
   if (labelPlacement === 'left' || labelPlacement === 'right') {
     const tx = labelPlacement === 'left' ? x - 18 : x + 18;
-    const ty = isTransfer ? y - 9 : y;
+    const baseTy = isTransfer ? y - 9 : y;
+    const ty = visibleSubName ? baseTy - 5.5 : baseTy;
     const anchor = labelPlacement === 'left' ? 'end' : 'start';
     parts.push(
-      `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
+      `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}"${labelOpacityAttr}>${escapeXml(stop.name)}</text>`
     );
+    if (visibleSubName) {
+      const subY = ty + nameFontSize * 0.96;
+      parts.push(
+        `<text x="${tx.toFixed(1)}" y="${subY.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${subFontSize}" font-weight="500" fill="${textSub}"${labelOpacityAttr}>${escapeXml(visibleSubName)}</text>`
+      );
+    }
     if (stopBadges.length > 0) {
       const nameW = estimateLabelWidth(stop.name, nameFontSize);
       const stripW = stopBadges.length * badgeSize + (stopBadges.length - 1) * badgeGap;
@@ -716,8 +853,36 @@ function renderStopNodeSvg(params: {
   const tx = x;
   const ty = labelPlacement === 'below' ? y + nameOffsetY : y - nameOffsetY;
   const angle = labelPlacement === 'below' ? Math.abs(nameAngleDeg) : nameAngleDeg;
+  if (visibleSubName) {
+    const mainLocalY = labelPlacement === 'below' ? 0 : -4;
+    const subLocalY = labelPlacement === 'below' ? nameFontSize * 0.96 : subFontSize * 0.94;
+    const inner: string[] = [
+      `<text x="0" y="${mainLocalY.toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}"${labelOpacityAttr}>${escapeXml(stop.name)}</text>`,
+      `<text x="0" y="${subLocalY.toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="${subFontSize}" font-weight="500" fill="${textSub}"${labelOpacityAttr}>${escapeXml(visibleSubName)}</text>`
+    ];
+    if (stopBadges.length > 0) {
+      const nameW = estimateLabelWidth(stop.name, nameFontSize);
+      const angledBadgeGap = 5.5;
+      inner.push(
+        buildStationBadgesSvg(
+          stopBadges,
+          nameW + 7,
+          mainLocalY - badgeSize / 2,
+          badgeSize,
+          angledBadgeGap,
+          {
+            isDark: isDarkSignage,
+            counterRotateDeg: -angle
+          }
+        )
+      );
+    }
+    parts.push(`<g transform="translate(${tx.toFixed(1)} ${ty.toFixed(1)}) rotate(${angle})">${inner.join('')}</g>`);
+    return parts;
+  }
+
   parts.push(
-    `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" transform="rotate(${angle} ${tx.toFixed(1)} ${ty.toFixed(1)})" text-anchor="start" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}">${escapeXml(stop.name)}</text>`
+    `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" transform="rotate(${angle} ${tx.toFixed(1)} ${ty.toFixed(1)})" text-anchor="start" dominant-baseline="central" font-size="${nameFontSize}" font-weight="${weight}" fill="${textMain}"${labelOpacityAttr}>${escapeXml(stop.name)}</text>`
   );
   if (stopBadges.length > 0) {
     const nameW = estimateLabelWidth(stop.name, nameFontSize);
@@ -752,6 +917,11 @@ export function buildLineSignageSvg(
   const theme: SignageTheme = options.theme || 'light';
   const isDark = theme === 'dark';
   const isEn = options.language === 'en-US';
+  const showSubNames = options.showSubNames !== false;
+  const hasVisibleSubNames =
+    showSubNames &&
+    (model.trunk.some((s) => Boolean(s.subName)) ||
+      model.branches.some((b) => Boolean(b.anchorSubName) || b.stops.some((s) => Boolean(s.subName))));
   const lineColor = model.line.color || '#2563eb';
   const lineStyle = model.line.lineStyle || 'solid';
   const badgeInk = contrastInkForHex(lineColor);
@@ -768,17 +938,29 @@ export function buildLineSignageSvg(
   const fontStack =
     '"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",Inter,-apple-system,sans-serif';
 
-  const renderRailPath = (d: string, width = 10, includeDarkGlow = true): string[] => {
+  const renderRailPath = (
+    d: string,
+    width = 10,
+    includeDarkGlow = true,
+    overrideStyle?: TrackRenderStyle
+  ): string[] => {
+    const effStyle: TrackRenderStyle = overrideStyle || lineStyle;
     // 针对国铁黑白纹与高铁双轨适当收窄基准线宽，使总轨宽与车站圆环比例和谐
     const effectiveBaseWidth =
-      lineStyle === 'hsr-double'
+      effStyle === 'hsr-double'
         ? width * 0.78
-        : lineStyle === 'rail-checkered'
+        : effStyle === 'rail-checkered'
           ? width * 0.84
           : width;
     const out: string[] = [];
-    if (isDark && includeDarkGlow && lineStyle !== 'planned-dashed' && lineStyle !== 'tram-fine') {
-      const glowCap = lineStyle === 'rail-checkered' || lineStyle === 'hsr-double' ? 'butt' : 'round';
+    if (
+      isDark &&
+      includeDarkGlow &&
+      effStyle !== 'planned-dashed' &&
+      effStyle !== 'under-construction' &&
+      effStyle !== 'tram-fine'
+    ) {
+      const glowCap = effStyle === 'rail-checkered' || effStyle === 'hsr-double' ? 'butt' : 'round';
       out.push(
         `<path d="${d}" fill="none" stroke="${escapeXml(lineColor)}" stroke-opacity="0.22" stroke-width="${(width * 2).toFixed(1)}" stroke-linecap="${glowCap}" stroke-linejoin="round"/>`
       );
@@ -786,13 +968,54 @@ export function buildLineSignageSvg(
     out.push(
       ...buildTrackStyleSvgPaths(d, {
         color: lineColor,
-        lineStyle,
+        lineStyle: effStyle,
         baseWidth: effectiveBaseWidth,
         isDark,
         surfaceColor: bg,
         presetCasingWidth: 0
       })
     );
+    return out;
+  };
+
+  const renderSegmentedHorizontalRail = (
+    xs: number[],
+    y: number,
+    edgeStatuses: TrackRenderStyle[] | undefined,
+    width = 10,
+    includeDarkGlow = true
+  ): string[] => {
+    if (xs.length < 2) return [];
+    const hopCount = xs.length - 1;
+    const allUniform =
+      !edgeStatuses ||
+      edgeStatuses.length < hopCount ||
+      edgeStatuses.slice(0, hopCount).every((st) => st === lineStyle);
+    if (allUniform) {
+      return renderRailPath(
+        `M ${xs[0].toFixed(1)} ${y.toFixed(1)} L ${xs[xs.length - 1].toFixed(1)} ${y.toFixed(1)}`,
+        width,
+        includeDarkGlow
+      );
+    }
+    const out: string[] = [];
+    let runStart = 0;
+    while (runStart < hopCount) {
+      const style = edgeStatuses![runStart] || lineStyle;
+      let runEnd = runStart + 1;
+      while (runEnd < hopCount && (edgeStatuses![runEnd] || lineStyle) === style) {
+        runEnd += 1;
+      }
+      out.push(
+        ...renderRailPath(
+          `M ${xs[runStart].toFixed(1)} ${y.toFixed(1)} L ${xs[runEnd].toFixed(1)} ${y.toFixed(1)}`,
+          width,
+          includeDarkGlow,
+          style
+        )
+      );
+      runStart = runEnd;
+    }
     return out;
   };
 
@@ -823,13 +1046,23 @@ export function buildLineSignageSvg(
   };
   const maxTrunkXferRows = Math.max(0, ...model.trunk.map((s) => transferRowCount(s, 4)));
   const maxPosterXferRows = Math.max(0, ...model.trunk.map((s) => transferRowCount(s, 3)));
-  const effectiveStopLen = (s: SignageStop) => s.name.length + (s.badges?.length || 0) * 1.35;
+  const effectiveStopLen = (s: SignageStop) => {
+    const primaryUnits = s.name.length + (s.badges?.length || 0) * 1.35;
+    if (showSubNames && s.subName) {
+      const subUnits = s.subName.length * 0.56;
+      return Math.max(primaryUnits, subUnits);
+    }
+    return primaryUnits;
+  };
   const maxNameLen = Math.max(
     4,
     ...model.trunk.map(effectiveStopLen),
     ...model.branches.flatMap((b) => b.stops.map(effectiveStopLen))
   );
-  const labelHeadroom = Math.min(156, Math.max(82, Math.round(maxNameLen * 11.5 + 32)));
+  const labelHeadroom = Math.min(
+    hasVisibleSubNames ? 174 : 156,
+    Math.max(hasVisibleSubNames ? 96 : 82, Math.round(maxNameLen * 11.5 + (hasVisibleSubNames ? 42 : 32)))
+  );
   const stripTransferFootroom =
     maxTrunkXferRows > 0 ? 22 + maxTrunkXferRows * (pillH + pillGap) + 14 : 34;
   const posterTransferFootroom =
@@ -883,7 +1116,46 @@ export function buildLineSignageSvg(
           }),
           `<text x="${pillX + 41}" y="46.5" dominant-baseline="central" font-size="11.5" font-weight="700" fill="${textMain}">${escapeXml(styleLabel)}</text>`
         );
+        rightPillEdge = pillX - 10;
       }
+    }
+
+    if (lineStyle !== 'planned-dashed' && (model.hasUnderConstruction || model.hasPlanned)) {
+      const statusItems: Array<{ style: TrackRenderStyle; label: string }> = [];
+      if (model.hasUnderConstruction) {
+        statusItems.push({
+          style: 'under-construction',
+          label: isEn ? 'Under Const.' : '含在建段'
+        });
+      }
+      if (model.hasPlanned) {
+        statusItems.push({
+          style: 'planned-dashed',
+          label: isEn ? 'Planned' : '含规划段'
+        });
+      }
+      statusItems.forEach((item) => {
+        const labelW = Math.ceil(estimateLabelWidth(item.label, 11));
+        const pillW = labelW + 44;
+        const pillX = rightPillEdge - pillW;
+        if (pillX > 36 + lineBadgeW + 220) {
+          const swatchY = 46;
+          const swatchD = `M ${(pillX + 11).toFixed(1)} ${swatchY} L ${(pillX + 33).toFixed(1)} ${swatchY}`;
+          head.push(
+            `<rect x="${pillX}" y="32" width="${pillW}" height="28" rx="14" fill="${chipBg}" stroke="${border}" stroke-width="1.2"/>`,
+            ...buildTrackStyleSvgPaths(swatchD, {
+              color: lineColor,
+              lineStyle: item.style,
+              baseWidth: 3.4,
+              isDark,
+              surfaceColor: chipBg,
+              presetCasingWidth: 0
+            }),
+            `<text x="${pillX + 39}" y="46.5" dominant-baseline="central" font-size="11" font-weight="700" fill="${textMain}">${escapeXml(item.label)}</text>`
+          );
+          rightPillEdge = pillX - 8;
+        }
+      });
     }
 
     const footY = height - footerH;
@@ -918,7 +1190,8 @@ export function buildLineSignageSvg(
   // ==================== LAYOUT A: STRIP (Carriage horizontal strip map) ====================
   if (layout === 'strip') {
     const count = model.trunk.length;
-    const baseStepX = count <= 10 ? 92 : count <= 18 ? 76 : count <= 30 ? 64 : 58;
+    const bilingualBump = hasVisibleSubNames ? 12 : 0;
+    const baseStepX = (count <= 10 ? 92 : count <= 18 ? 76 : count <= 30 ? 64 : 58) + bilingualBump;
     const firstStopHalfPill = Math.ceil(maxStopPillWidth(model.trunk[0], 4, pillFontSize) / 2);
     const padLeft = Math.max(72, firstStopHalfPill + 36);
     const trunkXs = computeElasticStopXs(
@@ -934,7 +1207,12 @@ export function buildLineSignageSvg(
     const lastStopHalfPill = Math.ceil(
       maxStopPillWidth(model.trunk[count - 1], 4, pillFontSize) / 2
     );
-    const lastStopNameW = estimateLabelWidth(model.trunk[count - 1].name, count > 26 ? 12.5 : 13.5);
+    const lastStopNameW = Math.max(
+      estimateLabelWidth(model.trunk[count - 1].name, count > 26 ? 12.5 : 13.5),
+      showSubNames && model.trunk[count - 1].subName
+        ? estimateLabelWidth(model.trunk[count - 1].subName!, 10)
+        : 0
+    );
     const padRight = Math.max(120, Math.round(lastStopNameW * 0.8 + 48), lastStopHalfPill + 44);
 
     // Compute branch layouts with elastic spacing and guaranteed headroom below trunk transfers
@@ -991,8 +1269,8 @@ export function buildLineSignageSvg(
     const { head, foot } = renderHeaderAndFooter(width, height);
     const body: string[] = [];
 
-    // Main horizontal rail
-    body.push(...renderRailPath(`M ${x0.toFixed(1)} ${mainRailY} L ${x1.toFixed(1)} ${mainRailY}`, 10));
+    // Main horizontal rail (segmented automatically if mixed operating / under-construction / planned spans exist)
+    body.push(...renderSegmentedHorizontalRail(trunkXs, mainRailY, model.trunkEdgeStatuses, 10, true));
 
     // Loop return bar underneath transfers
     if (model.isLoop && count >= 3) {
@@ -1007,12 +1285,23 @@ export function buildLineSignageSvg(
 
     // Branches (clean visual fork without cluttering caption text)
     branchLayouts.forEach(({ branch, anchorX, bendX, startY, stopXs }) => {
-      const endX = stopXs[stopXs.length - 1] ?? bendX + 34;
+      const firstBranchX = stopXs[0] ?? bendX + 34;
       const elbowPreX = bendX - 8;
       const elbowPreY = startY - 14;
-      const elbowPostX = Math.min(endX, bendX + 14);
-      const branchD = `M ${anchorX.toFixed(1)} ${mainRailY.toFixed(1)} L ${elbowPreX.toFixed(1)} ${elbowPreY.toFixed(1)} Q ${bendX.toFixed(1)} ${startY.toFixed(1)} ${elbowPostX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${startY.toFixed(1)}`;
-      body.push(...renderRailPath(branchD, 7.5, false));
+      const elbowPostX = Math.min(firstBranchX, bendX + 14);
+      const elbowD = `M ${anchorX.toFixed(1)} ${mainRailY.toFixed(1)} L ${elbowPreX.toFixed(1)} ${elbowPreY.toFixed(1)} Q ${bendX.toFixed(1)} ${startY.toFixed(1)} ${elbowPostX.toFixed(1)} ${startY.toFixed(1)} L ${firstBranchX.toFixed(1)} ${startY.toFixed(1)}`;
+      body.push(...renderRailPath(elbowD, 7.5, false, branch.edgeStatuses?.[0] || lineStyle));
+      if (stopXs.length >= 2) {
+        body.push(
+          ...renderSegmentedHorizontalRail(
+            stopXs,
+            startY,
+            branch.edgeStatuses ? branch.edgeStatuses.slice(1) : undefined,
+            7.5,
+            false
+          )
+        );
+      }
       branch.stops.forEach((stop, sIdx) => {
         const sx = stopXs[sIdx];
         body.push(
@@ -1037,6 +1326,8 @@ export function buildLineSignageSvg(
             bg,
             ringInk,
             textMain,
+            textSub,
+            showSubNames,
             nameFontSize: 12.5,
             nameAngleDeg: -38,
             nameOffsetY: 16
@@ -1070,6 +1361,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: count > 26 ? 12.5 : 13.5,
           nameAngleDeg: -42,
           nameOffsetY: 17
@@ -1188,10 +1481,16 @@ export function buildLineSignageSvg(
       const rowLeftX = padLeft + extraW / 2;
       const rowRightX = rowLeftX + innerSpanX;
 
-      const topMaxNameLen = Math.max(3, ...topStops.map((s) => s.name.length));
-      const bottomMaxNameLen = Math.max(3, ...bottomStops.map((s) => s.name.length));
-      const topHeadroom = Math.min(132, Math.max(78, Math.round(topMaxNameLen * 11 + 28)));
-      const bottomFootroom = Math.min(132, Math.max(78, Math.round(bottomMaxNameLen * 11 + 28)));
+      const topMaxNameLen = Math.max(3, ...topStops.map(effectiveStopLen));
+      const bottomMaxNameLen = Math.max(3, ...bottomStops.map(effectiveStopLen));
+      const topHeadroom = Math.min(
+        hasVisibleSubNames ? 150 : 132,
+        Math.max(hasVisibleSubNames ? 92 : 78, Math.round(topMaxNameLen * 11 + (hasVisibleSubNames ? 38 : 28)))
+      );
+      const bottomFootroom = Math.min(
+        hasVisibleSubNames ? 150 : 132,
+        Math.max(hasVisibleSubNames ? 92 : 78, Math.round(bottomMaxNameLen * 11 + (hasVisibleSubNames ? 38 : 28)))
+      );
 
       const topY = headerH + topHeadroom + 20;
       const bottomY = topY + ringH;
@@ -1218,13 +1517,6 @@ export function buildLineSignageSvg(
       const { head, foot } = renderHeaderAndFooter(width, height);
       const body: string[] = [];
 
-      body.push(...renderRailPath(ringPath, 10));
-
-      // Center emblem
-      const emblemCx = (outerLeftX + outerRightX) / 2;
-      const emblemCy = (topY + topInnerDepth + (bottomY - bottomInnerDepth)) / 2;
-      body.push(...renderCenterEmblem(emblemCx, emblemCy, outerRightX - outerLeftX - 96));
-
       // Top stops (left -> right)
       const topCoords = topStops.map((stop, idx) => ({
         stop,
@@ -1238,6 +1530,63 @@ export function buildLineSignageSvg(
         x: bottomCount === 1 ? (rowLeftX + rowRightX) / 2 : rowRightX - idx * bottomStep,
         y: bottomY
       }));
+
+      const stadiumEdgeStyles = model.trunkEdgeStatuses || [];
+      const stadiumAllUniform =
+        stadiumEdgeStyles.length < count || stadiumEdgeStyles.every((st) => st === lineStyle);
+      if (stadiumAllUniform) {
+        body.push(...renderRailPath(ringPath, 10));
+      } else {
+        // Top spans
+        for (let i = 0; i < topCoords.length - 1; i += 1) {
+          body.push(
+            ...renderRailPath(
+              `M ${topCoords[i].x.toFixed(1)} ${topY.toFixed(1)} L ${topCoords[i + 1].x.toFixed(1)} ${topY.toFixed(1)}`,
+              10,
+              true,
+              stadiumEdgeStyles[i] || lineStyle
+            )
+          );
+        }
+        // Right stadium arc connecting top last -> bottom first
+        const rightTurnStyle = stadiumEdgeStyles[topCount - 1] || lineStyle;
+        const rightArcD = [
+          `M ${topCoords[topCoords.length - 1].x.toFixed(1)} ${topY.toFixed(1)}`,
+          `L ${cornerRightX.toFixed(1)} ${topY.toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${outerRightX.toFixed(1)} ${(topY + turnRadius).toFixed(1)}`,
+          `L ${outerRightX.toFixed(1)} ${(bottomY - turnRadius).toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${cornerRightX.toFixed(1)} ${bottomY.toFixed(1)}`,
+          `L ${bottomCoords[0].x.toFixed(1)} ${bottomY.toFixed(1)}`
+        ].join(' ');
+        body.push(...renderRailPath(rightArcD, 10, true, rightTurnStyle));
+        // Bottom spans (clockwise right -> left)
+        for (let i = 0; i < bottomCoords.length - 1; i += 1) {
+          body.push(
+            ...renderRailPath(
+              `M ${bottomCoords[i].x.toFixed(1)} ${bottomY.toFixed(1)} L ${bottomCoords[i + 1].x.toFixed(1)} ${bottomY.toFixed(1)}`,
+              10,
+              true,
+              stadiumEdgeStyles[topCount + i] || lineStyle
+            )
+          );
+        }
+        // Left stadium arc connecting bottom last -> top first
+        const leftTurnStyle = stadiumEdgeStyles[count - 1] || lineStyle;
+        const leftArcD = [
+          `M ${bottomCoords[bottomCoords.length - 1].x.toFixed(1)} ${bottomY.toFixed(1)}`,
+          `L ${cornerLeftX.toFixed(1)} ${bottomY.toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${outerLeftX.toFixed(1)} ${(bottomY - turnRadius).toFixed(1)}`,
+          `L ${outerLeftX.toFixed(1)} ${(topY + turnRadius).toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 1 ${cornerLeftX.toFixed(1)} ${topY.toFixed(1)}`,
+          `L ${topCoords[0].x.toFixed(1)} ${topY.toFixed(1)}`
+        ].join(' ');
+        body.push(...renderRailPath(leftArcD, 10, true, leftTurnStyle));
+      }
+
+      // Center emblem
+      const emblemCx = (outerLeftX + outerRightX) / 2;
+      const emblemCy = (topY + topInnerDepth + (bottomY - bottomInnerDepth)) / 2;
+      body.push(...renderCenterEmblem(emblemCx, emblemCy, outerRightX - outerLeftX - 96));
 
       // Directional chevrons on top & bottom rails
       if (topCoords.length >= 2) {
@@ -1275,6 +1624,8 @@ export function buildLineSignageSvg(
             bg,
             ringInk,
             textMain,
+            textSub,
+            showSubNames,
             nameFontSize: 13.5,
             nameAngleDeg: -38,
             nameOffsetY: 16,
@@ -1307,6 +1658,8 @@ export function buildLineSignageSvg(
             bg,
             ringInk,
             textMain,
+            textSub,
+            showSubNames,
             nameFontSize: 13.5,
             nameAngleDeg: 38,
             nameOffsetY: 16,
@@ -1359,8 +1712,9 @@ export function buildLineSignageSvg(
       let maxW = 92;
       for (const s of stops) {
         const nameW = estimateLabelWidth(s.name, 13.5);
+        const subW = showSubNames && s.subName ? estimateLabelWidth(s.subName, 10) : 0;
         const pillsW = measureInlinePillsRowWidth(s.transfers, 3, pillFontSize, 5);
-        maxW = Math.max(maxW, nameW, pillsW);
+        maxW = Math.max(maxW, nameW, subW, pillsW);
       }
       return Math.ceil(maxW + 18 + 38);
     };
@@ -1402,10 +1756,16 @@ export function buildLineSignageSvg(
     const interiorRequiredH = topInnerDepth + bottomInnerDepth + centerClearH;
     const ringH = Math.max(sideRequiredH, interiorRequiredH);
 
-    const topMaxNameLen = Math.max(3, ...topStops.map((s) => s.name.length));
-    const bottomMaxNameLen = Math.max(3, ...bottomStops.map((s) => s.name.length));
-    const topHeadroom = Math.min(132, Math.max(78, Math.round(topMaxNameLen * 11 + 28)));
-    const bottomFootroom = Math.min(132, Math.max(78, Math.round(bottomMaxNameLen * 11 + 28)));
+    const topMaxNameLen = Math.max(3, ...topStops.map(effectiveStopLen));
+    const bottomMaxNameLen = Math.max(3, ...bottomStops.map(effectiveStopLen));
+    const topHeadroom = Math.min(
+      hasVisibleSubNames ? 150 : 132,
+      Math.max(hasVisibleSubNames ? 92 : 78, Math.round(topMaxNameLen * 11 + (hasVisibleSubNames ? 38 : 28)))
+    );
+    const bottomFootroom = Math.min(
+      hasVisibleSubNames ? 150 : 132,
+      Math.max(hasVisibleSubNames ? 92 : 78, Math.round(bottomMaxNameLen * 11 + (hasVisibleSubNames ? 38 : 28)))
+    );
 
     const topY = headerH + topHeadroom + 20;
     const bottomY = topY + ringH;
@@ -1426,13 +1786,6 @@ export function buildLineSignageSvg(
 
     const { head, foot } = renderHeaderAndFooter(width, height);
     const body: string[] = [];
-
-    body.push(...renderRailPath(ringPath, 10));
-
-    // Center emblem positioned cleanly in the open interior hall
-    const emblemCx = (leftX + rightX) / 2;
-    const emblemCy = (topY + topInnerDepth + (bottomY - bottomInnerDepth)) / 2;
-    body.push(...renderCenterEmblem(emblemCx, emblemCy, ringW - 112));
 
     // Coordinates along all 4 sides in clockwise order
     const topCoords = topStops.map((stop, idx) => ({
@@ -1466,6 +1819,99 @@ export function buildLineSignageSvg(
           ? (topY + bottomY) / 2
           : bottomY - cornerPadY - idx * leftStepY
     }));
+
+    const ringEdgeStyles = model.trunkEdgeStatuses || [];
+    const ringAllUniform =
+      ringEdgeStyles.length < count || ringEdgeStyles.every((st) => st === lineStyle);
+    if (ringAllUniform) {
+      body.push(...renderRailPath(ringPath, 10));
+    } else {
+      let hopIdx = 0;
+      for (let i = 0; i < topCoords.length - 1; i += 1, hopIdx += 1) {
+        body.push(
+          ...renderRailPath(
+            `M ${topCoords[i].x.toFixed(1)} ${topY.toFixed(1)} L ${topCoords[i + 1].x.toFixed(1)} ${topY.toFixed(1)}`,
+            10,
+            true,
+            ringEdgeStyles[hopIdx] || lineStyle
+          )
+        );
+      }
+      // Top-right corner
+      body.push(
+        ...renderRailPath(
+          `M ${topCoords[topCoords.length - 1].x.toFixed(1)} ${topY.toFixed(1)} L ${(rightX - cornerR).toFixed(1)} ${topY.toFixed(1)} A ${cornerR} ${cornerR} 0 0 1 ${rightX.toFixed(1)} ${(topY + cornerR).toFixed(1)} L ${rightX.toFixed(1)} ${rightCoords[0].y.toFixed(1)}`,
+          10,
+          true,
+          ringEdgeStyles[hopIdx] || lineStyle
+        )
+      );
+      hopIdx += 1;
+      for (let i = 0; i < rightCoords.length - 1; i += 1, hopIdx += 1) {
+        body.push(
+          ...renderRailPath(
+            `M ${rightX.toFixed(1)} ${rightCoords[i].y.toFixed(1)} L ${rightX.toFixed(1)} ${rightCoords[i + 1].y.toFixed(1)}`,
+            10,
+            true,
+            ringEdgeStyles[hopIdx] || lineStyle
+          )
+        );
+      }
+      // Bottom-right corner
+      body.push(
+        ...renderRailPath(
+          `M ${rightX.toFixed(1)} ${rightCoords[rightCoords.length - 1].y.toFixed(1)} L ${rightX.toFixed(1)} ${(bottomY - cornerR).toFixed(1)} A ${cornerR} ${cornerR} 0 0 1 ${(rightX - cornerR).toFixed(1)} ${bottomY.toFixed(1)} L ${bottomCoords[0].x.toFixed(1)} ${bottomY.toFixed(1)}`,
+          10,
+          true,
+          ringEdgeStyles[hopIdx] || lineStyle
+        )
+      );
+      hopIdx += 1;
+      for (let i = 0; i < bottomCoords.length - 1; i += 1, hopIdx += 1) {
+        body.push(
+          ...renderRailPath(
+            `M ${bottomCoords[i].x.toFixed(1)} ${bottomY.toFixed(1)} L ${bottomCoords[i + 1].x.toFixed(1)} ${bottomY.toFixed(1)}`,
+            10,
+            true,
+            ringEdgeStyles[hopIdx] || lineStyle
+          )
+        );
+      }
+      // Bottom-left corner
+      body.push(
+        ...renderRailPath(
+          `M ${bottomCoords[bottomCoords.length - 1].x.toFixed(1)} ${bottomY.toFixed(1)} L ${(leftX + cornerR).toFixed(1)} ${bottomY.toFixed(1)} A ${cornerR} ${cornerR} 0 0 1 ${leftX.toFixed(1)} ${(bottomY - cornerR).toFixed(1)} L ${leftX.toFixed(1)} ${leftCoords[0].y.toFixed(1)}`,
+          10,
+          true,
+          ringEdgeStyles[hopIdx] || lineStyle
+        )
+      );
+      hopIdx += 1;
+      for (let i = 0; i < leftCoords.length - 1; i += 1, hopIdx += 1) {
+        body.push(
+          ...renderRailPath(
+            `M ${leftX.toFixed(1)} ${leftCoords[i].y.toFixed(1)} L ${leftX.toFixed(1)} ${leftCoords[i + 1].y.toFixed(1)}`,
+            10,
+            true,
+            ringEdgeStyles[hopIdx] || lineStyle
+          )
+        );
+      }
+      // Top-left corner
+      body.push(
+        ...renderRailPath(
+          `M ${leftX.toFixed(1)} ${leftCoords[leftCoords.length - 1].y.toFixed(1)} L ${leftX.toFixed(1)} ${(topY + cornerR).toFixed(1)} A ${cornerR} ${cornerR} 0 0 1 ${(leftX + cornerR).toFixed(1)} ${topY.toFixed(1)} L ${topCoords[0].x.toFixed(1)} ${topY.toFixed(1)}`,
+          10,
+          true,
+          ringEdgeStyles[hopIdx] || lineStyle
+        )
+      );
+    }
+
+    // Center emblem positioned cleanly in the open interior hall
+    const emblemCx = (leftX + rightX) / 2;
+    const emblemCy = (topY + topInnerDepth + (bottomY - bottomInnerDepth)) / 2;
+    body.push(...renderCenterEmblem(emblemCx, emblemCy, ringW - 112));
 
     // Subtle clockwise flow chevrons on all 4 rails
     if (topCoords.length >= 2) {
@@ -1512,6 +1958,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: 13.5,
           nameAngleDeg: -38,
           nameOffsetY: 16,
@@ -1545,6 +1993,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: 13.5,
           nameAngleDeg: 38,
           nameOffsetY: 16,
@@ -1576,6 +2026,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: 13.5,
           nameAngleDeg: 0,
           nameOffsetY: 0,
@@ -1607,6 +2059,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: 13.5,
           nameAngleDeg: 0,
           nameOffsetY: 0,
@@ -1704,6 +2158,7 @@ export function buildLineSignageSvg(
     const anchorPreview: SignageStop = {
       stationId: branch.anchorStationId,
       name: branch.anchorStationName,
+      ...(branch.anchorSubName ? { subName: branch.anchorSubName } : {}),
       seq: 0,
       isTerminal: false,
       transfers: [],
@@ -1767,33 +2222,65 @@ export function buildLineSignageSvg(
     });
   });
 
-  // Build continuous serpentine SVG rail path with crisp rounded U-turns safely inset from borders
-  const railCommands: string[] = [];
-  rowCoords.forEach((row, rIdx) => {
-    const start = row[0];
-    const end = row[row.length - 1];
-    if (rIdx === 0) {
-      railCommands.push(`M ${start.x.toFixed(1)} ${start.y.toFixed(1)}`);
-    }
-    railCommands.push(`L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`);
-    if (rIdx < rowCoords.length - 1) {
-      const nextStart = rowCoords[rIdx + 1][0];
-      const goingRight = rIdx % 2 === 0;
-      const cornerStartX = goingRight ? rowRightX + turnLead : rowLeftX - turnLead;
-      const outerX = goingRight ? cornerStartX + turnRadius : cornerStartX - turnRadius;
-      const sweep = goingRight ? 1 : 0;
-      railCommands.push(
-        `L ${cornerStartX.toFixed(1)} ${end.y.toFixed(1)}`,
-        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${outerX.toFixed(1)} ${(end.y + turnRadius).toFixed(1)}`,
-        `L ${outerX.toFixed(1)} ${(nextStart.y - turnRadius).toFixed(1)}`,
-        `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${cornerStartX.toFixed(1)} ${nextStart.y.toFixed(1)}`,
-        `L ${nextStart.x.toFixed(1)} ${nextStart.y.toFixed(1)}`
-      );
-    }
-  });
+  // Build continuous serpentine SVG rail path (or per-span segments when mixed operating / under-construction / planned exist)
+  const serpEdgeStyles = model.trunkEdgeStatuses || [];
+  const serpAllUniform =
+    serpEdgeStyles.length < Math.max(0, count - 1) ||
+    serpEdgeStyles.slice(0, Math.max(0, count - 1)).every((st) => st === lineStyle);
 
-  const railPath = railCommands.join(' ');
-  body.push(...renderRailPath(railPath, 10));
+  if (serpAllUniform) {
+    const railCommands: string[] = [];
+    rowCoords.forEach((row, rIdx) => {
+      const start = row[0];
+      const end = row[row.length - 1];
+      if (rIdx === 0) {
+        railCommands.push(`M ${start.x.toFixed(1)} ${start.y.toFixed(1)}`);
+      }
+      railCommands.push(`L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`);
+      if (rIdx < rowCoords.length - 1) {
+        const nextStart = rowCoords[rIdx + 1][0];
+        const goingRight = rIdx % 2 === 0;
+        const cornerStartX = goingRight ? rowRightX + turnLead : rowLeftX - turnLead;
+        const outerX = goingRight ? cornerStartX + turnRadius : cornerStartX - turnRadius;
+        const sweep = goingRight ? 1 : 0;
+        railCommands.push(
+          `L ${cornerStartX.toFixed(1)} ${end.y.toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${outerX.toFixed(1)} ${(end.y + turnRadius).toFixed(1)}`,
+          `L ${outerX.toFixed(1)} ${(nextStart.y - turnRadius).toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${cornerStartX.toFixed(1)} ${nextStart.y.toFixed(1)}`,
+          `L ${nextStart.x.toFixed(1)} ${nextStart.y.toFixed(1)}`
+        );
+      }
+    });
+    const railPath = railCommands.join(' ');
+    body.push(...renderRailPath(railPath, 10));
+  } else {
+    let globalStopIdx = 0;
+    rowCoords.forEach((row, rIdx) => {
+      const rowXs = row.map((item) => item.x);
+      const rowHopStyles = serpEdgeStyles.slice(globalStopIdx, globalStopIdx + Math.max(0, row.length - 1));
+      body.push(...renderSegmentedHorizontalRail(rowXs, row[0].y, rowHopStyles, 10, true));
+      if (rIdx < rowCoords.length - 1) {
+        const end = row[row.length - 1];
+        const nextStart = rowCoords[rIdx + 1][0];
+        const goingRight = rIdx % 2 === 0;
+        const cornerStartX = goingRight ? rowRightX + turnLead : rowLeftX - turnLead;
+        const outerX = goingRight ? cornerStartX + turnRadius : cornerStartX - turnRadius;
+        const sweep = goingRight ? 1 : 0;
+        const turnStyle = serpEdgeStyles[globalStopIdx + row.length - 1] || lineStyle;
+        const turnD = [
+          `M ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+          `L ${cornerStartX.toFixed(1)} ${end.y.toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${outerX.toFixed(1)} ${(end.y + turnRadius).toFixed(1)}`,
+          `L ${outerX.toFixed(1)} ${(nextStart.y - turnRadius).toFixed(1)}`,
+          `A ${turnRadius.toFixed(1)} ${turnRadius.toFixed(1)} 0 0 ${sweep} ${cornerStartX.toFixed(1)} ${nextStart.y.toFixed(1)}`,
+          `L ${nextStart.x.toFixed(1)} ${nextStart.y.toFixed(1)}`
+        ].join(' ');
+        body.push(...renderRailPath(turnD, 10, true, turnStyle));
+      }
+      globalStopIdx += row.length;
+    });
+  }
 
   // Subtle flow direction arrows along serpentine rows when multi-row
   if (rows.length > 1) {
@@ -1842,6 +2329,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: 13.5,
           nameAngleDeg: -38,
           nameOffsetY: 16
@@ -1857,11 +2346,11 @@ export function buildLineSignageSvg(
       const dividerY = cursorY + (bIdx === 0 ? 12 : 8);
       const by = dividerY + pb.headroom + 10;
       const bx0 = rowLeftX + 18;
-      const bx1 = bx0 + (pb.relXs[pb.relXs.length - 1] ?? 0);
+      const branchChainXs = pb.relXs.map((rx) => bx0 + rx);
       body.push(
         `<line x1="36" y1="${dividerY.toFixed(1)}" x2="${width - 36}" y2="${dividerY.toFixed(1)}" stroke="${border}" stroke-dasharray="4 4"/>`,
         `<path d="M ${(bx0 - 20).toFixed(1)} ${(by - 20).toFixed(1)} L ${bx0.toFixed(1)} ${by.toFixed(1)}" fill="none" stroke="${escapeXml(lineColor)}" stroke-width="4" stroke-dasharray="4 4" stroke-linecap="round" opacity="0.55"/>`,
-        ...renderRailPath(`M ${bx0.toFixed(1)} ${by.toFixed(1)} L ${bx1.toFixed(1)} ${by.toFixed(1)}`, 8, false),
+        ...renderSegmentedHorizontalRail(branchChainXs, by, pb.branch.edgeStatuses, 8, false),
         ...renderStopNodeSvg({
           x: bx0,
           y: by,
@@ -1870,6 +2359,8 @@ export function buildLineSignageSvg(
           bg,
           ringInk,
           textMain,
+          textSub,
+          showSubNames,
           nameFontSize: 12.5,
           nameAngleDeg: -36,
           nameOffsetY: 16,
@@ -1900,6 +2391,8 @@ export function buildLineSignageSvg(
             bg,
             ringInk,
             textMain,
+            textSub,
+            showSubNames,
             nameFontSize: 12.5,
             nameAngleDeg: -36,
             nameOffsetY: 16

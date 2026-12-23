@@ -160,7 +160,7 @@ import MapLegendCard from './canvas/MapLegendCard';
 import RoutePlannerPanel, { RoutePickTarget } from './canvas/RoutePlannerPanel';
 import SelectionAlignBar from './canvas/SelectionAlignBar';
 import { resolveEffectiveLegendSettings } from '../lib/mapLegend';
-import { planTransitRoutes, RouteOption } from '../lib/routePlanner';
+import { inspectNetworkTrackBuildStates, planTransitRoutes, RouteOption } from '../lib/routePlanner';
 import {
   alignSelectedStations,
   BatchAlignOperationResult,
@@ -420,6 +420,7 @@ const Canvas: React.FC<CanvasProps> = ({
   const [routeToStationId, setRouteToStationId] = useState<string | null>(null);
   const [routePickTarget, setRoutePickTarget] = useState<RoutePickTarget>(null);
   const [selectedRouteOptionIndex, setSelectedRouteOptionIndex] = useState(0);
+  const [routeIncludePlanned, setRouteIncludePlanned] = useState(false);
   const [pendingTransferFromId, setPendingTransferFromId] = useState<string | null>(null);
   const [transferHoverWorld, setTransferHoverWorld] = useState<{ x: number; y: number } | null>(null);
   const [hoveredTransferLinkId, setHoveredTransferLinkId] = useState<string | null>(null);
@@ -4110,6 +4111,7 @@ const Canvas: React.FC<CanvasProps> = ({
     setRouteToStationId(null);
     setRoutePickTarget(null);
     setSelectedRouteOptionIndex(0);
+    setRouteIncludePlanned(false);
     setPendingTransferFromId(null);
     setTransferHoverWorld(null);
     setEditingTransferLink(null);
@@ -4127,6 +4129,15 @@ const Canvas: React.FC<CanvasProps> = ({
     }
   }, [routeFromStationId, routeToStationId, stationById]);
 
+  const networkTrackBuildStates = useMemo(
+    () => inspectNetworkTrackBuildStates(lines, sections),
+    [lines, sections]
+  );
+  const hasMixedTrackBuildStates =
+    networkTrackBuildStates.hasOperating &&
+    (networkTrackBuildStates.hasUnderConstruction || networkTrackBuildStates.hasPlanned);
+  const effectiveIncludePlanned = routeIncludePlanned || !networkTrackBuildStates.hasOperating;
+
   const routePlanResult = useMemo(() => {
     if (!routePlannerOpen || !routeFromStationId || !routeToStationId) return null;
     return planTransitRoutes({
@@ -4136,9 +4147,20 @@ const Canvas: React.FC<CanvasProps> = ({
       mapSettings,
       proOps,
       fromStationId: routeFromStationId,
-      toStationId: routeToStationId
+      toStationId: routeToStationId,
+      includePlanned: effectiveIncludePlanned
     });
-  }, [routePlannerOpen, routeFromStationId, routeToStationId, lines, stations, sections, mapSettings, proOps]);
+  }, [
+    routePlannerOpen,
+    routeFromStationId,
+    routeToStationId,
+    lines,
+    stations,
+    sections,
+    mapSettings,
+    proOps,
+    effectiveIncludePlanned
+  ]);
 
   const activeRouteOption: RouteOption | null = useMemo(() => {
     if (!routePlannerOpen || !routePlanResult || routePlanResult.status !== 'ok' || !routePlanResult.options.length) {
@@ -4215,6 +4237,7 @@ const Canvas: React.FC<CanvasProps> = ({
     setRoutePlannerOpen(true);
     setRoutePickTarget(null);
     setSelectedRouteOptionIndex(0);
+    setRouteIncludePlanned(false);
     setRouteFromStationId(stationId);
   }, []);
 
@@ -4223,6 +4246,7 @@ const Canvas: React.FC<CanvasProps> = ({
     setRoutePlannerOpen(true);
     setRoutePickTarget(null);
     setSelectedRouteOptionIndex(0);
+    setRouteIncludePlanned(false);
     setRouteToStationId(stationId);
   }, []);
 
@@ -5114,14 +5138,15 @@ const Canvas: React.FC<CanvasProps> = ({
   }, [arcEditorWaypoint, sectionById, stationById, stationDisplayPoints, lineCornerRadius, scale, isAmapMode, mapRenderTick]);
 
   const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase().replace(/\s+/g, '');
     const realStations = stations.filter((st) => !isJunctionStation(st));
     if (!q) return realStations.slice(0, 8);
     return realStations
       .filter((st) => {
-        if (st.name.toLowerCase().includes(q)) return true;
+        if (st.name.toLowerCase().replace(/\s+/g, '').includes(q)) return true;
+        if (st.subName && st.subName.toLowerCase().replace(/\s+/g, '').includes(q)) return true;
         const passing = stationToLines.get(st.id) || [];
-        return passing.some((l) => l.name.toLowerCase().includes(q));
+        return passing.some((l) => l.name.toLowerCase().replace(/\s+/g, '').includes(q));
       })
       .slice(0, 12);
   }, [searchQuery, stations, stationToLines]);
@@ -7254,6 +7279,12 @@ const Canvas: React.FC<CanvasProps> = ({
         pickTarget={routePickTarget}
         planResult={routePlanResult}
         selectedOptionIndex={selectedRouteOptionIndex}
+        hasNonOperatingTracks={hasMixedTrackBuildStates}
+        includePlanned={effectiveIncludePlanned}
+        onToggleIncludePlanned={(next) => {
+          setSelectedRouteOptionIndex(0);
+          setRouteIncludePlanned(next);
+        }}
         onChangeFromStationId={(id) => {
           setSelectedRouteOptionIndex(0);
           setRouteFromStationId(id);
