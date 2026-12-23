@@ -170,6 +170,7 @@ const PublishDialog = React.lazy(() => import('./gallery/PublishDialog'));
 const GuestAnimationPreview = React.lazy(() => import('./components/GuestAnimationPreview'));
 const VideoExportModal = React.lazy(() => import('./components/VideoExportModal'));
 const LineSignageModal = React.lazy(() => import('./components/LineSignageModal'));
+const PosterExportModal = React.lazy(() => import('./components/PosterExportModal'));
 const AIAssistantModal = React.lazy(() => import('./components/AIAssistantModal'));
 const AIApiSettingsModal = React.lazy(() => import('./components/AIApiSettingsModal'));
 const AmapApiSettingsModal = React.lazy(() => import('./components/AmapApiSettingsModal'));
@@ -738,6 +739,7 @@ const App: React.FC = () => {
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const [viewCmd, setViewCmd] = useState<{ seq: number; action: AppAction } | null>(null);
   const [signageLineId, setSignageLineId] = useState<string | null>(null);
+  const [posterModalOpen, setPosterModalOpen] = useState(false);
   const lastSignageLineIdRef = useRef<string | null>(null);
   if (signageLineId) lastSignageLineIdRef.current = signageLineId;
   const lastBaseMapPickerStyleRef = useRef<AmapStyle>('normal');
@@ -748,6 +750,7 @@ const App: React.FC = () => {
   const guestAnimationMounted = useLazyMount(guestAnimationOpen);
   const videoModalMounted = useLazyMount(videoModalOpen);
   const signageModalMounted = useLazyMount(Boolean(signageLineId));
+  const posterModalMounted = useLazyMount(posterModalOpen);
   const aiModalMounted = useLazyMount(aiModalOpen);
   const lightCityPickerMounted = useLazyMount(lightCityPickerOpen);
   const aboutModalMounted = useLazyMount(aboutVisible);
@@ -4620,6 +4623,7 @@ const App: React.FC = () => {
                 language={language}
                 onExportImage={handleExportImage}
                 onExportSvg={handleExportSvg}
+                onOpenPosterModal={() => setPosterModalOpen(true)}
                 onOpenVideoModal={() => setVideoModalOpen(true)}
                 onOpenGallery={openGallery}
                 onPrefetchGallery={() => { void loadGalleryPage(); }}
@@ -5007,6 +5011,24 @@ const App: React.FC = () => {
               maxFps={membership.enforced ? membership.limits.videoMaxFps : 60}
               watermark={membership.enforced && membership.limits.videoWatermark}
               onRequireUpgrade={(reason) => openMembershipModal(reason)}
+            />
+          </React.Suspense>
+        )}
+
+        {posterModalMounted && (
+          <React.Suspense fallback={<TransitLoader variant="bar" label={language === 'en-US' ? 'Loading Poster Studio…' : '正在加载成品海报排版…'} />}>
+            <PosterExportModal
+              open={posterModalOpen}
+              lines={lines}
+              stations={stations}
+              sections={sections}
+              mapSettings={mapSettings}
+              mapName={mapDisplayName}
+              language={language}
+              allowSvgExport={!membership.enforced || membership.limits.allowSvgExport}
+              exportWatermark={membership.enforced && membership.limits.exportWatermark}
+              onRequireUpgrade={(reason) => openMembershipModal(reason)}
+              onClose={() => setPosterModalOpen(false)}
             />
           </React.Suspense>
         )}

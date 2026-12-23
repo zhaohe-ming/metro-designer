@@ -9734,6 +9734,440 @@ input.metro-secret-token-masked,
   gap: 8px;
 }
 
+.metro-signage-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.metro-signage-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.metro-signage-preset-chip small {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.14);
+  color: #64748b;
+}
+
+.metro-signage-preset-chip:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.metro-signage-preset-chip.is-active {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.24);
+}
+
+.metro-signage-preset-chip.is-active small {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.metro-signage-psd-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.metro-signage-psd-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.metro-signage-psd-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+}
+
+:root[data-interface-theme="dark"] .metro-signage-preset-chip,
+body[data-interface-theme="dark"] .metro-signage-preset-chip {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(71, 85, 105, 0.55);
+  color: #cbd5e1;
+}
+
+:root[data-interface-theme="dark"] .metro-signage-preset-chip small,
+body[data-interface-theme="dark"] .metro-signage-preset-chip small {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-signage-preset-chip:hover,
+body[data-interface-theme="dark"] .metro-signage-preset-chip:hover {
+  border-color: rgba(96, 165, 250, 0.6);
+  color: #93c5fd;
+}
+
+:root[data-interface-theme="dark"] .metro-signage-preset-chip.is-active,
+body[data-interface-theme="dark"] .metro-signage-preset-chip.is-active {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+:root[data-interface-theme="dark"] .metro-signage-preset-chip.is-active small,
+body[data-interface-theme="dark"] .metro-signage-preset-chip.is-active small {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+:root[data-interface-theme="dark"] .metro-signage-psd-bar,
+body[data-interface-theme="dark"] .metro-signage-psd-bar {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(71, 85, 105, 0.5);
+}
+
+:root[data-interface-theme="dark"] .metro-signage-psd-label,
+body[data-interface-theme="dark"] .metro-signage-psd-label {
+  color: #94a3b8;
+}
+
+/* ==================== Poster Studio Export Modal ==================== */
+.metro-poster-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) 352px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.metro-poster-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: radial-gradient(circle at 30% 20%, #f1f5f9, #e2e8f0);
+  min-height: 460px;
+  max-height: min(68vh, 620px);
+  overflow: hidden;
+}
+
+.metro-poster-stage.is-dark-stage {
+  background: radial-gradient(circle at 30% 20%, #131f35, #050a14);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.metro-poster-stage__img {
+  display: block;
+  max-width: 100%;
+  max-height: min(63vh, 580px);
+  width: auto;
+  height: auto;
+  border-radius: 6px;
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.24);
+}
+
+.metro-poster-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: min(68vh, 620px);
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.metro-poster-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.metro-poster-group__label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.metro-poster-aspect-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.metro-poster-aspect-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 7px 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #f8fafc;
+  color: #334155;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.metro-poster-aspect-btn strong {
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.metro-poster-aspect-btn span {
+  font-size: 10.5px;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.metro-poster-aspect-btn:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: #eff6ff;
+}
+
+.metro-poster-aspect-btn.is-active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+}
+
+.metro-poster-aspect-btn.is-active span {
+  color: #1d4ed8;
+}
+
+.metro-poster-template-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.metro-poster-tpl-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #ffffff;
+  color: #0f172a;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.metro-poster-tpl-card:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: #f8fbff;
+}
+
+.metro-poster-tpl-card.is-active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.07);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.12);
+}
+
+.metro-poster-tpl-card__swatch {
+  width: 28px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1.5px solid #cbd5e1;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 4px;
+  box-sizing: border-box;
+}
+
+.metro-poster-tpl-card__swatch i {
+  display: block;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.metro-poster-tpl-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.metro-poster-tpl-card__text strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.metro-poster-tpl-card__text small {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.metro-poster-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.metro-poster-fields-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.metro-poster-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.metro-poster-mini-field span {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+:root[data-interface-theme="dark"] .metro-poster-mini-field span,
+body[data-interface-theme="dark"] .metro-poster-mini-field span {
+  color: #94a3b8;
+}
+
+.metro-poster-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.metro-poster-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #334155;
+  cursor: pointer;
+}
+
+.metro-poster-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #475569;
+  padding: 2px 2px 0;
+}
+
+.metro-poster-slider-row small {
+  min-width: 30px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+}
+
+.metro-poster-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.metro-poster-footer__meta {
+  font-size: 12px;
+  color: #64748b;
+}
+
+:root[data-interface-theme="dark"] .metro-poster-group__label,
+body[data-interface-theme="dark"] .metro-poster-group__label {
+  color: #e2e8f0;
+}
+
+:root[data-interface-theme="dark"] .metro-poster-stage,
+body[data-interface-theme="dark"] .metro-poster-stage {
+  background: radial-gradient(circle at 30% 20%, #1e293b, #0b1220);
+  border-color: rgba(71, 85, 105, 0.45);
+}
+
+:root[data-interface-theme="dark"] .metro-poster-aspect-btn,
+body[data-interface-theme="dark"] .metro-poster-aspect-btn,
+:root[data-interface-theme="dark"] .metro-poster-tpl-card,
+body[data-interface-theme="dark"] .metro-poster-tpl-card,
+:root[data-interface-theme="dark"] .metro-poster-toggles,
+body[data-interface-theme="dark"] .metro-poster-toggles {
+  background: rgba(30, 41, 59, 0.78);
+  border-color: rgba(71, 85, 105, 0.5);
+  color: #e2e8f0;
+}
+
+:root[data-interface-theme="dark"] .metro-poster-aspect-btn span,
+body[data-interface-theme="dark"] .metro-poster-aspect-btn span,
+:root[data-interface-theme="dark"] .metro-poster-tpl-card__text small,
+body[data-interface-theme="dark"] .metro-poster-tpl-card__text small,
+:root[data-interface-theme="dark"] .metro-poster-toggle-row,
+body[data-interface-theme="dark"] .metro-poster-toggle-row,
+:root[data-interface-theme="dark"] .metro-poster-slider-row,
+body[data-interface-theme="dark"] .metro-poster-slider-row,
+:root[data-interface-theme="dark"] .metro-poster-footer__meta,
+body[data-interface-theme="dark"] .metro-poster-footer__meta {
+  color: #94a3b8;
+}
+
+:root[data-interface-theme="dark"] .metro-poster-aspect-btn.is-active,
+body[data-interface-theme="dark"] .metro-poster-aspect-btn.is-active,
+:root[data-interface-theme="dark"] .metro-poster-tpl-card.is-active,
+body[data-interface-theme="dark"] .metro-poster-tpl-card.is-active {
+  border-color: #60a5fa;
+  background: rgba(37, 99, 235, 0.22);
+  color: #f8fafc;
+}
+
+:root[data-interface-theme="dark"] .metro-poster-aspect-btn.is-active span,
+body[data-interface-theme="dark"] .metro-poster-aspect-btn.is-active span {
+  color: #93c5fd;
+}
+
+@media (max-width: 860px) {
+  .metro-poster-studio {
+    grid-template-columns: 1fr;
+  }
+  .metro-poster-stage {
+    min-height: 280px;
+    max-height: 44vh;
+  }
+  .metro-poster-controls {
+    max-height: none;
+  }
+}
+
 .metro-signage-preview {
   width: 100%;
   max-height: min(62vh, 560px);

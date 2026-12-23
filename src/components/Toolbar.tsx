@@ -5,6 +5,7 @@ import {
   DownloadOutlined,
   DownOutlined,
   FileImageOutlined,
+  LayoutOutlined,
   PictureOutlined,
   QuestionCircleOutlined,
   RedoOutlined,
@@ -17,6 +18,7 @@ interface ToolbarProps {
   language?: 'zh-CN' | 'en-US';
   onExportImage?: () => void;
   onExportSvg?: () => void;
+  onOpenPosterModal?: () => void;
   onOpenVideoModal?: () => void;
   onOpenGallery?: () => void;
   onPrefetchGallery?: () => void;
@@ -32,6 +34,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   language = 'zh-CN',
   onExportImage,
   onExportSvg,
+  onOpenPosterModal,
   onOpenVideoModal,
   onOpenGallery,
   onPrefetchGallery,
@@ -47,6 +50,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
         exportLabel: 'Export',
         exportImage: 'PNG Image',
         exportSvg: 'SVG Vector',
+        exportPoster: 'Poster Studio',
         exportVideo: 'Demo video',
         galleryLabel: 'Gallery'
       }
@@ -54,6 +58,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
         exportLabel: '导出',
         exportImage: '导出图片 (PNG)',
         exportSvg: '导出矢量图 (SVG)',
+        exportPoster: '成品海报排版 (Poster)',
         exportVideo: '导出演示视频',
         galleryLabel: '作品广场'
       };
@@ -75,6 +80,14 @@ const Toolbar: React.FC<ToolbarProps> = ({
           icon: <FileImageOutlined />,
           label: text.exportSvg,
           onClick: onExportSvg
+        }
+      : null,
+    onOpenPosterModal
+      ? {
+          key: 'poster',
+          icon: <LayoutOutlined />,
+          label: text.exportPoster,
+          onClick: onOpenPosterModal
         }
       : null,
     onOpenVideoModal

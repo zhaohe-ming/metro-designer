@@ -16,6 +16,16 @@ import {
   TrackRenderStyle
 } from './lineTrackStyle';
 import { buildStationBadgesSvg } from './stationBadges';
+import {
+  buildPsdSignageSvg,
+  deriveLineCodePrefix,
+  SIGNAGE_STYLE_PRESETS,
+  SignageDirection,
+  SignageStylePreset
+} from './psdSignage';
+
+export { deriveLineCodePrefix, SIGNAGE_STYLE_PRESETS };
+export type { SignageDirection, SignageStylePreset };
 
 export type SignageLayoutMode = 'strip' | 'poster';
 export type SignageTheme = 'light' | 'dark';
@@ -66,6 +76,11 @@ export interface BuildLineSignageSvgOptions {
   mapName?: string;
   language?: 'zh-CN' | 'en-US';
   showSubNames?: boolean;
+  stylePreset?: SignageStylePreset;
+  currentStationId?: string | null;
+  direction?: SignageDirection;
+  doorCode?: string;
+  stationCodePrefix?: string;
 }
 
 const escapeXml = (value: string): string =>
@@ -913,6 +928,19 @@ export function buildLineSignageSvg(
   model: LineSignageModel,
   options: BuildLineSignageSvgOptions = {}
 ): string {
+  if (options.stylePreset && options.stylePreset !== 'standard') {
+    return buildPsdSignageSvg(model, {
+      stylePreset: options.stylePreset,
+      theme: options.theme,
+      mapName: options.mapName,
+      language: options.language,
+      showSubNames: options.showSubNames,
+      currentStationId: options.currentStationId,
+      direction: options.direction,
+      doorCode: options.doorCode,
+      stationCodePrefix: options.stationCodePrefix
+    });
+  }
   const layout: SignageLayoutMode = options.layout || 'strip';
   const theme: SignageTheme = options.theme || 'light';
   const isDark = theme === 'dark';
