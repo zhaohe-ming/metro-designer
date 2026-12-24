@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { resolveGalleryAdmins } = require('./lib/galleryAccess');
-const { snapshot, artwork, publication } = require('./lib/galleryDomain');
+const { snapshot, artwork, publication, summary, isOfficialWork } = require('./lib/galleryDomain');
 
 test('reviewed server configuration grants only the approved account', () => {
   assert.deepEqual([...resolveGalleryAdmins(undefined)], ['3855166698@qq.com']);
@@ -607,4 +607,137 @@ test('gallery snapshot preserves station subName, build statuses, and showStatio
 
   const cover = artwork({ title: '在建规划测试', snapshot: snap, coverCrop: { zoom: 1, x: 0, y: 0 } });
   assert.match(cover.svg, /stroke-dasharray="/);
+});
+
+test('gallery /api/gallery/works cleanly separates official seeds and community user works via source filter', async () => {
+  const registerGallery = require('./lib/galleryRoutes');
+  const sampleGraph = {
+    lines: [{ id: 'l1', name: '1号线', color: '#2563eb', stationIds: ['s1', 's2'], sectionIds: ['e1'] }],
+    stations: [
+      { id: 's1', name: '甲站', x: 0, y: 0 },
+      { id: 's2', name: '乙站', x: 120, y: 0 }
+    ],
+    sections: [{ id: 'e1', lineId: 'l1', startStationId: 's1', endStationId: 's2' }],
+    mapSettings: { cornerRadius: 16 }
+  };
+
+  const userPubOlder = publication({ title: '社区老图', category: 'fictional', description: '用户自绘' }, sampleGraph, {
+    name: 'Alice',
+    avatar: '',
+    official: false
+  });
+  const userPubNewer = publication({ title: '社区新图', category: 'concept', description: '规划草案' }, sampleGraph, {
+    name: 'Bob',
+    avatar: '',
+    official: false
+  });
+
+  let db = {
+    gallery: {
+      works: [
+        {
+          id: 'user-work-1',
+          ownerId: 'u_alice',
+          sourceMapId: 'm_1',
+          version: 1,
+          published: userPubOlder,
+          pending: null,
+          visibility: 'public',
+          reviewStatus: 'approved',
+          featured: true,
+          example: false,
+          createdAt: '2026-10-01T00:00:00.000Z',
+          updatedAt: '2026-10-01T00:00:00.000Z',
+          publishedAt: '2026-10-01T00:00:00.000Z'
+        },
+        {
+          id: 'user-work-2',
+          ownerId: 'u_bob',
+          sourceMapId: 'm_2',
+          version: 1,
+          published: userPubNewer,
+          pending: null,
+          visibility: 'public',
+          reviewStatus: 'approved',
+          featured: false,
+          example: false,
+          createdAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          publishedAt: '2026-12-20T00:00:00.000Z'
+        }
+      ],
+      reactions: [],
+      reports: [],
+      origins: []
+    }
+  };
+
+  assert.equal(isOfficialWork(db.gallery.works[0]), false);
+  assert.equal(summary(db.gallery.works[0]).author.official, false);
+
+  const routes = new Map();
+  const mockApp = {
+    get: (p, ...handlers) => routes.set(`GET ${p}`, handlers),
+    post: (p, ...handlers) => routes.set(`POST ${p}`, handlers),
+    put: (p, ...handlers) => routes.set(`PUT ${p}`, handlers)
+  };
+  registerGallery(mockApp, {
+    auth: (_req, _res, next) => next(),
+    storage: {},
+    JWT_SECRET: 'test-secret',
+    readJsonDb: () => db,
+    writeJsonDb: (nextDb) => {
+      db = nextDb;
+    }
+  });
+
+  const invokeList = (query = {}) =>
+    new Promise((resolve, reject) => {
+      const handlers = routes.get('GET /api/gallery/works');
+      const req = { headers: {}, query };
+      let statusCode = 200;
+      const res = {
+        set: () => res,
+        status: (c) => {
+          statusCode = c;
+          return res;
+        },
+        json: (body) => {
+          try {
+            assert.equal(statusCode, 200);
+            resolve(body);
+          } catch (err) {
+            reject(err);
+          }
+          return res;
+        }
+      };
+      let idx = 0;
+      const next = (err) => {
+        if (err) return reject(err);
+        const fn = handlers[idx++];
+        if (!fn) return;
+        Promise.resolve(fn(req, res, next)).catch(reject);
+      };
+      next();
+    });
+
+  const officialRes = await invokeList({ source: 'official', page: '1' });
+  assert.equal(officialRes.total, 16);
+  assert.ok(officialRes.works.every((w) => w.example && w.author.official === true));
+
+  const communityRes = await invokeList({ source: 'community', page: '1' });
+  assert.equal(communityRes.total, 2);
+  assert.deepEqual(
+    communityRes.works.map((w) => w.id),
+    ['user-work-2', 'user-work-1']
+  );
+  assert.ok(communityRes.works.every((w) => !w.example && w.author.official === false));
+
+  const userAliasRes = await invokeList({ source: 'user', category: 'concept' });
+  assert.equal(userAliasRes.total, 1);
+  assert.equal(userAliasRes.works[0].id, 'user-work-2');
+
+  const allRes = await invokeList({ sort: 'featured' });
+  assert.equal(allRes.total, 18);
 });

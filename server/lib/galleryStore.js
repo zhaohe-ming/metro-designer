@@ -199,7 +199,7 @@ module.exports = function createGalleryStore(ctx) {
       await initialize();
       if (pool) {
         return (
-          await pool.query("SELECT payload || jsonb_build_object('version', version) AS work FROM gallery_works WHERE id = $1", [id])
+          await pool.query("SELECT payload || jsonb_build_object('version', version, 'ownerId', owner_id) AS work FROM gallery_works WHERE id = $1", [id])
         ).rows[0]?.work;
       }
       return json().gallery.works.find((w) => w.id === id);
@@ -318,7 +318,7 @@ module.exports = function createGalleryStore(ctx) {
         const args = ownerId ? [ownerId] : [];
         items = (
           await pool.query(
-            `SELECT (payload #- '{published,snapshot}' #- '{published,cover}' #- '{pending,snapshot}' #- '{pending,cover}') || jsonb_build_object('version', version) AS work
+            `SELECT (payload #- '{published,snapshot}' #- '{published,cover}' #- '{pending,snapshot}' #- '{pending,cover}') || jsonb_build_object('version', version, 'ownerId', owner_id) AS work
              FROM gallery_works
              ${ownerId ? 'WHERE owner_id = $1' : "WHERE payload->>'visibility' = 'public' AND payload->'published' IS NOT NULL"}`,
             args

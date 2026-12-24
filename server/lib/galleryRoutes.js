@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
-const { fail, publication, artwork, summary } = require('./galleryDomain');
+const { fail, publication, artwork, summary, isOfficialWork } = require('./galleryDomain');
 const createStore = require('./galleryStore');
 const { resolveGalleryAdmins } = require('./galleryAccess');
 
@@ -70,9 +70,17 @@ module.exports = function registerGallery(app, ctx) {
   app.get('/api/gallery/session',optional,wrap(async(req,res)=>{const user=req.userId?await findAuthUser(req.userId):null;res.set('Cache-Control','private, no-store').json({admin:!!user?.emailVerified&&admins.has(user.email.toLowerCase())});}));
   app.get('/api/gallery/works',optional,wrap(async(req,res)=>{
     const q=String(req.query.q||'').slice(0,100).toLowerCase(),category=String(req.query.category||''),base=String(req.query.base||'');
-    let works=(await store.list()).filter(w=>{const p=w.published;return(!q||`${p.title} ${p.description} ${p.city} ${p.author.name}`.toLowerCase().includes(q))&&(!category||p.category===category)&&(!base||p.baseMap===base);});
+    const rawSource=String(req.query.source||'').trim().toLowerCase();
+    const source=rawSource==='official'?'official':(rawSource==='community'||rawSource==='user')?'community':'';
+    let works=(await store.list()).filter(w=>{
+      const p=w.published;
+      if(source==='official'&&!isOfficialWork(w))return false;
+      if(source==='community'&&isOfficialWork(w))return false;
+      return(!q||`${p.title} ${p.description} ${p.city} ${p.author.name}`.toLowerCase().includes(q))&&(!category||p.category===category)&&(!base||p.baseMap===base);
+    });
     if(req.query.saved==='1'){if(!req.userId)throw fail('登录后查看收藏',401);const savedSet=await store.savedWorkIds(req.userId);works=works.filter(w=>savedSet.has(w.id));}
-    works.sort((a,b)=>(req.query.sort==='latest'?0:Number(b.featured)-Number(a.featured))||String(b.publishedAt).localeCompare(String(a.publishedAt))||a.id.localeCompare(b.id));
+    const useLatestSort=req.query.sort==='latest'||(source==='community'&&req.query.sort!=='featured');
+    works.sort((a,b)=>(useLatestSort?0:Number(b.featured)-Number(a.featured))||String(b.publishedAt).localeCompare(String(a.publishedAt))||a.id.localeCompare(b.id));
     const page=Math.max(1,Math.min(10000,parseInt(req.query.page,10)||1)),size=12;
     res.set('Cache-Control','private, no-store').json({works:await enrich(works.slice((page-1)*size,page*size),req.userId),total:works.length,page});
   }));

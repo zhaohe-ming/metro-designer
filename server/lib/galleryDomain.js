@@ -287,11 +287,22 @@ function artwork(work, baseImage, baseAttribution = '© 高德地图') {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${xml(work.title)}"><rect width="100%" height="100%" fill="${lc?(dark?'#0f172a':'#f6f7f9'):(dark?'#0b2035':'#f8fbfd')}"/>${baseImage?`<image href="${baseImage}" width="768" height="480"/>`:''}${lcSvg?`<g opacity="${lc.opacity??1}">${lcSvg}</g>`:''}<g>${routes}${transferLines}${dots}</g>${baseImage?`<text x="754" y="470" font-size="10" fill="#18344b" text-anchor="end">${xml(baseAttribution)}</text>`:''}</svg>`;
   return { svg, staticMap: geo ? { center: geoCenter, zoom, width, height } : null };
 }
+function isOfficialWork(work) {
+  return Boolean(
+    work &&
+      (work.example ||
+        work.ownerId === null ||
+        work.published?.author?.official ||
+        work.pending?.author?.official)
+  );
+}
 function summary(work, owner = false) {
   const data = owner ? (work.pending || work.published) : work.published;
   if (!data) return null;
   const { snapshot, cover, includeNotes, ...info } = data;
-  return { ...info, id: work.id, featured: work.featured, example: work.example, visibility: work.visibility,
+  const official = isOfficialWork(work);
+  const author = info.author ? { ...info.author, official } : { name: '线网设计者', avatar: '', official };
+  return { ...info, author, id: work.id, featured: work.featured, example: work.example, visibility: work.visibility,
     ...(owner ? { sourceMapId: work.sourceMapId, hasPublished: Boolean(work.published), reviewStatus: work.reviewStatus, reviewNote: work.reviewNote || '' } : {}),
     publishedAt: work.publishedAt, updatedAt: work.updatedAt };
 }
@@ -301,4 +312,4 @@ function publication(raw, graph, author, origin) {
     counts: { lines: clean.lines.length, stations: clean.stations.filter(st => st.kind !== 'junction').length, sections: clean.sections.length },
     baseMap: clean.mapSettings.baseMap.mode, ...(origin ? { origin } : {}) };
 }
-module.exports = { fail, metadata, snapshot, artwork, summary, publication };
+module.exports = { fail, metadata, snapshot, artwork, summary, publication, isOfficialWork };
